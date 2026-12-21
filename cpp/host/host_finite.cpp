@@ -49,18 +49,23 @@ namespace {
 static constexpr const char* kModuleName = "bng3_finite";
 
 using bng::host::HostBuffer;
+using bng::host::HostResponse;
 using bng::host::JsonParser;
 using bng::host::JsonValue;
 using bng::host::JsonWriter;
+using bng::host::ResponseStore;
 using bng::host::getField;
 using bng::host::getOptionalBool;
 using bng::host::getOptionalNumber;
 using bng::host::getOptionalString;
+using bng::host::getOptionalStringPtr;
 using bng::host::jsonDouble;
 using bng::host::jsonNullableDouble;
 using bng::host::jsonNullableString;
 using bng::host::jsonNullableU32;
 using bng::host::jsonString;
+using bng::host::makeJsonResponse;
+using bng::host::makeStaticJsonResponse;
 
 bool parseNumberMap(const JsonValue* val, std::map<std::string, double>& out,
                     const std::string& fieldName, std::string& err) {
@@ -84,10 +89,6 @@ bool parseNumberMap(const JsonValue* val, std::map<std::string, double>& out,
 // Handle / Context / Session bookkeeping
 // ---------------------------------------------------------------------------
 
-struct ResponseObject {
-    std::vector<HostBuffer> buffers;
-};
-
 struct HostedSession {
     std::string sourceName = "inline.bngl";
     std::string bnglSource;
@@ -97,7 +98,7 @@ struct HostedSession {
 
 struct HostContext {
     uint32_t nextHandleId = 1;
-    std::unordered_map<uint32_t, std::unique_ptr<ResponseObject>> responses;
+    ResponseStore responses;
     std::unordered_map<uint32_t, std::unique_ptr<HostedSession>> sessions;
 };
 
@@ -124,9 +125,9 @@ uint32_t allocateHandle(HostContext& ctx) {
     return handle;
 }
 
-uint32_t storeResponse(HostContext& ctx, std::unique_ptr<ResponseObject> resp) {
+uint32_t storeResponse(HostContext& ctx, HostResponse resp) {
     uint32_t handle = allocateHandle(ctx);
-    ctx.responses.emplace(handle, std::move(resp));
+    ctx.responses.insert(handle, std::move(resp));
     return handle;
 }
 
@@ -155,18 +156,6 @@ HostedSession* findSession(HostContext& ctx, const JsonValue& req,
         return nullptr;
     }
     return it->second.get();
-}
-
-std::unique_ptr<ResponseObject> makeJsonResponse(std::string json) {
-    auto resp = std::make_unique<ResponseObject>();
-    resp->buffers.push_back(HostBuffer::fromString(std::move(json)));
-    return resp;
-}
-
-std::unique_ptr<ResponseObject> makeStaticJsonResponse(std::string_view json) {
-    auto resp = std::make_unique<ResponseObject>();
-    resp->buffers.push_back(HostBuffer::fromStatic(json));
-    return resp;
 }
 
 // ---------------------------------------------------------------------------
@@ -417,7 +406,7 @@ void appendActionYieldJson(JsonWriter& oss,
 // Operation Handlers
 // ---------------------------------------------------------------------------
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleHello() {
+BNG_HOST_NOINLINE HostResponse handleHello() {
     static const std::string cachedHello = []() {
         Provenance prov;
         prov.networkFree = false;
@@ -465,7 +454,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleHello() {
     return makeStaticJsonResponse(cachedHello);
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionOpen(HostContext& ctx, const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSessionOpen(HostContext& ctx, const JsonValue& req) {
     Provenance prov;
 
     std::string bnglSource;
@@ -544,8 +533,8 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionOpen(HostContext&
     }
 
     auto sess = std::make_unique<HostedSession>();
-    sess->sourceName = sourceName;
-    sess->bnglSource = bnglSource;
+    sess->sourceName = std::move(sourceName);
+    sess->bnglSource = std::move(bnglSource);
     sess->model = std::move(model);
     sess->executor = std::move(executor);
     const bng::ast::Model& m = *sess->model;
@@ -614,7 +603,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionOpen(HostContext&
     return makeJsonResponse(oss.takeString());
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionValidate(HostContext& ctx, const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSessionValidate(HostContext& ctx, const JsonValue& req) {
     Provenance prov;
     std::unique_ptr<bng::ast::Model> ownedModel;
     bng::ast::Model* modelPtr = nullptr;
@@ -712,7 +701,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionValidate(HostCont
     return makeJsonResponse(oss.takeString());
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionUpdate(HostContext& ctx, const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSessionUpdate(HostContext& ctx, const JsonValue& req) {
     Provenance prov;
     std::string code, msg;
     HostedSession* sess = findSession(ctx, req, code, msg);
@@ -846,7 +835,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionUpdate(HostContex
     return makeJsonResponse(oss.takeString());
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionGenerateNetwork(HostContext& ctx, const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSessionGenerateNetwork(HostContext& ctx, const JsonValue& req) {
     Provenance prov;
     std::string code, msg;
     HostedSession* sess = findSession(ctx, req, code, msg);
@@ -1005,7 +994,7 @@ std::vector<uint8_t> packFiringLogBinary(
     return bytes;
 }
 
-std::unique_ptr<ResponseObject> packExecutionResult(
+HostResponse packExecutionResult(
     const std::string& opName,
     uint32_t sessionHandle,
     const HostedSession& sess,
@@ -1171,8 +1160,8 @@ std::unique_ptr<ResponseObject> packExecutionResult(
             1e-9 * std::max(1.0, std::abs(reqEnd));
     }
 
-    auto resp = std::make_unique<ResponseObject>();
-    resp->buffers.emplace_back();  // placeholder for Buffer 0
+    HostResponse resp;
+    resp.setBuffer0(HostBuffer{});  // placeholder for Buffer 0
 
     struct BufMeta {
         uint32_t index;
@@ -1186,31 +1175,26 @@ std::unique_ptr<ResponseObject> packExecutionResult(
     std::vector<BufMeta> bufMetas;
 
     {
-        uint32_t idx = static_cast<uint32_t>(resp->buffers.size());
-        resp->buffers.push_back(HostBuffer::fromDoublesLE(std::move(allTimePoints)));
+        const uint32_t idx = resp.pushBuffer(HostBuffer::fromDoublesLE(std::move(allTimePoints)));
         bufMetas.push_back({idx, "time", "f64_le", "contiguous", totalRows, 1, {"time"}});
     }
     if (includeSpeciesData) {
-        uint32_t idx = static_cast<uint32_t>(resp->buffers.size());
-        resp->buffers.push_back(HostBuffer::fromDoublesLE(std::move(speciesCols)));
+        const uint32_t idx = resp.pushBuffer(HostBuffer::fromDoublesLE(std::move(speciesCols)));
         bufMetas.push_back({idx, "species", "f64_le", "column_major",
                             totalRows, maxSpeciesCols, speciesNames});
     }
     {
-        uint32_t idx = static_cast<uint32_t>(resp->buffers.size());
-        resp->buffers.push_back(HostBuffer::fromDoublesLE(std::move(obsCols)));
+        const uint32_t idx = resp.pushBuffer(HostBuffer::fromDoublesLE(std::move(obsCols)));
         bufMetas.push_back({idx, "observables", "f64_le", "column_major",
                             totalRows, maxObsCols, obsNames});
     }
     if (maxFuncCols > 0) {
-        uint32_t idx = static_cast<uint32_t>(resp->buffers.size());
-        resp->buffers.push_back(HostBuffer::fromDoublesLE(std::move(funcCols)));
+        const uint32_t idx = resp.pushBuffer(HostBuffer::fromDoublesLE(std::move(funcCols)));
         bufMetas.push_back({idx, "functions", "f64_le", "column_major",
                             totalRows, maxFuncCols, funcNames});
     }
     if (!res.firingLog.empty()) {
-        uint32_t idx = static_cast<uint32_t>(resp->buffers.size());
-        resp->buffers.push_back(HostBuffer::fromBytes(packFiringLogBinary(sess, res.firingLog)));
+        const uint32_t idx = resp.pushBuffer(HostBuffer::fromBytes(packFiringLogBinary(sess, res.firingLog)));
         bufMetas.push_back({idx, "firing_log", "f64_u32_pairs", "contiguous",
                             res.firingLog.size(), 2, {"time", "reaction_index"}});
     }
@@ -1336,7 +1320,7 @@ std::unique_ptr<ResponseObject> packExecutionResult(
     appendProvenanceJson(oss, prov);
     oss << "}";
 
-    resp->buffers[0] = oss.takeHostBuffer();
+    resp.setBuffer0(oss.takeHostBuffer());
     return resp;
 }
 
@@ -1475,7 +1459,7 @@ bng::ast::Action buildOnePhaseSimulateAction(const JsonValue& phaseOpts) {
     return action;
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionRunActions(HostContext& ctx, const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSessionRunActions(HostContext& ctx, const JsonValue& req) {
     Provenance prov;
     std::string code, msg;
     HostedSession* sess = findSession(ctx, req, code, msg);
@@ -1528,7 +1512,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionRunActions(HostCo
     return packExecutionResult("session_run_actions", sessionHandle, *sess, res, includeSpeciesData);
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionResume(HostContext& ctx, const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSessionResume(HostContext& ctx, const JsonValue& req) {
     Provenance prov;
     std::string code, msg;
     HostedSession* sess = findSession(ctx, req, code, msg);
@@ -1574,7 +1558,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionResume(HostContex
     }
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionEvalObservable(HostContext& ctx, const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSessionEvalObservable(HostContext& ctx, const JsonValue& req) {
     Provenance prov;
     std::string code, msg;
     HostedSession* sess = findSession(ctx, req, code, msg);
@@ -1665,7 +1649,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionEvalObservable(Ho
     }
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionParameterScan(HostContext& ctx, const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSessionParameterScan(HostContext& ctx, const JsonValue& req) {
     Provenance prov;
     std::string code, msg;
     HostedSession* sess = findSession(ctx, req, code, msg);
@@ -1949,11 +1933,12 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionParameterScan(Hos
     axisNames.reserve(dims);
     for (const auto& ax : axes) axisNames.push_back(ax.name);
 
-    auto resp = std::make_unique<ResponseObject>();
-    resp->buffers.emplace_back();  // Buffer 0 placeholder
-    resp->buffers.push_back(HostBuffer::fromDoublesLE(std::move(scanGridCols)));
-    resp->buffers.push_back(HostBuffer::fromDoublesLE(std::move(obsCols)));
-    resp->buffers.push_back(HostBuffer::fromU32LE(std::move(statusCodes)));
+    HostResponse resp;
+    resp.reserveTotal(4);
+    resp.setBuffer0(HostBuffer{});  // Buffer 0 placeholder
+    resp.pushBuffer(HostBuffer::fromDoublesLE(std::move(scanGridCols)));
+    resp.pushBuffer(HostBuffer::fromDoublesLE(std::move(obsCols)));
+    resp.pushBuffer(HostBuffer::fromU32LE(std::move(statusCodes)));
 
     const bool allFailed = pointErrors.size() == pointCount;
     const std::string status = allFailed ? "failed" : (anyTruncated ? "limit" : "complete");
@@ -2009,11 +1994,11 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionParameterScan(Hos
     appendProvenanceJson(oss, prov);
     oss << "}";
 
-    resp->buffers[0] = oss.takeHostBuffer();
+    resp.setBuffer0(oss.takeHostBuffer());
     return resp;
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionExportText(HostContext& ctx, const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSessionExportText(HostContext& ctx, const JsonValue& req) {
     Provenance prov;
     std::string code, msg;
     HostedSession* sess = findSession(ctx, req, code, msg);
@@ -2111,10 +2096,8 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSessionExportText(HostCo
     appendProvenanceJson(oss, prov);
     oss << "}";
 
-    auto resp = std::make_unique<ResponseObject>();
-    resp->buffers.reserve(2);
-    resp->buffers.push_back(oss.takeHostBuffer());
-    resp->buffers.push_back(HostBuffer::fromString(std::move(text)));
+    HostResponse resp(oss.takeHostBuffer());
+    resp.pushBuffer(HostBuffer::fromString(std::move(text)));
     return resp;
 }
 
@@ -2158,16 +2141,17 @@ BNG_HOST_EXPORT int32_t bng_host_call(uint32_t ctx,
             return BNG_HOST_OK;
         }
 
-        std::string op;
-        if (!getOptionalString(parsed, "op", op)) {
+        const std::string* opPtr = getOptionalStringPtr(parsed, "op");
+        if (!opPtr) {
             auto resp = makeJsonResponse(buildErrorJson(
                 "", "failed", "transport", "MISSING_OP",
                 "JSON request must contain string field 'op'", baseProv));
             *out_resp_handle = storeResponse(*context, std::move(resp));
             return BNG_HOST_OK;
         }
+        const std::string& op = *opPtr;
 
-        std::unique_ptr<ResponseObject> resp;
+        HostResponse resp;
         if (op == "hello") {
             resp = handleHello();
         } else if (op == "session_open") {
@@ -2214,14 +2198,14 @@ BNG_HOST_EXPORT int32_t bng_host_buffer_size(uint32_t ctx,
     *out_bytes = 0;
     HostContext* context = findContext(ctx);
     if (!context) return BNG_HOST_ERR_INVALID_CTX;
-    auto it = context->responses.find(resp_handle);
-    if (it == context->responses.end()) return BNG_HOST_ERR_INVALID_HANDLE;
-    const auto& bufs = it->second->buffers;
-    if (buf_idx >= bufs.size()) return BNG_HOST_ERR_INVALID_BUFFER;
-    if (bufs[buf_idx].size() > std::numeric_limits<uint32_t>::max()) {
+    const HostResponse* resp = context->responses.find(resp_handle);
+    if (!resp) return BNG_HOST_ERR_INVALID_HANDLE;
+    if (buf_idx >= resp->bufferCount()) return BNG_HOST_ERR_INVALID_BUFFER;
+    const std::size_t sz = resp->bufferAt(buf_idx).size();
+    if (sz > std::numeric_limits<uint32_t>::max()) {
         return BNG_HOST_ERR_OUT_OF_RANGE;
     }
-    *out_bytes = static_cast<uint32_t>(bufs[buf_idx].size());
+    *out_bytes = static_cast<uint32_t>(sz);
     return BNG_HOST_OK;
 }
 
@@ -2233,11 +2217,10 @@ BNG_HOST_EXPORT int32_t bng_host_copy(uint32_t ctx,
                                       uint32_t n) {
     HostContext* context = findContext(ctx);
     if (!context) return BNG_HOST_ERR_INVALID_CTX;
-    auto it = context->responses.find(resp_handle);
-    if (it == context->responses.end()) return BNG_HOST_ERR_INVALID_HANDLE;
-    const auto& bufs = it->second->buffers;
-    if (buf_idx >= bufs.size()) return BNG_HOST_ERR_INVALID_BUFFER;
-    const auto& src = bufs[buf_idx];
+    const HostResponse* resp = context->responses.find(resp_handle);
+    if (!resp) return BNG_HOST_ERR_INVALID_HANDLE;
+    if (buf_idx >= resp->bufferCount()) return BNG_HOST_ERR_INVALID_BUFFER;
+    const auto& src = resp->bufferAt(buf_idx);
     const uint64_t end = static_cast<uint64_t>(offset) + static_cast<uint64_t>(n);
     if (end > src.size()) return BNG_HOST_ERR_OUT_OF_RANGE;
     if (n > 0) {
@@ -2250,7 +2233,7 @@ BNG_HOST_EXPORT int32_t bng_host_copy(uint32_t ctx,
 BNG_HOST_EXPORT int32_t bng_host_release(uint32_t ctx, uint32_t handle) {
     HostContext* context = findContext(ctx);
     if (!context) return BNG_HOST_ERR_INVALID_CTX;
-    if (context->responses.erase(handle) > 0) return BNG_HOST_OK;
+    if (context->responses.erase(handle)) return BNG_HOST_OK;
     if (context->sessions.erase(handle) > 0) return BNG_HOST_OK;
     return BNG_HOST_ERR_INVALID_HANDLE;
 }

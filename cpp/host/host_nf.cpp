@@ -44,31 +44,32 @@ namespace {
 static constexpr const char* kModuleName = "bng3_nf";
 
 using bng::host::HostBuffer;
+using bng::host::HostResponse;
 using bng::host::JsonParser;
 using bng::host::JsonValue;
 using bng::host::JsonWriter;
+using bng::host::ResponseStore;
 using bng::host::getField;
 using bng::host::getOptionalBool;
 using bng::host::getOptionalNumber;
 using bng::host::getOptionalString;
+using bng::host::getOptionalStringPtr;
 using bng::host::jsonDouble;
 using bng::host::jsonDoubleStr;
 using bng::host::jsonNullableDouble;
 using bng::host::jsonNullableString;
 using bng::host::jsonNullableU32;
 using bng::host::jsonString;
+using bng::host::makeJsonResponse;
+using bng::host::makeStaticJsonResponse;
 
 // ---------------------------------------------------------------------------
 // Handle / Context bookkeeping
 // ---------------------------------------------------------------------------
 
-struct ResponseObject {
-    std::vector<HostBuffer> buffers;
-};
-
 struct HostContext {
     uint32_t nextHandleId = 1;
-    std::unordered_map<uint32_t, std::unique_ptr<ResponseObject>> responses;
+    ResponseStore responses;
 };
 
 struct ContextRegistry {
@@ -88,23 +89,11 @@ HostContext* findContext(uint32_t ctx) {
     return it == m.end() ? nullptr : it->second.get();
 }
 
-uint32_t storeResponse(HostContext& ctx, std::unique_ptr<ResponseObject> resp) {
+uint32_t storeResponse(HostContext& ctx, HostResponse resp) {
     uint32_t handle = ctx.nextHandleId++;
     if (handle == 0) handle = ctx.nextHandleId++;
-    ctx.responses.emplace(handle, std::move(resp));
+    ctx.responses.insert(handle, std::move(resp));
     return handle;
-}
-
-std::unique_ptr<ResponseObject> makeJsonResponse(std::string json) {
-    auto resp = std::make_unique<ResponseObject>();
-    resp->buffers.push_back(HostBuffer::fromString(std::move(json)));
-    return resp;
-}
-
-std::unique_ptr<ResponseObject> makeStaticJsonResponse(std::string_view json) {
-    auto resp = std::make_unique<ResponseObject>();
-    resp->buffers.push_back(HostBuffer::fromStatic(json));
-    return resp;
 }
 
 std::string lowercase(std::string s) {
@@ -387,7 +376,7 @@ struct CoutCaptureGuard {
 // Request handlers
 // ---------------------------------------------------------------------------
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleHello() {
+BNG_HOST_NOINLINE HostResponse handleHello() {
     static const std::string cachedHello = []() {
         Provenance prov;
         prov.networkFree = true;
@@ -431,7 +420,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleHello() {
     return makeStaticJsonResponse(cachedHello);
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleNfRun(const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleNfRun(const JsonValue& req) {
     Provenance prov;
     prov.networkFree = true;
     prov.engineCore = "nfcore";
@@ -949,8 +938,9 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleNfRun(const JsonValue& r
     oss << "}";
 
     auto resp = makeJsonResponse(oss.takeString());
-    resp->buffers.push_back(HostBuffer::fromDoublesLE(std::move(timePoints)));
-    resp->buffers.push_back(HostBuffer::fromDoublesLE(std::move(obsCols)));
+    resp.reserveTotal(3);
+    resp.pushBuffer(HostBuffer::fromDoublesLE(std::move(timePoints)));
+    resp.pushBuffer(HostBuffer::fromDoublesLE(std::move(obsCols)));
     return resp;
 }
 
@@ -999,16 +989,17 @@ BNG_HOST_EXPORT int32_t bng_host_call(uint32_t ctx,
             return BNG_HOST_OK;
         }
 
-        std::string op;
-        if (!getOptionalString(parsed, "op", op)) {
+        const std::string* opPtr = getOptionalStringPtr(parsed, "op");
+        if (!opPtr) {
             auto resp = makeJsonResponse(buildErrorJson(
                 "", "failed", "transport", "MISSING_OP",
                 "JSON request must contain string field 'op'", baseProv));
             *out_resp_handle = storeResponse(*context, std::move(resp));
             return BNG_HOST_OK;
         }
+        const std::string& op = *opPtr;
 
-        std::unique_ptr<ResponseObject> resp;
+        HostResponse resp;
         if (op == "hello") {
             resp = handleHello();
         } else if (op == "nf_run") {
@@ -1039,14 +1030,14 @@ BNG_HOST_EXPORT int32_t bng_host_buffer_size(uint32_t ctx,
     *out_bytes = 0;
     HostContext* context = findContext(ctx);
     if (!context) return BNG_HOST_ERR_INVALID_CTX;
-    auto it = context->responses.find(resp_handle);
-    if (it == context->responses.end()) return BNG_HOST_ERR_INVALID_HANDLE;
-    const auto& bufs = it->second->buffers;
-    if (buf_idx >= bufs.size()) return BNG_HOST_ERR_INVALID_BUFFER;
-    if (bufs[buf_idx].size() > std::numeric_limits<uint32_t>::max()) {
+    const HostResponse* resp = context->responses.find(resp_handle);
+    if (!resp) return BNG_HOST_ERR_INVALID_HANDLE;
+    if (buf_idx >= resp->bufferCount()) return BNG_HOST_ERR_INVALID_BUFFER;
+    const std::size_t sz = resp->bufferAt(buf_idx).size();
+    if (sz > std::numeric_limits<uint32_t>::max()) {
         return BNG_HOST_ERR_OUT_OF_RANGE;
     }
-    *out_bytes = static_cast<uint32_t>(bufs[buf_idx].size());
+    *out_bytes = static_cast<uint32_t>(sz);
     return BNG_HOST_OK;
 }
 
@@ -1058,11 +1049,10 @@ BNG_HOST_EXPORT int32_t bng_host_copy(uint32_t ctx,
                                       uint32_t n) {
     HostContext* context = findContext(ctx);
     if (!context) return BNG_HOST_ERR_INVALID_CTX;
-    auto it = context->responses.find(resp_handle);
-    if (it == context->responses.end()) return BNG_HOST_ERR_INVALID_HANDLE;
-    const auto& bufs = it->second->buffers;
-    if (buf_idx >= bufs.size()) return BNG_HOST_ERR_INVALID_BUFFER;
-    const auto& src = bufs[buf_idx];
+    const HostResponse* resp = context->responses.find(resp_handle);
+    if (!resp) return BNG_HOST_ERR_INVALID_HANDLE;
+    if (buf_idx >= resp->bufferCount()) return BNG_HOST_ERR_INVALID_BUFFER;
+    const auto& src = resp->bufferAt(buf_idx);
     const uint64_t end = static_cast<uint64_t>(offset) + static_cast<uint64_t>(n);
     if (end > src.size()) return BNG_HOST_ERR_OUT_OF_RANGE;
     if (n > 0) {
@@ -1075,9 +1065,7 @@ BNG_HOST_EXPORT int32_t bng_host_copy(uint32_t ctx,
 BNG_HOST_EXPORT int32_t bng_host_release(uint32_t ctx, uint32_t handle) {
     HostContext* context = findContext(ctx);
     if (!context) return BNG_HOST_ERR_INVALID_CTX;
-    auto it = context->responses.find(handle);
-    if (it == context->responses.end()) return BNG_HOST_ERR_INVALID_HANDLE;
-    context->responses.erase(it);
+    if (!context->responses.erase(handle)) return BNG_HOST_ERR_INVALID_HANDLE;
     return BNG_HOST_OK;
 }
 

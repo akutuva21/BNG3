@@ -234,6 +234,92 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Zero-allocation single-buffer response object & flat response handle store
+// ---------------------------------------------------------------------------
+
+class HostResponse {
+public:
+    HostResponse() noexcept = default;
+    explicit HostResponse(HostBuffer buf0) noexcept
+        : buf0_(std::move(buf0)), hasBuf0_(true) {}
+
+    void setBuffer0(HostBuffer buf) noexcept {
+        buf0_ = std::move(buf);
+        hasBuf0_ = true;
+    }
+
+    uint32_t pushBuffer(HostBuffer buf) {
+        if (!hasBuf0_) {
+            buf0_ = std::move(buf);
+            hasBuf0_ = true;
+            return 0u;
+        }
+        const uint32_t idx = static_cast<uint32_t>(1u + extra_.size());
+        extra_.push_back(std::move(buf));
+        return idx;
+    }
+
+    void reserveTotal(std::size_t totalBuffers) {
+        if (totalBuffers > 1u) extra_.reserve(totalBuffers - 1u);
+    }
+
+    std::size_t bufferCount() const noexcept {
+        return hasBuf0_ ? (1u + extra_.size()) : 0u;
+    }
+
+    const HostBuffer& bufferAt(std::size_t idx) const noexcept {
+        return idx == 0u ? buf0_ : extra_[idx - 1u];
+    }
+
+private:
+    HostBuffer buf0_;
+    bool hasBuf0_ = false;
+    std::vector<HostBuffer> extra_;
+};
+
+inline HostResponse makeJsonResponse(std::string json) noexcept {
+    return HostResponse(HostBuffer::fromString(std::move(json)));
+}
+
+inline HostResponse makeStaticJsonResponse(std::string_view json) noexcept {
+    return HostResponse(HostBuffer::fromStatic(json));
+}
+
+class ResponseStore {
+public:
+    const HostResponse* find(uint32_t handle) const noexcept {
+        for (const auto& entry : entries_) {
+            if (entry.first == handle) return &entry.second;
+        }
+        return nullptr;
+    }
+
+    bool contains(uint32_t handle) const noexcept {
+        return find(handle) != nullptr;
+    }
+
+    void insert(uint32_t handle, HostResponse resp) {
+        entries_.emplace_back(handle, std::move(resp));
+    }
+
+    bool erase(uint32_t handle) noexcept {
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+            if (entries_[i].first == handle) {
+                if (i + 1u < entries_.size()) {
+                    entries_[i] = std::move(entries_.back());
+                }
+                entries_.pop_back();
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    std::vector<std::pair<uint32_t, HostResponse>> entries_;
+};
+
+// ---------------------------------------------------------------------------
 // Zero-allocation JSON escaping & double formatting helpers
 // ---------------------------------------------------------------------------
 
@@ -947,10 +1033,16 @@ inline const JsonValue* getField(const JsonValue& obj, std::string_view key) noe
     return nullptr;
 }
 
-inline bool getOptionalString(const JsonValue& obj, std::string_view key, std::string& out) {
+inline const std::string* getOptionalStringPtr(const JsonValue& obj, std::string_view key) noexcept {
     const JsonValue* v = getField(obj, key);
-    if (!v || !v->isString()) return false;
-    out = v->asString();
+    if (!v || !v->isString()) return nullptr;
+    return &v->asString();
+}
+
+inline bool getOptionalString(const JsonValue& obj, std::string_view key, std::string& out) {
+    const std::string* s = getOptionalStringPtr(obj, key);
+    if (!s) return false;
+    out = *s;
     return true;
 }
 
