@@ -256,3 +256,41 @@ Persistent log of daily adversarial bug-hunting and bug-fixing passes across `Ru
   - SBML Export (`writeSBML` & `writeSBMLMulti`, `0` `libsbml` errors, `<= 1e-8` vs `libRoadRunner` / round-trip): `TotalRate` homodimers & compartments, `Sat`/`MM`/`Hill`, `tfun` (linear & step), local functions, derived compartment volumes, time-dependent parameters, post-`setParameter`/`setVolume`/`setConcentration` state, `Species` count-filter observables, multi-arg `min`/`max`/`sum`/`avg`/`sign`/`floor`/`ceil`/`rem`/`quotient`/`rint`/trig/hyperbolic/modulo/XOR/`log2`/factorial, `bng3_events` export (L2 and L3V2 with delay/priority/`initialValue=false`/param assignments), `writeSBMLMulti` round-trip on single-compartment 3D & wildcards (clean refusals on energy patterns, `mratio`, `DeleteMolecules`, non-ground `Species` obs).
 - **Lane 1 — Parser, Expressions & Actions vs `BNG2.pl`** (`<= 1e-11`): `setParameter` (derived params, expressions, seed species, compartment volume), `saveParameters`/`resetParameters`, `setConcentration`/`addConcentration` (complexes, compartments, generated species, fixed `$` species, symbolic vs numeric overrides, post-`setParameter`), `saveConcentrations`/`resetConcentrations` (named labels + `setParameter`), `setVolume` + `continue=>1`, `parameter_scan` (`reset_conc=>0/1`, `log_scale=>1`, `par_scan_vals`, compartment volume scan), `bifurcate`, `quit()`, `stop_if` + `print_on_stop`, `sample_times`, `substanceUnits("Concentration")`, `readFile(.net)` + `setParameter` + `simulate`, `writeModel({evaluate_expressions=>1})`, `Sat`/`MM`, zero-arg functions without parens, parameter named `t`.
 - **Targeted Lane 5 — Stochastic & NFsim vs ODE & native `NFsim`**: SSA, NFnext, NFcore, RuleMonkey, and HPP (`generate_hybrid_model`) parity on 2-arg local functions, `DeleteMolecules`, `include_reactants`/`exclude_reactants`, `{MatchOnce}`, `Arrhenius` energy rules (compartments & homodimer symmetry), fixed `$Species`, `MoveConnected`, zero-order compartmental synthesis, `setParameter`/`setConcentration`/`setVolume` + `continue=>1` in NFsim, `equil`, SSA `stop_if`, and HPP basic/homodimer/functional-rate.
+
+---
+
+## 2026-12-21
+
+- **Base**: `origin/main` (`f649b290`) in `akutuva21/BNG3`
+- **Branch**: `fix/daily-redteam-2026-12-21`
+- **Hunted lanes**:
+  - **Lane 3**: Compartments & cBNGL (`setVolume`, `setParameter` on volume params, 3D/2D volume-surface & surface-surface scaling, `MoveConnected`, `DeleteMolecules`, `substanceUnits("Concentration")`, `Sat`/`MM`/`Hill` in compartments across ODE/SSA/PLA/PSA/NFnext/NFcore/RM)
+  - **Lane 4**: ODE, DAE/IDA, Analytical Jacobians, Native Events (`bng3_events`), Delays (`delay()`, `delay=`), and TFUN (dense/sparse/RK4, `continue=>1`, `stop_if`, SSA events)
+  - **Lane 7**: Exporters & Cross-Backend Serialization (`PythonExportWriter`, compiled `CppExportWriter`, `NetWriter`/`NetReader`, `SbmlWriter`, `XmlWriter`, `jax_ode`, `sympy_odes`)
+
+### Fixed Bugs
+
+1. **RT-2026-12-21-01 (High — `cpp/io/PythonExportWriter.cpp`)**: Exported Python ODE scripts (`writeCPYfile`) permanently freeze `Hill()` reactions at `0.0` whenever a Hill substrate starts at `0.0` or is replenished after depleting to `0.0`, and skip `_TFUN_STEP_KNOTS` splitting whenever a model combines `Hill()` with time-indexed step-TFUNs.
+   - **Minimal reproducers**:
+     - Compartmental `Sat`/`MM`/`Hill` model with `@CP:P() 0` produced by `@CP:S() -> @CP:P()` and consumed by `@CP:P() -> @CP:S() Hill(Vmax, Kh, nh)` (`nh = 2` and `nh = -1`).
+     - Cascade `A -> B -> P`, `P -> Q Hill(Vmax, Kh, 2)` with `B(0) = 0, P(0) = 0` (`dy/dt(0) = 0`).
+     - `P(0) = 3.0` depleting to `0` under `P -> Q Hill(10, 5, -1)` followed by a narrow `step`-TFUN pulse `[1.0, 1.01]` of height `1000` (exact total mass `13.0`).
+   - **Independent oracle comparison (`BNG2.pl` 2.9.3 + native CVODE + `libRoadRunner` + compiled `CppExportWriter`)**:
+     - In `sat_mm_hill_comp` (`nh = 2`), `BNG2.pl`, native ODE, `writeSBML -> libRoadRunner`, and compiled `CppExportWriter` all agree to `<= 2e-7` (`P_cp(2) = 8.899842, S_cp(2) = 47.751967`), whereas exported Python ODE produced `P_cp(2) = 9.965984, S_cp(2) = 46.685824` (`12.0%` error on `P_cp`).
+     - In `hill_tfun_replenish`, exact final mass is `P+Q = 13.0` (`Q(3) = 13.0`); before fix, exported Python ODE skipped the step-TFUN pulse and never reactivated `Hill()` after depletion.
+   - **Root cause**: `_hill_exhausted = {sp for sp in _HILL_SUBSTRATE_SPECIES if y_curr[sp] <= 0.0}` added zero-initialized and depleted Hill substrates without ever removing them when `dy[sp] > 0` or when `y[sp]` later crossed above `0` (`direction = +1`), and `if (!helpers.hillSubstrateSpecies.empty())` bypassed `_TFUN_STEP_KNOTS` segmentation.
+   - **Fix commit**: `a557681e` (`fix(export): reactivate Hill substrates and split step-TFUN knots in Python export`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_21.py::test_python_export_hill_zero_initial_substrate_not_frozen` (`nh = 2, -1`)
+     - `tests/python/test_redteam_2026_12_21.py::test_python_export_hill_cascade_delayed_activation`
+     - `tests/python/test_redteam_2026_12_21.py::test_python_export_hill_depletion_then_step_tfun_replenishment`
+
+### Deferred / Reproduced Only
+
+- None.
+
+### Probed / Clean Surfaces
+
+- **Lane 3 — Compartments & cBNGL**: Zero-order compartmental synthesis, `Sat`/`MM`/`Hill` in compartments (`<= 2e-13` vs `BNG2.pl`), `setVolume` before & across `continue=>1` (ODE dense/sparse, SSA, PLA, PSA, NFnext, NFcore, RuleMonkey), `setParameter` on derived volume param, `MoveConnected` endocytosis (`@PM -> @EN`, ODE/BNG2/NFnext/NFcore), `DeleteMolecules` on cross-compartment complexes, `substanceUnits("Concentration")`, vol-surf & surf-surf binding.
+- **Lane 4 — ODE, DAE/IDA, Jacobians, Native Events, Delays & TFUN**: `bng3_events` updating derived params & compartment volumes, delayed events across `continue=>1` (ODE & SSA), `persistent=false` / `priority` / `use_values_from_trigger_time=false` in SSA, `stop_if` + `bng3_events`, `saveParameters`/`resetParameters` + `saveConcentrations`/`resetConcentrations` + `bng3_events`, `delay()` across `continue=>1` with `setConcentration` and `bng3_events` jumps, analytical Jacobian (`sparse=>0` vs `sparse=>1` vs `rk4`) on `abs`/`min`/`max`/`floor`/`rem`/`if`, index-1 DAE/IDA (`sparse=>1`, `continue_simulation` + `set_parameter` on rate & constraint params, delayed event, `stop_if`), observable-indexed `tfun` (ODE/SSA/PLA/PSA/NFnext/NFcore).
+- **Lane 7 — Exporters**: Compiled `CppExportWriter` (`m_cvode.h` linked against SUNDIALS) on `Sat`/`MM`/`Hill` in compartments, `Hill(n=-1)`, `setVolume`, `fixed $Species`, `tfun` obs-step, math builtins, time-dependent functions (`<= 3.6e-6` vs native ODE); `NetWriter`/`NetReader` round-trip (`0.0`); `SbmlWriter -> libRoadRunner`; `jax_ode` & `sympy_odes` derivative parity.
