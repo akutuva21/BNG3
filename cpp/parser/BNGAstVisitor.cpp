@@ -92,6 +92,72 @@ std::string normalizedBlockHeader(std::string_view line) {
         comment == std::string_view::npos ? line : line.substr(0, comment))));
 }
 
+bool containsAsciiInsensitive(std::string_view haystack, std::string_view needleLower) {
+    if (needleLower.empty()) return true;
+    if (haystack.size() < needleLower.size()) return false;
+    const char firstLower = needleLower[0];
+    const char firstUpper = (firstLower >= 'a' && firstLower <= 'z')
+                                ? static_cast<char>(firstLower - 'a' + 'A')
+                                : firstLower;
+    const std::size_t limit = haystack.size() - needleLower.size();
+    for (std::size_t i = 0; i <= limit; ++i) {
+        const char ch = haystack[i];
+        if (ch != firstLower && ch != firstUpper) continue;
+        bool match = true;
+        for (std::size_t j = 1; j < needleLower.size(); ++j) {
+            unsigned char c = static_cast<unsigned char>(haystack[i + j]);
+            if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+            if (static_cast<char>(c) != needleLower[j]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
+std::string joinLines(const std::vector<std::string>& lines, bool hadTrailingNewline) {
+    std::size_t total = lines.empty() ? 0 : lines.size() - 1;
+    for (const auto& l : lines) total += l.size();
+    if (hadTrailingNewline) ++total;
+    std::string out;
+    out.reserve(total);
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (index != 0) out.push_back('\n');
+        out.append(lines[index]);
+    }
+    if (hadTrailingNewline) out.push_back('\n');
+    return out;
+}
+
+bool asciiEqualsLower(std::string_view text, std::string_view lowerTarget) {
+    if (text.size() != lowerTarget.size()) return false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+        if (static_cast<char>(c) != lowerTarget[i]) return false;
+    }
+    return true;
+}
+
+void extractFirstTwoWords(std::string_view line, std::string_view& w1, std::string_view& w2) {
+    w1 = {};
+    w2 = {};
+    const auto isWs = [](char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
+    };
+    std::size_t i = 0;
+    while (i < line.size() && isWs(line[i])) ++i;
+    const std::size_t s1 = i;
+    while (i < line.size() && !isWs(line[i])) ++i;
+    w1 = line.substr(s1, i - s1);
+    while (i < line.size() && isWs(line[i])) ++i;
+    const std::size_t s2 = i;
+    while (i < line.size() && !isWs(line[i])) ++i;
+    w2 = line.substr(s2, i - s2);
+}
+
 
 constexpr std::string_view kPopulationRateToken = "__bng3_poprate_";
 
@@ -130,6 +196,7 @@ std::string hexDecode(std::string_view value) {
 // parsing lossless by encoding the trailing expression as a synthetic RHS
 // population argument before ANTLR sees the source; the visitor decodes it.
 std::string normalizePopulationMapRates(const std::string& source) {
+    if (!containsAsciiInsensitive(source, "population")) return source;
     std::string result;
     bool inside = false;
     std::size_t lineStart = 0;
@@ -181,6 +248,7 @@ std::string normalizePopulationMapRates(const std::string& source) {
 // tag, so normalize the legacy block into the existing molecule-type syntax
 // before ANTLR parsing.
 std::string normalizePopulationTypesBlock(const std::string& source) {
+    if (!containsAsciiInsensitive(source, "population")) return source;
     constexpr std::string_view populationTag = "population";
     std::string result;
     bool inside = false;
@@ -224,6 +292,9 @@ std::string normalizePopulationTypesBlock(const std::string& source) {
 // prefix (for example, @cell:$A()). Normalize it to the parser's canonical
 // form ($@cell:A()) before the grammar sees the source.
 std::string normalizeFixedSeedCompartmentMarkers(const std::string& source) {
+    if (source.find('$') == std::string::npos || source.find('@') == std::string::npos) {
+        return source;
+    }
     std::string result;
     bool insideSeedSpecies = false;
     std::size_t lineStart = 0;
@@ -265,12 +336,12 @@ std::string normalizeFixedSeedCompartmentMarkers(const std::string& source) {
 
 std::string normalizeLegacyBlockHeaders(const std::string& source) {
     std::string result;
-    result.reserve(source.size());
+    bool changed = false;
 
     const auto isSpace = [](char value) {
         return value == ' ' || value == '\t' || value == '\r';
     };
-    const auto appendNormalizedLine = [&](const std::string& line) {
+    const auto processLine = [&](std::size_t lineStart, std::string_view line) {
         std::size_t position = 0;
         while (position < line.size() && isSpace(line[position])) {
             ++position;
@@ -294,7 +365,7 @@ std::string normalizeLegacyBlockHeaders(const std::string& source) {
         };
 
         const auto keywordStart = position;
-        std::string keyword;
+        std::string_view keyword;
         if (matchWord("begin") && position < line.size() && isSpace(line[position])) {
             keyword = "begin";
         } else {
@@ -307,11 +378,27 @@ std::string normalizeLegacyBlockHeaders(const std::string& source) {
             skipSpace();
             const auto blockStart = position;
             const auto emitNormalizedHeader = [&](std::string_view canonicalBlock) {
-                result.append(line, 0, keywordStart);
+                const std::size_t origHeaderLen = position - keywordStart;
+                const bool same =
+                    origHeaderLen == keyword.size() + 1 + canonicalBlock.size() &&
+                    line.compare(keywordStart, keyword.size(), keyword) == 0 &&
+                    line[keywordStart + keyword.size()] == ' ' &&
+                    line.compare(keywordStart + keyword.size() + 1,
+                                 canonicalBlock.size(), canonicalBlock) == 0;
+                if (same) {
+                    if (changed) result.append(line);
+                    return;
+                }
+                if (!changed) {
+                    changed = true;
+                    result.reserve(source.size());
+                    result.append(source, 0, lineStart);
+                }
+                result.append(line.substr(0, keywordStart));
                 result.append(keyword);
                 result.push_back(' ');
                 result.append(canonicalBlock);
-                result.append(line, position, std::string::npos);
+                result.append(line.substr(position));
             };
             static constexpr std::array<std::pair<std::string_view, std::string_view>, 15> singleWordBlocks{{
                 {"molecules", "molecule types"},
@@ -377,7 +464,7 @@ std::string normalizeLegacyBlockHeaders(const std::string& source) {
                 return;
             }
         }
-        result.append(line);
+        if (changed) result.append(line);
     };
 
     std::size_t lineStart = 0;
@@ -386,15 +473,16 @@ std::string normalizeLegacyBlockHeaders(const std::string& source) {
         const auto lineLength = lineEnd == std::string::npos
                                      ? source.size() - lineStart
                                      : lineEnd - lineStart;
-        appendNormalizedLine(source.substr(lineStart, lineLength));
+        processLine(lineStart, std::string_view(source.data() + lineStart, lineLength));
         if (lineEnd == std::string::npos) break;
-        result.push_back('\n');
+        if (changed) result.push_back('\n');
         lineStart = lineEnd + 1;
     }
-    return result;
+    return changed ? result : source;
 }
 
 std::string normalizeTopLevelProtocolBlocks(const std::string& source) {
+    if (!containsAsciiInsensitive(source, "protocol")) return source;
     std::vector<std::string> output;
     std::vector<std::string> protocolLines;
     bool insideModel = false;
@@ -445,16 +533,14 @@ std::string normalizeTopLevelProtocolBlocks(const std::string& source) {
         return source;
     }
 
-    std::ostringstream normalized;
-    for (std::size_t index = 0; index < output.size(); ++index) {
-        if (index != 0) normalized << '\n';
-        normalized << output[index];
-    }
-    if (hadTrailingNewline) normalized << '\n';
-    return normalized.str();
+    return joinLines(output, hadTrailingNewline);
 }
 
 std::string normalizeTrailingCommasInLists(const std::string& source) {
+    if (source.find(',') == std::string::npos ||
+        (source.find('[') == std::string::npos && source.find('{') == std::string::npos)) {
+        return source;
+    }
     std::string result;
     result.reserve(source.size());
     char quote = '\0';
@@ -1549,6 +1635,7 @@ bool isEmptyReactantFunctionDeclaration(const std::string& line) {
 // rate.  Keep the generated ANTLR grammar strict for ordinary functions and
 // erase only these source-backed placeholders before parsing.
 std::string normalizeEmptyReactantFunctionDeclarations(const std::string& source) {
+    if (!containsAsciiInsensitive(source, "functions")) return source;
     std::string result;
     result.reserve(source.size());
     bool insideFunctions = false;
@@ -1581,6 +1668,10 @@ std::string normalizeEmptyReactantFunctionDeclarations(const std::string& source
 }
 
 std::string normalizeLegacyActionNames(const std::string& source) {
+    if (source.find("readNetwork") == std::string::npos &&
+        source.find("readModel") == std::string::npos) {
+        return source;
+    }
     std::string result;
     result.reserve(source.size());
 
@@ -1641,6 +1732,10 @@ std::string normalizeLegacyActionNames(const std::string& source) {
 // value to a quoted sentinel; ActionDispatch converts the sentinel back to an
 // empty vector. Quotes and comments are skipped so model text is preserved.
 std::string normalizeEmptyHybridActionList(const std::string& source) {
+    if (source.find("actions") == std::string::npos ||
+        source.find('[') == std::string::npos) {
+        return source;
+    }
     constexpr std::string_view key = "actions";
     constexpr std::string_view replacement =
         "actions=>[\"__BNG3_EMPTY_HYBRID_ACTION_LIST__\"]";
@@ -1762,12 +1857,52 @@ bool isLooseActionLine(const std::string& line) {
 }
 
 std::string normalizeLooseActionsInsideModel(const std::string& source) {
-    const auto hasTrailingContinuation = [](const std::string& rawLine) {
+    const auto hasTrailingContinuation = [](std::string_view rawLine) {
         const auto comment = rawLine.find('#');
-        const auto code = rawLine.substr(0, comment);
+        const auto code = comment == std::string_view::npos ? rawLine : rawLine.substr(0, comment);
         const auto last = code.find_last_not_of(" \t\r");
-        return last != std::string::npos && code[last] == '\\';
+        return last != std::string_view::npos && code[last] == '\\';
     };
+
+    // Fast zero-allocation scan: check whether any loose action line exists
+    // directly inside `begin model ... end model`.
+    {
+        bool insideModel = false;
+        int nestedBlockDepth = 0;
+        bool hasLoose = false;
+        std::size_t lineStart = 0;
+        while (lineStart <= source.size()) {
+            const auto lineEnd = source.find('\n', lineStart);
+            const auto lineLength = lineEnd == std::string::npos
+                                         ? source.size() - lineStart
+                                         : lineEnd - lineStart;
+            const std::string_view line(source.data() + lineStart, lineLength);
+            std::string_view command, block;
+            extractFirstTwoWords(line, command, block);
+            if (!insideModel) {
+                if (asciiEqualsLower(command, "begin") && asciiEqualsLower(block, "model")) {
+                    insideModel = true;
+                    nestedBlockDepth = 0;
+                }
+            } else if (asciiEqualsLower(command, "end") && asciiEqualsLower(block, "model")) {
+                insideModel = false;
+                nestedBlockDepth = 0;
+            } else if (nestedBlockDepth == 0 && line.find('(') != std::string_view::npos &&
+                       isLooseActionLine(std::string(line))) {
+                hasLoose = true;
+                break;
+            } else if (!block.empty() && isIdentStart(block.front())) {
+                if (asciiEqualsLower(command, "begin")) {
+                    ++nestedBlockDepth;
+                } else if (asciiEqualsLower(command, "end") && nestedBlockDepth > 0) {
+                    --nestedBlockDepth;
+                }
+            }
+            if (lineEnd == std::string::npos) break;
+            lineStart = lineEnd + 1;
+        }
+        if (!hasLoose) return source;
+    }
 
     std::vector<std::string> output;
     std::vector<std::string> deferredActions;
@@ -1782,44 +1917,35 @@ std::string normalizeLooseActionsInsideModel(const std::string& source) {
         const auto lineLength = lineEnd == std::string::npos
                                      ? source.size() - lineStart
                                      : lineEnd - lineStart;
-        const auto line = source.substr(lineStart, lineLength);
-        const auto trimmed = trimCopy(line);
-        std::istringstream words(trimmed);
-        std::string command;
-        std::string block;
-        words >> command >> block;
-        std::transform(command.begin(), command.end(), command.begin(), [](unsigned char value) {
-            return static_cast<char>(std::tolower(value));
-        });
-        std::transform(block.begin(), block.end(), block.begin(), [](unsigned char value) {
-            return static_cast<char>(std::tolower(value));
-        });
+        const std::string_view lineView(source.data() + lineStart, lineLength);
+        std::string_view command, block;
+        extractFirstTwoWords(lineView, command, block);
 
         if (!insideModel) {
-            output.push_back(line);
-            if (command == "begin" && block == "model") {
+            output.emplace_back(lineView);
+            if (asciiEqualsLower(command, "begin") && asciiEqualsLower(block, "model")) {
                 insideModel = true;
                 nestedBlockDepth = 0;
                 deferringContinuation = false;
             }
         } else if (deferringContinuation) {
-            deferredActions.push_back(line);
-            deferringContinuation = hasTrailingContinuation(line);
-        } else if (command == "end" && block == "model") {
-            output.push_back(line);
+            deferredActions.emplace_back(lineView);
+            deferringContinuation = hasTrailingContinuation(lineView);
+        } else if (asciiEqualsLower(command, "end") && asciiEqualsLower(block, "model")) {
+            output.emplace_back(lineView);
             output.insert(output.end(), deferredActions.begin(), deferredActions.end());
             deferredActions.clear();
             insideModel = false;
             nestedBlockDepth = 0;
-        } else if (nestedBlockDepth == 0 && isLooseActionLine(line)) {
-            deferredActions.push_back(line);
-            deferringContinuation = hasTrailingContinuation(line);
+        } else if (nestedBlockDepth == 0 && isLooseActionLine(std::string(lineView))) {
+            deferredActions.emplace_back(lineView);
+            deferringContinuation = hasTrailingContinuation(lineView);
         } else {
-            output.push_back(line);
+            output.emplace_back(lineView);
             if (!block.empty() && isIdentStart(block.front())) {
-                if (command == "begin") {
+                if (asciiEqualsLower(command, "begin")) {
                     ++nestedBlockDepth;
-                } else if (command == "end" && nestedBlockDepth > 0) {
+                } else if (asciiEqualsLower(command, "end") && nestedBlockDepth > 0) {
                     --nestedBlockDepth;
                 }
             }
@@ -1830,14 +1956,7 @@ std::string normalizeLooseActionsInsideModel(const std::string& source) {
     }
 
     output.insert(output.end(), deferredActions.begin(), deferredActions.end());
-
-    std::ostringstream normalized;
-    for (std::size_t index = 0; index < output.size(); ++index) {
-        if (index != 0) normalized << '\n';
-        normalized << output[index];
-    }
-    if (hadTrailingNewline) normalized << '\n';
-    return normalized.str();
+    return joinLines(output, hadTrailingNewline);
 }
 
 std::string normalizeMixedTopLevelActions(const std::string& source) {
@@ -2204,13 +2323,7 @@ std::string normalizeIntegerStateTransitions(const std::string& source) {
         lineStart = lineEnd + 1;
     }
 
-    std::ostringstream normalized;
-    for (std::size_t index = 0; index < output.size(); ++index) {
-        if (index != 0) normalized << '\n';
-        normalized << output[index];
-    }
-    if (hadTrailingNewline) normalized << '\n';
-    return normalized.str();
+    return joinLines(output, hadTrailingNewline);
 }
 
 std::string quoteSyntheticOption(std::string_view key, std::string_view value) {
@@ -2271,6 +2384,10 @@ std::string declarationName(const std::string& line, bool stripAssignment) {
 }
 
 std::string normalizeUnitSyntax(const std::string& source) {
+    const bool sourceHasBrackets = source.find('[') != std::string::npos;
+    if (!sourceHasBrackets && !containsAsciiInsensitive(source, "units")) {
+        return source;
+    }
     std::vector<std::string> definitions;
     std::vector<std::string> defaults;
     std::vector<std::string> annotations;
@@ -2280,7 +2397,6 @@ std::string normalizeUnitSyntax(const std::string& source) {
     bool insideCompartments = false;
     bool insideSeeds = false;
     std::size_t seedIndex = 0;
-    const bool sourceHasBrackets = source.find('[') != std::string::npos;
 
     std::size_t lineStart = 0;
     while (lineStart <= source.size()) {
@@ -2467,15 +2583,17 @@ std::string normalizeUnitSyntax(const std::string& source) {
         lineStart = lineEnd + 1;
     }
 
-    std::ostringstream normalized;
-    for (const auto& metadata : definitions) normalized << metadata << '\n';
-    for (const auto& metadata : defaults) normalized << metadata << '\n';
-    for (const auto& metadata : annotations) normalized << metadata << '\n';
+    std::string normalized;
+    normalized.reserve(source.size() + (definitions.size() + defaults.size() + annotations.size()) * 48);
+    for (const auto& metadata : definitions) { normalized.append(metadata); normalized.push_back('\n'); }
+    for (const auto& metadata : defaults) { normalized.append(metadata); normalized.push_back('\n'); }
+    for (const auto& metadata : annotations) { normalized.append(metadata); normalized.push_back('\n'); }
+    const bool hadTrailingNewline = !source.empty() && source.back() == '\n';
     for (std::size_t index = 0; index < output.size(); ++index) {
-        normalized << output[index];
-        if (index + 1 < output.size() || (!source.empty() && source.back() == '\n')) normalized << '\n';
+        normalized.append(output[index]);
+        if (index + 1 < output.size() || hadTrailingNewline) normalized.push_back('\n');
     }
-    return normalized.str();
+    return normalized;
 }
 
 std::string spaceModuloInExpressionText(std::string_view text) {
@@ -3196,6 +3314,10 @@ std::string normalizeTfunSyntaxImpl(const std::string& source, std::size_t depth
 }
 
 std::string normalizeTfunSyntax(const std::string& source) {
+    if (!containsAsciiInsensitive(source, "tfun") &&
+        !containsAsciiInsensitive(source, "functionproduct")) {
+        return source;
+    }
     return normalizeTfunSyntaxImpl(source, 0, declaresTfunMoleculeType(source));
 }
 
@@ -4990,6 +5112,9 @@ namespace {
 // continued physical lines after this commented action. Leave later input to
 // the grammar so unrelated malformed source still fails.
 std::string normalizeCommentedSimulateContinuations(const std::string& source) {
+    if (source.find('#') == std::string::npos || source.find('\\') == std::string::npos) {
+        return source;
+    }
     std::string result;
     result.reserve(source.size());
     const auto lineEnd = [&source](std::size_t start) {
@@ -5050,6 +5175,9 @@ std::string normalizeCommentedSimulateContinuations(const std::string& source) {
 }
 
 std::string joinLineContinuations(const std::string& source) {
+    if (source.find('\\') == std::string::npos && source.find('\r') == std::string::npos) {
+        return source;
+    }
     std::string result;
     result.reserve(source.size());
     const bool hadTrailingNewline = !source.empty() && source.back() == '\n';
@@ -6306,44 +6434,54 @@ void BNGAstVisitor::finalizeThermodynamicMetadata() {
 namespace {
 
 void captureParameterComments(const std::string& source, ast::Model& model) {
+    if (source.find('#') == std::string::npos) return;
     bool inParameters = false;
-    std::istringstream lines(source);
-    std::string line;
-    while (std::getline(lines, line)) {
+    std::size_t lineStart = 0;
+    while (lineStart <= source.size()) {
+        const auto lineEnd = source.find('\n', lineStart);
+        const auto lineLen = lineEnd == std::string::npos ? source.size() - lineStart : lineEnd - lineStart;
+        const std::string_view line(source.data() + lineStart, lineLen);
         const auto commentStart = findUnquotedComment(line);
-        const std::string code = trimCopy(line.substr(0, commentStart));
-        const std::string header = toLower(code);
-        if (header == "begin parameters") {
-            inParameters = true;
-            continue;
+        const std::string_view rawCode = commentStart == std::string_view::npos ? line : line.substr(0, commentStart);
+        std::string_view w1, w2;
+        extractFirstTwoWords(rawCode, w1, w2);
+        if (asciiEqualsLower(w1, "begin") && asciiEqualsLower(w2, "parameters")) {
+            const auto afterW2 = static_cast<std::size_t>((w2.data() + w2.size()) - rawCode.data());
+            if (rawCode.find_first_not_of(" \t\r", afterW2) == std::string_view::npos) {
+                inParameters = true;
+                if (lineEnd == std::string::npos) break;
+                lineStart = lineEnd + 1;
+                continue;
+            }
+        } else if (asciiEqualsLower(w1, "end") && asciiEqualsLower(w2, "parameters")) {
+            const auto afterW2 = static_cast<std::size_t>((w2.data() + w2.size()) - rawCode.data());
+            if (rawCode.find_first_not_of(" \t\r", afterW2) == std::string_view::npos) {
+                inParameters = false;
+                if (lineEnd == std::string::npos) break;
+                lineStart = lineEnd + 1;
+                continue;
+            }
         }
-        if (header == "end parameters") {
-            inParameters = false;
-            continue;
+        if (inParameters && commentStart != std::string_view::npos && !w1.empty()) {
+            std::string_view nameView = w1;
+            const bool isLabelOrIndex =
+                w1.back() == ':' ||
+                std::all_of(w1.begin(), w1.end(), [](unsigned char c) {
+                    return std::isdigit(c) != 0;
+                });
+            if (isLabelOrIndex) {
+                nameView = w2;
+            }
+            if (!nameView.empty()) {
+                const std::string name(nameView);
+                if (model.getParameters().contains(name)) {
+                    const auto comment = trimCopy(std::string(line.substr(commentStart)));
+                    if (!comment.empty()) model.setParameterComment(name, comment);
+                }
+            }
         }
-        if (!inParameters || commentStart == std::string::npos) continue;
-
-        std::istringstream tokens(code);
-        std::vector<std::string> fields;
-        std::string field;
-        while (tokens >> field) fields.push_back(field);
-        if (fields.empty()) continue;
-
-        std::size_t nameIndex = 0;
-        const auto& first = fields.front();
-        if (!first.empty() && first.back() == ':') {
-            nameIndex = 1;
-        } else if (std::all_of(first.begin(), first.end(), [](unsigned char c) {
-                       return std::isdigit(c) != 0;
-                   })) {
-            nameIndex = 1;
-        }
-        if (nameIndex >= fields.size()) continue;
-        const auto& name = fields[nameIndex];
-        if (!model.getParameters().contains(name)) continue;
-
-        const auto comment = trimCopy(line.substr(commentStart));
-        if (!comment.empty()) model.setParameterComment(name, comment);
+        if (lineEnd == std::string::npos) break;
+        lineStart = lineEnd + 1;
     }
 }
 
