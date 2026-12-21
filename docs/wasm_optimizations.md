@@ -218,3 +218,62 @@ Initial linear memory unchanged (4 MiB); the widened ATN vectors (152 KB) are he
 - Native Release `cmake --build build && ctest --test-dir build --output-on-failure`: **1034/1034 tests passed (0 failures)**.
 - Native hosted smoke (`SKIP_WASM=1 bash scripts/wasm/build_host_smoke.sh`): **passed**.
 - Targeted pytest (99 files covering population maps, setConcentration targets, NFsim observables/reaction filters): 2528 passed; 2 local-environment failures unrelated to this change (JAX float32 underflow guard; notebook kernel resolving a different interpreter).
+
+---
+
+## 2026-12-21 — Daily WASM Optimization Pass (`perf/daily-wasm-2026-12-21`)
+
+- **Base**: `origin/main` (`20440ab1`)
+- **Toolchain**: `emcc 6.0.10-git` (matches `scripts/wasm/versions.json` CI pin `6.0.10`), `node v26.10.0`, `Ninja`, `Release` + `-Oz -flto -fwasm-exceptions --closure=1`
+
+### Profiling Findings
+1. **Unconditional Multi-Pass BNGL Normalization on Every Host ABI Parse**: `bng::parser::normalizeBNGLSource` ran 28 sequential full-text string passes on every `session_open`, `session_validate`, `nf_run`, `bngl_to_export`, and `analyze` call, accounting for ~15–18% of total `parseModelSource` time. Eighteen passes lacked cheap-rejection guards and repeatedly copied the entire source string (and allocated `std::istringstream` / `std::ostringstream` per pass or per line) even when their target syntax (`population`, `protocol`, `tfun`, `units`, `$@`, `readNetwork`/`readModel`, `actions=>[]`, `\`, `,`, `#`) was absent.
+2. **Per-Call Host ABI Response Heap Churn & Request String Copies**: Across `host_finite.cpp`, `host_nf.cpp`, and `host_interchange.cpp`, every `bng_host_call` allocated a `std::unique_ptr<ResponseObject>`, a `std::vector<HostBuffer>`, and a `std::unordered_map` hash node (3 heap allocations + frees per call even for single-buffer responses), copied `"op"` into a new `std::string`, and copied full `bngl_source` / `sbml_xml` payloads out of `JsonValue` (and again into `HostedSession::bnglSource`).
+
+### Optimizations Implemented
+1. **`perf(wasm,parser): add fast-reject guards and remove stringstream overhead in normalizeBNGLSource`** (`cpp/parser/BNGAstVisitor.cpp`)
+   - Added zero-allocation `containsAsciiInsensitive`, `asciiEqualsLower`, `extractFirstTwoWords`, and `joinLines` helpers.
+   - Added exact cheap-rejection guards to `normalizePopulationMapRates`, `normalizePopulationTypesBlock`, `normalizeFixedSeedCompartmentMarkers`, `normalizeTopLevelProtocolBlocks`, `normalizeTrailingCommasInLists`, `normalizeEmptyReactantFunctionDeclarations`, `normalizeLegacyActionNames`, `normalizeEmptyHybridActionList`, `normalizeUnitSyntax`, `normalizeTfunSyntax`, `normalizeCommentedSimulateContinuations`, `joinLineContinuations`, and `captureParameterComments`.
+   - Made `normalizeLegacyBlockHeaders` and `normalizeLooseActionsInsideModel` scan via `std::string_view` without allocating or copying when no line changes, and replaced `std::ostringstream`/`std::istringstream` usage in normalization passes and `captureParameterComments`.
+2. **`perf(wasm,host): inline Buffer 0, flat ResponseStore, and zero-copy request string lookups`** (`cpp/host/host_json.hpp`, `cpp/host/host_finite.cpp`, `cpp/host/host_nf.cpp`, `cpp/host/host_interchange.cpp`)
+   - Added shared `bng::host::HostResponse` (inline `buf0_` + optional `extra_` vector for buffers 1..N) and flat `bng::host::ResponseStore` in `host_json.hpp`, replacing duplicated `std::unordered_map<uint32_t, std::unique_ptr<ResponseObject>>` stores across all three Host ABI modules.
+   - Added `getOptionalStringPtr` for zero-copy `"op"`, `"bngl_source"`, and `"sbml_xml"` access, and moved `bnglSource`/`sourceName` into `HostedSession` in `handleSessionOpen`.
+
+### Rejected / Deferred Experiments
+- **`wasm-ld --icf=all`**: Rejected — `0 B` delta (`wasm-ld` does not implement ICF beyond LLVM LTO `-enable-merge-functions`).
+- **Extra `wasm-opt --merge-similar-functions` / `--duplicate-function-elimination` / `--converge` passes**: Rejected — only `-0.05%` raw (`-4.7 KB` total across 3 modules) because `em++ -Oz` already runs `wasm-opt -Oz`.
+- **Stripping ANTLR4 `ParseTreeListener` (`enterRule`/`exitRule`)**: Deferred — only ~12.5 KB/module (~0.4%) and alters generated ANTLR listener API surface.
+
+### Measured Results (Baseline `20440ab1` vs. Candidate `perf/daily-wasm-2026-12-21`)
+
+#### Binary & JS Glue Sizes
+| Module | Artifact | Baseline Raw | Candidate Raw | Delta Raw | Baseline Gzip-9 | Candidate Gzip-9 | Delta Gzip-9 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bng3_finite` | `.wasm` | 2,312,032 B | 2,311,840 B | -0.01% (-192 B) | 882,504 B | 883,398 B | +0.10% (+894 B) |
+| `bng3_finite` | `.mjs` | 6,401 B | 6,401 B | 0.00% | 3,045 B | 3,045 B | 0.00% |
+| `bng3_nf` | `.wasm` | 1,980,260 B | 1,981,221 B | +0.05% (+961 B) | 761,713 B | 762,324 B | +0.08% (+611 B) |
+| `bng3_nf` | `.mjs` | 6,361 B | 6,361 B | 0.00% | 3,034 B | 3,034 B | 0.00% |
+| `bng3_interchange` | `.wasm` | 4,727,762 B | 4,727,717 B | -0.00% (-45 B) | 1,801,230 B | 1,802,491 B | +0.07% (+1,261 B) |
+| `bng3_interchange` | `.mjs` | 6,371 B | 6,371 B | 0.00% | 3,036 B | 3,036 B | 0.00% |
+| **Total WASM** | **3 `.wasm`** | **9,020,054 B** | **9,020,778 B** | **+0.01%** (+724 B) | **3,445,447 B** | **3,448,213 B** | **+0.08%** (+2,766 B) |
+
+#### Interleaved Node.js Cold-Init Timings (15 alternating subprocess pairs, median)
+| Module | Cold Total (import + init + open/close) | Delta |
+| --- | ---: | ---: |
+| `bng3_finite` | 7.552 ms → 7.663 ms | +1.5% (noise) |
+| `bng3_nf` | 6.521 ms → 6.578 ms | +0.9% (noise) |
+| `bng3_interchange` | 11.186 ms → 11.339 ms | +1.4% (noise) |
+
+#### Interleaved Node.js Host ABI & Marshaling Timings (15 alternating pairs, median)
+| Workload | Baseline | Candidate | Delta |
+| --- | ---: | ---: | ---: |
+| `bng3_interchange` `bngl_to_export(sbml)` × 10 | 10.928 ms | 8.674 ms | **-20.6%** |
+| `bng3_finite` `session_open` (small) × 10 | 5.894 ms | 5.350 ms | **-9.2%** |
+| `bng3_finite` `hello` × 500 | 1.512 ms | 1.413 ms | **-6.6%** |
+| `bng3_finite` `session_open` (large, 30-rule) × 5 | 25.352 ms | 23.992 ms | **-5.4%** |
+| `bng3_interchange` `analyze(crnt)` × 10 | 7.712 ms | 7.350 ms | **-4.7%** |
+| `bng3_nf` `nf_run` (50 steps) × 5 | 6.889 ms | 6.579 ms | **-4.5%** |
+
+### Verification
+- Clean `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
+- Native Release `cmake --build build-native && ctest --test-dir build-native --output-on-failure`: **1045/1045 tests passed (0 failures)**, including all `host::` C++ ABI contract tests.
