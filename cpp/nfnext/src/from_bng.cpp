@@ -9204,11 +9204,20 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
         ParticleId p2{};
         std::uint16_t s1{0};
         std::uint16_t s2{0};
-        std::uint64_t epoch{0};
+        std::uint32_t epoch{0};
         std::uint8_t stillConn{0};
     };
+    struct LocalRateCacheEntry {
+        ParticleId p[3]{};
+        std::uint32_t epoch{0};
+        double rate{0.0};
+    };
     std::vector<std::vector<UnbindConnCacheEntry>> ruleUnbindConnCache;
-    if (!allRulesStaticInc) ruleUnbindConnCache.resize(nExpandedRules);
+    std::vector<std::vector<LocalRateCacheEntry>> ruleLocalRateCache;
+    if (!allRulesStaticInc) {
+        ruleUnbindConnCache.resize(nExpandedRules);
+        ruleLocalRateCache.resize(nExpandedRules);
+    }
     std::vector<std::pair<std::size_t, double>> scratchValidW;
     std::vector<std::size_t> scratchValidCis;
 
@@ -11458,7 +11467,7 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                                 const bool useUnbindCache = singleUnbindCheck && modelCanFormCycle;
                                 std::vector<UnbindConnCacheEntry>* unbindCache = nullptr;
                                 if (useUnbindCache) {
-                                    state.ensureComplexTrackingReady();
+                                    state.enableComplexEpochTracking(true);
                                     unbindCache = &ruleUnbindConnCache[index];
                                     if (unbindCache->size() < nConn) unbindCache->resize(nConn);
                                 }
@@ -11478,7 +11487,7 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                                         s1 = sm[cl.smap_offsets[ubN1] + ubS1];
                                         s2 = sm[cl.smap_offsets[ubN2] + ubS2];
                                     }
-                                    const std::uint64_t cEpoch = state.complexTopoEpochAtSlot(p1.index);
+                                    const std::uint32_t cEpoch = state.complexTopoEpochAtSlot(p1.index);
                                     auto& entry = (*unbindCache)[ci];
                                     if (entry.epoch == cEpoch && entry.p1 == p1 && entry.p2 == p2 &&
                                         entry.s1 == s1 && entry.s2 == s2) {
@@ -11506,44 +11515,76 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                                             setObservableEnv(depId, obsIt->second);
                                         }
                                     }
+                                    const bool useLocalRateCache =
+                                        prep.isDynamic && !hasExpressionDelays &&
+                                        prep.compiledFunction->observableDependencies().empty() &&
+                                        cl.n_nodes > 0 && cl.n_nodes <= 3;
+                                    std::vector<LocalRateCacheEntry>* localRateCache = nullptr;
+                                    if (useLocalRateCache) {
+                                        state.enableComplexEpochTracking(true);
+                                        localRateCache = &ruleLocalRateCache[index];
+                                        if (localRateCache->size() < nConn) localRateCache->resize(nConn);
+                                    }
                                     scratchValidW.clear();
                                     if (scratchValidW.capacity() < nConn) scratchValidW.reserve(nConn);
                                     for (std::size_t ci = 0; ci < nConn; ++ci) {
                                         const ParticleId* parts = cl.flat_particles.data() + ci * cl.n_nodes;
-                                        if (!passesUnbind(ci, parts)) continue;
+                                        if (singleUnbindCheck && !passesUnbind(ci, parts)) continue;
                                         double mRate = rate;
                                         if (prep.isDynamic) {
-                                            ParticleId lastComplexAnchor{};
-                                            for (const auto& lb : rule.local_observable_bindings) {
-                                                if (lb.reactant_node >= cl.n_nodes ||
-                                                    lb.observable_index >= observables.size()) {
-                                                    refuse("invalid scoped observable binding");
+                                            bool rateHit = false;
+                                            std::uint32_t mEpoch = 0;
+                                            if (useLocalRateCache) {
+                                                mEpoch = state.complexMutEpochAtSlot(parts[0].index);
+                                                const auto& lr = (*localRateCache)[ci];
+                                                if (lr.epoch == mEpoch && lr.p[0] == parts[0] &&
+                                                    (cl.n_nodes < 2 || lr.p[1] == parts[1]) &&
+                                                    (cl.n_nodes < 3 || lr.p[2] == parts[2])) {
+                                                    mRate = lr.rate;
+                                                    rateHit = true;
                                                 }
-                                                const auto anchor = parts[lb.reactant_node];
-                                                if (!lb.molecule_scope) {
-                                                    if (anchor != lastComplexAnchor) {
-                                                        state.complexMembers(anchor, scratchMembers);
-                                                        lastComplexAnchor = anchor;
+                                            }
+                                            if (!rateHit) {
+                                                ParticleId lastComplexAnchor{};
+                                                for (const auto& lb : rule.local_observable_bindings) {
+                                                    if (lb.reactant_node >= cl.n_nodes ||
+                                                        lb.observable_index >= observables.size()) {
+                                                        refuse("invalid scoped observable binding");
                                                     }
-                                                } else if (lastComplexAnchor.valid() || !scratchMembers.empty()) {
-                                                    scratchMembers.clear();
-                                                    lastComplexAnchor = {};
+                                                    const auto anchor = parts[lb.reactant_node];
+                                                    if (!lb.molecule_scope) {
+                                                        if (anchor != lastComplexAnchor) {
+                                                            state.complexMembers(anchor, scratchMembers);
+                                                            lastComplexAnchor = anchor;
+                                                        }
+                                                    } else if (lastComplexAnchor.valid() || !scratchMembers.empty()) {
+                                                        scratchMembers.clear();
+                                                        lastComplexAnchor = {};
+                                                    }
+                                                    const double localVal = evaluateObservableLocally(
+                                                        observables[lb.observable_index], scratchMembers,
+                                                        anchor, lb.molecule_scope);
+                                                    const auto envSlot = localObsEnvSlots[lb.slot];
+                                                    if (envSlot != FunctionEnvironment::kInvalidSlot) {
+                                                        functionEnvironment.setSlot(envSlot, localVal);
+                                                    } else {
+                                                        functionEnvironment.set(localObsEnvNames[lb.slot], localVal);
+                                                    }
                                                 }
-                                                const double localVal = evaluateObservableLocally(
-                                                    observables[lb.observable_index], scratchMembers,
-                                                    anchor, lb.molecule_scope);
-                                                const auto envSlot = localObsEnvSlots[lb.slot];
-                                                if (envSlot != FunctionEnvironment::kInvalidSlot) {
-                                                    functionEnvironment.setSlot(envSlot, localVal);
-                                                } else {
-                                                    functionEnvironment.set(localObsEnvNames[lb.slot], localVal);
+                                                mRate = prep.compiledFunction->evaluate(functionEnvironment);
+                                                if (!std::isfinite(mRate) || mRate < 0.0) {
+                                                    refuse("scoped function rate must be finite and non-negative");
+                                                }
+                                                mRate *= rule.volume_factor;
+                                                if (useLocalRateCache) {
+                                                    auto& lr = (*localRateCache)[ci];
+                                                    lr.p[0] = parts[0];
+                                                    lr.p[1] = (cl.n_nodes >= 2) ? parts[1] : ParticleId{};
+                                                    lr.p[2] = (cl.n_nodes >= 3) ? parts[2] : ParticleId{};
+                                                    lr.epoch = mEpoch;
+                                                    lr.rate = mRate;
                                                 }
                                             }
-                                            mRate = prep.compiledFunction->evaluate(functionEnvironment);
-                                            if (!std::isfinite(mRate) || mRate < 0.0) {
-                                                refuse("scoped function rate must be finite and non-negative");
-                                            }
-                                            mRate *= rule.volume_factor;
                                         }
                                         const double w = mRate / effectiveDiv;
                                         if (w > 0.0) {
@@ -11560,6 +11601,19 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                                             draw -= w;
                                         }
                                         sampled.push_back(cl.buildEmbeddingAt(chosenCi));
+                                    }
+                                } else if (!singleUnbindCheck) {
+                                    const double effRate = evalGlobalRate();
+                                    prop = rule.total_rate
+                                        ? effRate
+                                        : (effRate * static_cast<double>(nConn) / effectiveDiv);
+                                    if (prop > 0.0) {
+                                        const double u = rng.uniformOpen01(
+                                            layout.word(RngPurpose::Auxiliary, auxWord));
+                                        std::size_t pick = static_cast<std::size_t>(
+                                            u * static_cast<double>(nConn));
+                                        if (pick >= nConn) pick = nConn - 1;
+                                        sampled.push_back(cl.buildEmbeddingAt(pick));
                                     }
                                 } else {
                                     scratchValidCis.clear();

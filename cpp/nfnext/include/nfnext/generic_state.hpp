@@ -40,6 +40,9 @@ public:
     // Fast unchecked mutation helpers for callers holding validated live particles & sites.
     void setSiteStateUnchecked(ParticleId id, std::uint16_t site, std::int32_t state) {
         site_states_[static_cast<std::size_t>(id.index) * stride_ + site] = state;
+        if (complex_epoch_tracking_) {
+            complex_epochs_[complex_id_[id.index]].mut = ++state_mut_epoch_;
+        }
         markSlotDirty(id.index, siteDirtyBit(site));
     }
     void bindUnchecked(ParticleId a, std::uint16_t sa, ParticleId b, std::uint16_t sb);
@@ -96,9 +99,28 @@ public:
     std::uint32_t complexHead(std::uint32_t cid) const noexcept { return complex_head_[cid]; }
     std::uint32_t complexNext(std::uint32_t slot) const noexcept { return complex_next_[slot]; }
     std::uint32_t complexSize(std::uint32_t cid) const noexcept { return complex_size_[cid]; }
-    std::uint64_t bondTopologyEpoch() const noexcept { return bond_topology_epoch_; }
-    std::uint64_t complexTopoEpochAtSlot(std::uint32_t slot) const noexcept {
-        return complex_topo_epoch_[complex_id_[slot]];
+    struct ComplexEpochs {
+        std::uint32_t topo{1};
+        std::uint32_t mut{1};
+    };
+    void enableComplexEpochTracking(bool enable = true) const {
+        if (enable) {
+            if (!complex_tracking_) ensureComplexTracking();
+            if (!complex_epoch_tracking_) {
+                complex_epochs_.assign(complex_head_.size(), ComplexEpochs{bond_topology_epoch_, state_mut_epoch_});
+                complex_epoch_tracking_ = true;
+            }
+        } else {
+            complex_epoch_tracking_ = false;
+        }
+    }
+    std::uint32_t bondTopologyEpoch() const noexcept { return bond_topology_epoch_; }
+    std::uint32_t complexTopoEpochAtSlot(std::uint32_t slot) const noexcept {
+        return complex_epochs_[complex_id_[slot]].topo;
+    }
+    std::uint32_t stateMutationEpoch() const noexcept { return state_mut_epoch_; }
+    std::uint32_t complexMutEpochAtSlot(std::uint32_t slot) const noexcept {
+        return complex_epochs_[complex_id_[slot]].mut;
     }
     void enableComplexMoveTracking(bool enable = true) {
         if (enable && !complex_tracking_) ensureComplexTracking();
@@ -231,9 +253,11 @@ private:
     mutable std::vector<std::uint32_t> complex_prev_;
     mutable std::vector<std::uint32_t> complex_head_;
     mutable std::vector<std::uint32_t> complex_size_;
-    mutable std::vector<std::uint64_t> complex_topo_epoch_;
+    mutable bool complex_epoch_tracking_{false};
+    mutable std::vector<ComplexEpochs> complex_epochs_;
     mutable std::vector<std::uint32_t> free_cids_;
-    std::uint64_t bond_topology_epoch_{1};
+    mutable std::uint32_t bond_topology_epoch_{1};
+    mutable std::uint32_t state_mut_epoch_{1};
     mutable bool complex_move_tracking_{false};
     mutable std::vector<std::uint32_t> complex_moved_slots_;
     mutable std::vector<std::uint32_t> complex_move_stamp_;

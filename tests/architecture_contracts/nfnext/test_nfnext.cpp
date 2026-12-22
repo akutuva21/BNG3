@@ -1116,6 +1116,7 @@ int main() {
         assert(st2.complexSize(st2.complexId(c)) == 1);
 
         // Verify per-complex bond_topology_epoch_ updates only for affected complexes.
+        st2.enableComplexEpochTracking(true);
         const auto epAB0 = st2.complexTopoEpochAtSlot(a.index);
         const auto epC0 = st2.complexTopoEpochAtSlot(c.index);
         // Intra-complex ring closure bumps a/b complex epoch, leaves c untouched.
@@ -1134,6 +1135,17 @@ int main() {
         assert(st2.complexTopoEpochAtSlot(a.index) > epAB2);
         assert(st2.complexTopoEpochAtSlot(b.index) > epAB2);
         assert(st2.complexTopoEpochAtSlot(c.index) == epC0);
+
+        // Verify per-complex state_mut_epoch_ bumps on state/compartment edits without touching other complexes.
+        const auto mutA0 = st2.complexMutEpochAtSlot(a.index);
+        const auto mutC0 = st2.complexMutEpochAtSlot(c.index);
+        st2.setSiteStateUnchecked(a, 0, 1);
+        assert(st2.complexMutEpochAtSlot(a.index) > mutA0);
+        assert(st2.complexMutEpochAtSlot(c.index) == mutC0);
+        const auto mutA1 = st2.complexMutEpochAtSlot(a.index);
+        st2.setCompartment(a, 1);
+        assert(st2.complexMutEpochAtSlot(a.index) > mutA1);
+        assert(st2.complexMutEpochAtSlot(c.index) == mutC0);
     }
     std::cout << "nfnext tests: PASS\n";
     return 0;
