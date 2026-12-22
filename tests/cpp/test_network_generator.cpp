@@ -544,6 +544,23 @@ TEST_CASE("RxnList open-addressed fast table grows, deduplicates, and preserves 
         "r_tri_dup", {2, 0, 1}, {3}, "kf", 1.5, "RuleTri")));
     REQUIRE(rxns.size() == 103);
     REQUIRE(rxns.all()[102].getFactor() == 2.5);
+
+    // Pre-reserve, distinct rateLaw with identical stoichiometry, shared rateExpression,
+    // and lazy originRuleNames_ population.
+    rxns.reserve(256);
+    auto sharedExpr = std::make_shared<const std::optional<bng::ast::Expression>>(
+        bng::ast::Expression::identifier("kf_other"));
+    REQUIRE(rxns.add(bng::ast::Rxn(
+        "r0_diff_rate", {0, 1}, {2}, "kf_other", 1.0, "RuleC", sharedExpr)));
+    REQUIRE(rxns.size() == 104);
+    REQUIRE(rxns.all()[103].getRateExpression().has_value());
+    REQUIRE(rxns.all()[103].getRateExpression()->name() == "kf_other");
+    REQUIRE(rxns.all()[103].getOriginRuleComment() == "RuleC");
+    REQUIRE(rxns.all()[103].getOriginRuleNames().size() == 1);
+    REQUIRE(rxns.all()[103].getOriginRuleNames()[0] == "RuleC");
+    // Merged reaction 0 accumulated both RuleA and RuleB lazily.
+    REQUIRE(rxns.all()[0].getOriginRuleComment() == "RuleA,RuleB");
+    REQUIRE(rxns.all()[0].getOriginRuleNames().size() == 2);
 }
 
 TEST_CASE("SpeciesList::addKnownUnique lazily backfills indices on lookup and dedup") {
