@@ -651,25 +651,53 @@ std::string stripKeywordIdentPrefix(const std::string& text) {
 }
 
 bool isIdentChar(char ch) {
-    const auto uch = static_cast<unsigned char>(ch);
-    return std::isalnum(uch) != 0 || ch == '_';
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+           (ch >= '0' && ch <= '9') || ch == '_';
 }
 
 bool isIdentStart(char ch) {
-    const auto uch = static_cast<unsigned char>(ch);
-    return std::isalpha(uch) != 0 || ch == '_';
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_';
 }
 
-bool tokenizesAsPlainString(const std::string& ident) {
-    antlr4::ANTLRInputStream input(ident);
-    BNGLexer lexer(&input);
-    lexer.removeErrorListeners();
-    auto token = lexer.nextToken();
-    if (!token || token->getType() != BNGLexer::STRING) {
+bool tokenizesAsPlainString(std::string_view ident) {
+    if (ident.empty() || !isIdentStart(ident[0])) {
         return false;
     }
-    auto eofToken = lexer.nextToken();
-    return eofToken && eofToken->getType() == antlr4::Token::EOF;
+    for (std::size_t i = 1; i < ident.size(); ++i) {
+        if (!isIdentChar(ident[i])) {
+            return false;
+        }
+    }
+    // Sorted list of every BNGLexer.g4 keyword token matching [A-Za-z_][A-Za-z0-9_]*.
+    // Any other identifier tokenizes as a single BNGLexer::STRING followed by EOF.
+    static constexpr std::array<std::string_view, 198> kReservedLexerKeywords = {
+        "Arrhenius", "Counter", "DeleteMolecules", "FunctionProduct", "Hill", "LinearParameterSensitivity", "MM", "MatchOnce",
+        "Molecule", "Molecules", "MoveConnected", "NonConsuming", "Sat", "Species", "TFUN", "TextReaction",
+        "TextSpecies", "TotalRate", "_e", "_pi", "abs", "acos", "acosh", "actions",
+        "addConcentration", "argfile", "asin", "asinh", "atan", "atanh", "atol", "atomize",
+        "avg", "background", "bdf", "begin", "bifurcate", "binary_output", "blocks", "check_iso",
+        "collapse", "compartments", "complex", "continue", "cos", "cosh", "delay", "end",
+        "energy", "equil", "evaluate_expressions", "exclude_products", "exclude_reactants", "execute", "exp", "false",
+        "file", "format", "functions", "generate_hybrid_model", "generate_network", "get_final_state", "gml", "groups",
+        "if", "include_model", "include_network", "include_products", "include_reactants", "ln", "log10", "log2",
+        "log_scale", "maps", "max", "maxOrder", "max_agg", "max_conv_fails", "max_err_test_fails", "max_iter",
+        "max_num_steps", "max_sim_steps", "max_step", "max_stoich", "method", "min", "model", "mol_threshold",
+        "molecular", "molecule", "molecule_types", "molecules", "mratio", "n_output_steps", "n_scan_pts", "n_steps",
+        "netfile", "nf", "nfsim_exec", "nocslf", "notf", "observables", "ode", "opts",
+        "output_step_interval", "overwrite", "par_max", "par_min", "param", "parameter", "parameter_scan", "parameters",
+        "patterns", "pla", "pla_config", "pla_output", "poplevel", "population", "prefix", "pretty_formatting",
+        "print_CDAT", "print_end", "print_functions", "print_iter", "print_net", "print_on_stop", "priority", "protocol",
+        "quit", "reaction", "reaction_rules", "reactions", "readFile", "resetConcentrations", "resetParameters", "reset_conc",
+        "rint", "rtol", "rules", "safe", "sample_times", "saveConcentrations", "saveParameters", "save_progress",
+        "seed", "setConcentration", "setModelName", "setOption", "setParameter", "setVolume", "simulate", "simulate_nf",
+        "simulate_ode", "simulate_pla", "simulate_protocol", "simulate_psa", "simulate_rm", "simulate_ssa", "sin", "sinh",
+        "skip_actions", "sparse", "species", "sqrt", "ssa", "stats", "steady_state", "stiff",
+        "stop_if", "substanceUnits", "suffix", "sum", "t_end", "t_start", "tan", "tanh",
+        "time", "true", "type", "types", "utl", "verbose", "version", "visualize",
+        "writeCPPfile", "writeCPYfile", "writeFile", "writeLatex", "writeMDL", "writeMexfile", "writeMfile", "writeModel",
+        "writeNetwork", "writeSBML", "writeSBMLMulti", "writeSSC", "writeSSCcfg", "writeXML",
+    };
+    return !std::binary_search(kReservedLexerKeywords.begin(), kReservedLexerKeywords.end(), ident);
 }
 
 bool isBuiltinFunctionCallKeyword(const std::string& lowerIdent) {
@@ -5091,7 +5119,30 @@ ast::Expression parseExpressionImpl(const std::string& exprText) {
     BNGParser parser(&tokens);
     parser.removeErrorListeners();
 
-    auto* exprCtx = parser.expression();
+    BNGParser::ExpressionContext* exprCtx = nullptr;
+    auto* interp = parser.getInterpreter<antlr4::atn::ParserATNSimulator>();
+    if (interp != nullptr) {
+        auto savedStrategy = parser.getErrorHandler();
+        parser.setErrorHandler(std::make_shared<antlr4::BailErrorStrategy>());
+        interp->setPredictionMode(antlr4::atn::PredictionMode::SLL);
+        try {
+            exprCtx = parser.expression();
+        } catch (const antlr4::ParseCancellationException&) {
+            exprCtx = nullptr;
+        }
+        const auto* sllCur = parser.getCurrentToken();
+        if (exprCtx == nullptr || lexerErrors.hadError() ||
+            parser.getNumberOfSyntaxErrors() != 0 ||
+            sllCur == nullptr || sllCur->getType() != antlr4::Token::EOF) {
+            tokens.reset();
+            parser.reset();
+            parser.setErrorHandler(std::move(savedStrategy));
+            interp->setPredictionMode(antlr4::atn::PredictionMode::LL);
+            exprCtx = parser.expression();
+        }
+    } else {
+        exprCtx = parser.expression();
+    }
     const auto* currentToken = parser.getCurrentToken();
     if (lexerErrors.hadError() || parser.getNumberOfSyntaxErrors() != 0 ||
         exprCtx == nullptr || currentToken == nullptr ||
@@ -6534,7 +6585,32 @@ std::unique_ptr<ast::Model> parseModelSource(const std::string& sourceText,
     if (timingEnabled()) tokens.fill();
     timer.lap("antlr_lex_only");
     BNGParser parser(&tokens);
-    auto* tree = parser.prog();
+    BNGParser::ProgContext* tree = nullptr;
+    auto* interp = parser.getInterpreter<antlr4::atn::ParserATNSimulator>();
+    if (interp != nullptr && !lexerErrors.hadError()) {
+        auto savedStrategy = parser.getErrorHandler();
+        parser.removeErrorListeners();
+        parser.setErrorHandler(std::make_shared<antlr4::BailErrorStrategy>());
+        interp->setPredictionMode(antlr4::atn::PredictionMode::SLL);
+        try {
+            tree = parser.prog();
+        } catch (const antlr4::ParseCancellationException&) {
+            tree = nullptr;
+        }
+        const auto* sllCur = parser.getCurrentToken();
+        if (tree == nullptr || lexerErrors.hadError() ||
+            parser.getNumberOfSyntaxErrors() != 0 ||
+            sllCur == nullptr || sllCur->getType() != antlr4::Token::EOF) {
+            tokens.reset();
+            parser.reset();
+            parser.addErrorListener(&antlr4::ConsoleErrorListener::INSTANCE);
+            parser.setErrorHandler(std::move(savedStrategy));
+            interp->setPredictionMode(antlr4::atn::PredictionMode::LL);
+            tree = parser.prog();
+        }
+    } else {
+        tree = parser.prog();
+    }
     timer.lap("antlr_parse_only");
     const std::size_t totalSyntaxErrors =
         lexerErrors.errorCount() + static_cast<std::size_t>(parser.getNumberOfSyntaxErrors());
@@ -6596,7 +6672,7 @@ std::string normalizeSpeciesPatternForParser(std::string_view patternText) {
             out.push_back('@');
             std::size_t j = i + 2;
             while (j < patternText.size() && isIdentChar(patternText[j])) ++j;
-            const std::string ident(patternText.substr(i + 1, j - (i + 1)));
+            const std::string_view ident = patternText.substr(i + 1, j - (i + 1));
             if (ident.rfind(kKeywordIdentPrefix, 0) != 0 && !tokenizesAsPlainString(ident)) {
                 out.append(kKeywordIdentPrefix);
             }
@@ -6609,7 +6685,7 @@ std::string normalizeSpeciesPatternForParser(std::string_view patternText) {
             const char prev = (i > 0) ? patternText[i - 1] : '\0';
             std::size_t j = i + 1;
             while (j < patternText.size() && isIdentChar(patternText[j])) ++j;
-            const std::string ident(patternText.substr(i, j - i));
+            const std::string_view ident = patternText.substr(i, j - i);
             const bool isLabel = (j < patternText.size() && patternText[j] == ':');
             if (!isLabel && prev != '@' && prev != '~' && prev != '!' && prev != '%' &&
                 ident.rfind(kKeywordIdentPrefix, 0) != 0 && !tokenizesAsPlainString(ident)) {
