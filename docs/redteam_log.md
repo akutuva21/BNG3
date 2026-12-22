@@ -315,8 +315,8 @@ Persistent log of daily adversarial bug-hunting and bug-fixing passes across `Ru
    - **Root cause**: `MexWriter.cpp` emitted `(isnan(x) ? (x) : ((x) > 0.0 ? 1.0 : ((x) < 0.0 ? -1.0 : 0.0)))` instead of a single-evaluation `bng_sign(x)` helper, and `sympy_odes.py` neither whitelisted `bng_sign`/`isnan` in `_ALLOWED_MEX_FUNCS` nor mapped them in `_math_local_dict`.
    - **Fix commit**: `332309fb` (`fix(export,sympy): emit bng_sign helper in MexWriter and support sign/isnan in sympy_odes`).
    - **Regression tests**:
-     - `tests/python/test_redteam_2026_12_22.py::test_sympy_odes_state_dependent_sign_matches_native_ode`
-     - `tests/python/test_redteam_2026_12_22.py::test_sympy_odes_legacy_isnan_ternary_in_mex`
+     - `tests/python/test_sympy_odes.py::test_sympy_odes_state_dependent_sign_matches_native_ode`
+     - `tests/python/test_sympy_odes.py::test_sympy_odes_legacy_isnan_ternary_in_mex`
 
 2. **RT-2026-12-22-02 (High — `python/bionetgen/modelapi/sympy_odes.py`)**: `export_sympy_odes()` crashed with `SympifyError: 'Disallowed function call in mathematical expression: bng_tfun'` on any BNGL model using `tfun(...)` (inline or file-backed, `step` or `linear`, time-indexed or observable-indexed), even though `MexWriter.cpp` already exports the complete `bng_tfun_x_<i>[]` / `bng_tfun_y_<i>[]` tables and `bng_tfun(...)` calls.
    - **Minimal reproducer**: `f() = k0 * tfun([0.5, 1.5, 2.5], [0.2, 1.4, 0.6], time, method=>"step"|"linear")` and observable-indexed `tfun([20.0, 60.0], [0.1, 0.5], Atot, method=>"linear")` passed to `export_sympy_odes(model)`.
@@ -324,8 +324,8 @@ Persistent log of daily adversarial bug-hunting and bug-fixing passes across `Ru
    - **Root cause**: `_extract_odes_from_cpp_mex` never parsed the `static const double bng_tfun_[xy]_<i>[]` arrays emitted by `MexWriter.cpp`, and `_ALLOWED_MEX_FUNCS` rejected `bng_tfun`.
    - **Fix commit**: `0a5d93de` (`fix(sympy): lower MexWriter bng_tfun tables to exact Piecewise expressions`).
    - **Regression tests**:
-     - `tests/python/test_redteam_2026_12_22.py::test_sympy_odes_inline_time_tfun_matches_native_ode` (`step`, `linear`)
-     - `tests/python/test_redteam_2026_12_22.py::test_sympy_odes_observable_indexed_linear_tfun`
+     - `tests/python/test_sympy_odes.py::test_sympy_odes_inline_time_tfun_matches_native_ode` (`step`, `linear`)
+     - `tests/python/test_sympy_odes.py::test_sympy_odes_observable_indexed_linear_tfun`
 
 3. **RT-2026-12-22-03 (Medium — `python/bionetgen/modelapi/sympy_odes.py`)**: `export_sympy_odes(model)` ignored a `BioNetGenModel`'s already-generated bounded network (`model._network`, e.g., from `model.generate_network(max_iter=1)`) and unconditionally re-ran unbounded `model.generate_network()`, returning the wrong network size or hanging indefinitely on infinite-polymerization models.
    - **Minimal reproducer**: 5-state chain `A(s~0) -> A(s~1) -> A(s~2) -> A(s~3) -> A(s~4)` with `model.generate_network(max_iter=1)` (2 species) followed by `export_sympy_odes(model)` (returned 5 species before fix; infinite hang on `A(b,b) + A(b,b) -> A(b!1,b).A(b!1,b)`).
@@ -333,7 +333,7 @@ Persistent log of daily adversarial bug-hunting and bug-fixing passes across `Ru
    - **Root cause**: `_export_modern_sympy_odes` called `model.generate_network()` unconditionally instead of checking `model._network if model._network is not None else model.generate_network()`.
    - **Fix commit**: `3d035fd5` (`fix(sympy): reuse cached BioNetGenModel network in export_sympy_odes`).
    - **Regression test**:
-     - `tests/python/test_redteam_2026_12_22.py::test_sympy_odes_reuses_bounded_cached_network`
+     - `tests/python/test_sympy_odes.py::test_sympy_odes_reuses_bounded_cached_network`
 
 ### Deferred / Reproduced Only
 
