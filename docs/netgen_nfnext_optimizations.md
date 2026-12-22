@@ -620,3 +620,71 @@ Daily profile-guided optimization ledger strictly scoped to BNG3's unique perfor
 - **Unconditional separate `complex_topo_epoch_` + `complex_mut_epoch_` vectors**: Allocating and updating two 8-byte epoch vectors on every `bind`/`unbind` regressed `tlbr` (-15.6%) and `ANx_noAct` (-7.5%). Replaced with opt-in packed 8-byte `ComplexEpochs` (`enableComplexEpochTracking()`), restoring `tlbr` to **+8.5%** and `ANx_noAct` to **+6.6%**.
 - **Inlined `TwoCompIndep` direct path in `sampleAndApplyDirect`**: Added ~110 lines to the hot `sampleAndApplyDirect` lambda, yielding only +1.4% on `fceri_ji` while regressing `PushPull` by -5.3% due to I-cache pressure. Reverted cleanly.
 - **Next alternating focus**: **Network Generation** (`cpp/engine/`, `cpp/ast/`, `cpp/core/`) to keep both surfaces balanced.
+
+---
+
+## 2026-12-22 — Network Generation & Compiled Complex Engine Pass (4 Optimizations, Stacked on #3)
+
+- **Branch**: `perf/daily-netgen-nfnext-2026-12-22`
+- **Stacked Base**: `perf/daily-netgen-nfnext-2026-12-21-2` (`#3`, `4566b55b`)
+- **Deduplication note**: Alternates cleanly from PR `#3` (`NFnext` CPU & Metal GPU) back onto Network Generation (`cpp/engine/CompiledSpeciesIndex.hpp`, `cpp/engine/CompiledComplexRule.hpp`, `cpp/engine/NetworkRulePlan.cpp`, `cpp/engine/NetworkGenerator.cpp`, `cpp/ast/SpeciesList.*`, `cpp/ast/Rxn.*`, `cpp/ast/RxnList.*`, `cpp/ast/ReactionRule.cpp`). Completely orthogonal to open PRs `#1`/`#4` (`PythonExportWriter.cpp`, `MexWriter.cpp`, `sympy_odes.py`), `#2` (`cpp/host/`, `BNGAstVisitor.cpp`), and `#5` (code-health cleanup).
+- **Hardware**: Apple M5 Pro, 15 CPU cores, 24 GiB RAM (macOS, arm64)
+- **Build configuration**: Identical Release builds (`cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release`) in isolated baseline (`4566b55b`) and candidate worktrees
+- **Methodology**: CPU call-stack sampling (`sample` at 1 ms before and after Opt 1–2 across `e7_gen`, `egfr_net_gen`, `fceri_ji_gen`, `isingspin_localfcn`, `isingspin_energy`, `Motivating_cBNGL`, `blbr_gen`), followed by per-model warmup (1 run each) and interleaved A/B/B/A timing (5 reps per model, 3 reps on `e7_gen`, alternating order per rep), measuring `NetworkGenerator::generateNative` total time (`BNG_NG_TIMING=1`), checking `.net` section parity against unmodified baseline `#3`, and verifying species/reaction counts against independent `BNG2.pl`.
+
+### Accepted Optimizations
+
+1. **`7dc286cf` — `perf(netgen): lazy SpeciesList indexing and zero-Nauty addKnownUnique for exact-CanonKey species`** (`cpp/ast/SpeciesList.hpp`, `cpp/ast/SpeciesList.cpp`, `cpp/engine/CompiledSpeciesIndex.hpp`, `cpp/engine/CompiledComplexRule.hpp`, `cpp/engine/NetworkRulePlan.cpp`, `tests/cpp/test_network_generator.cpp`, `tests/cpp/test_reaction_rule_expansion.cpp`)
+   - Added `SpeciesList::addKnownUnique()` with lazy index backfill (`ensureIndicesPopulated()` triggered transparently on any subsequent `findExact`, `add`, `addWithExactKey`, `addAfterExactMiss`, `containsLabel`, `indexOfLabel`, or `setCheckIso` call), skipping redundant `toStringForDedup()`, Nauty `canonicalLabelRef()`, and hash-table insertions during pure compiled network generation.
+   - Tracked `validCompactCount_` (`allSpeciesCompactValid()`) in `CompiledSpeciesIndex`: because `computeExactCanonKey` is strictly isomorphism-invariant in both success/failure and output, any candidate with `hasCanonKey == true` that misses `byCanonKey_` is guaranteed unique when all existing species are compact-valid (with symmetric two-product `A.A -> A + A` re-checked after product 0 registers).
+   - Prioritized `CompiledComplexRule::tryCompile` ahead of legacy monomer-only `directUnaryStateChange` / `directBinaryBinding` / `directBinaryUnbinding` paths when `!pruneZeroRates` (falling back cleanly to those paths before `LegacyNetworkRuleKernel`), preventing cytosolic monomer rules in `egfr_net_gen` from forcing Nauty backfill over all 356 species.
+   - Added focused regression tests covering `SpeciesList::addKnownUnique` lazy backfill (`test_network_generator.cpp`) and end-to-end symmetric dimer dissociation `A(a!1).A(a!1) -> A(a) + A(a)` (`test_reaction_rule_expansion.cpp`).
+   - Individual interleaved gain vs `#3`: `isingspin_energy` **+39.4%**, `egfr_net_gen` **+31.2%**, `isingspin_localfcn` **+30.4%**, `fceri_ji_gen` **+28.5%**, `e6_gen` **+28.1%**, `e5_gen` **+27.4%**, `e7_gen` **+25.9%**.
+
+2. **`502ebafb` — `perf(ast,engine): share Rxn rate expressions, shrink RxnList FastSlot, and replace pendingRxnMap with flat hash table`** (`cpp/ast/Rxn.hpp`, `cpp/ast/Rxn.cpp`, `cpp/ast/RxnList.hpp`, `cpp/ast/RxnList.cpp`, `cpp/engine/CompiledComplexRule.hpp`, `tests/cpp/test_network_generator.cpp`)
+   - Stored `Rxn::rateExpression_` as a `std::shared_ptr<const std::optional<Expression>>` and added a shared-expression constructor used by `CompiledComplexRule`, eliminating per-reaction recursive AST deep copies (previously 18.2% of `isingspin_localfcn` CPU samples) while preserving the `const std::optional<Expression>& getRateExpression() const` API.
+   - Deferred `Rxn::originRuleNames_` vector allocation until `getOriginRuleNames()` or a second distinct rule merges in, eliminating 172k single-element vector allocations on `e7_gen`.
+   - Shrunk `RxnList::FastSlot` from 80 bytes (duplicating `std::string rateLaw` in every slot) to a 32-byte trivially-copyable struct comparing `reactions_[slot.rxnIdx].getRateLaw()` on key match, added geometric `RxnList::reserve()`, replaced `CompiledComplexRule::pendingRxnMap_` (`std::unordered_map`) with a reusable epoch-stamped open-addressed `FlatPendingRxnMap`, and stack-formatted short `rxnLabel` strings to stay within SSO.
+   - Added focused regression tests in `tests/cpp/test_network_generator.cpp` covering shared `rateExpression`, lazy `originRuleNames_`, `RxnList::reserve()`, and 32-byte `FastSlot` rate-law discrimination.
+   - Cumulative interleaved gain (Opt 1 + Opt 2) vs `#3`: `isingspin_localfcn` **+44.5% (1.80x)**, `isingspin_energy` **+42.2% (1.73x)**, `e5_gen` **+39.0% (1.64x)**, `e6_gen` **+38.2% (1.62x)**, `fceri_ji_gen` **+37.6% (1.60x)**, `e7_gen` **+36.7% (1.58x)**, `egfr_net_gen` **+36.7% (1.58x)**.
+
+3. **`48b8bd88` — `perf(engine): zero-alloc stack canonicalization, inline small sorts, and pre-reserved materializeGraph in CompiledSpeciesIndex`** (`cpp/engine/CompiledSpeciesIndex.hpp`, `tests/cpp/test_reaction_rule_expansion.cpp`)
+   - Replaced out-of-line `libc++` `std::__introsort` calls in `hashMolIntrinsic`, `emitDiscreteCanonKey`, `refineWL1`, and `computeExactCanonKey` with single-pass already-sorted checks plus inline `sortSmall` insertion sort (`<=24` elements, `std::sort` fallback for `>24`) over stack buffers.
+   - Eliminated per-branch `std::vector<std::uint16_t> next = curColor` heap allocations inside `computeExactCanonKey`'s symmetry search using a flat depth-indexed stack/scratch color array (`<=512` slots on stack) and swapped `bestWords`/`candWords` instead of copying.
+   - Pre-reserved `PatternGraph` nodes, stack-allocated `siteNodes` (`<=64`), and pre-reserved `mNode->reserve_edges(0, m.siteCount)` (`>2`) in `CompactSpecies::materializeGraph`.
+   - Added a 4-molecule symmetric cyclic ring ($C_4$) canonicalization and factor-sum regression test in `tests/cpp/test_reaction_rule_expansion.cpp`.
+   - Cumulative interleaved gain (Opt 1–3) vs `#3`: `isingspin_localfcn` **+47.3% (1.90x)**, `isingspin_energy` **+43.7% (1.78x)**, `e5_gen` **+42.1% (1.73x)**, `egfr_net_gen` **+40.7% (1.69x)**, `fceri_ji_gen` **+40.3% (1.67x)**, `e6_gen` **+39.8% (1.66x)**.
+
+4. **`e7c5fe48` — `perf(netgen,ast): prehashed RxnList::addCompiled fast path and static-cached debug getenv checks`** (`cpp/ast/RxnList.hpp`, `cpp/ast/RxnList.cpp`, `cpp/engine/CompiledComplexRule.hpp`, `cpp/ast/ReactionRule.cpp`, `cpp/engine/NetworkGenerator.cpp`, `tests/cpp/test_network_generator.cpp`)
+   - Added `RxnList::hashRateLaw()` and `RxnList::addCompiled()` sharing the exact same `hashFastRxn` hash function as `RxnList::add()`, avoiding per-reaction `rateLaw` hashing, `|local:`/`arrhenius`/`functionproduct` scans, and `Rxn`/vector/label allocations on duplicate merges.
+   - Marked hot inner-loop debug `std::getenv("BNG_DEBUG_RULES")` and `std::getenv("BNG_DEBUG_EMBEDDINGS")` checks `static const bool` in `ReactionRule.cpp` and `NetworkGenerator.cpp` (previously ~6% of `Motivating_cBNGL` CPU samples in `__findenv_locked`).
+   - Added focused `RxnList::addCompiled` cross-path dedup, null-reaction drop, and `totalRate` flag regression tests in `tests/cpp/test_network_generator.cpp`.
+
+### Interleaved A/B/B/A Results (Cumulative vs Stacked Base `#3` `4566b55b`)
+
+| Model | Class | Species / Rxns | Base `#3` (ms) | Candidate (ms) | Speedup vs `#3` | `.net` Parity vs Base* | `BNG2.pl` Oracle |
+|---|---|---:|---:|---:|---:|---|---|
+| `tlbr_gen` | Small / polyvalent | 19 / 29 | 0.571 | 0.564 | +1.23% (1.01x) | Byte-EXACT | MATCH (19/29) |
+| `blbr_gen` | Medium / polyvalent | 20 / 92 | 1.426 | 1.406 | +1.40% (1.01x) | EXACT params/rxns/groups | MATCH (20/92) |
+| `Motivating_cBNGL` | Compartmental | 78 / 354 | 1.830 | 1.694 | **+7.43%** (1.08x) | Byte-EXACT | MATCH (78/354) |
+| `egfr_net_gen` | Large signaling | 356 / 3,749 | 6.358 | 3.698 | **+41.84%** (1.72x) | EXACT params/rxns/groups | MATCH (356/3,749) |
+| `fceri_ji_gen` | Large signaling | 354 / 3,680 | 4.272 | 2.535 | **+40.66%** (1.69x) | EXACT params/rxns/groups | N/A (Perl error)† |
+| `e5_gen` | Combinatorial multisite | 1,026 / 7,680 | 6.933 | 4.042 | **+41.70%** (1.72x) | EXACT params/rxns/groups | MATCH (1,026/7,680) |
+| `e6_gen` | Large combinatorial | 4,098 / 36,864 | 34.189 | 20.592 | **+39.77%** (1.66x) | EXACT params/rxns/groups | — |
+| `e7_gen` | Very large combinatorial | 16,386 / 172,032 | 169.518 | 104.865 | **+38.14%** (1.62x) | EXACT params/rxns/groups | — |
+| `isingspin_localfcn` | Local functions | 64 / 496 | 2.195 | 1.182 | **+46.15%** (1.86x) | EXACT params/rxns/groups | MATCH (64/496) |
+| `isingspin_energy` | Energy / Arrhenius | 64 / 480 | 1.693 | 0.947 | **+44.06%** (1.79x) | EXACT params/rxns/groups | MATCH (64/480) |
+
+\* On all 10 models, `parameters`, `reactions`, and `groups` sections are byte-identical to baseline `#3` and every species index maps to the identical species; `tlbr_gen` and `Motivating_cBNGL` are byte-identical end-to-end, while on the remaining models skipping redundant Nauty labeling leaves equivalent bond numbering on symmetric multi-copy species.
+† `fceri_ji_gen.bngl` exits nonzero under legacy `BNG2.pl`; BNG3 candidate matches BNG3 baseline `#3` on all `parameters`, `reactions`, and `groups`.
+
+### Verification Summary
+- **C++ CTest**: `1,046/1,046` passed (100%, 0 failures, 1.92s, including `architecture_layer_dependencies` and new tests for `SpeciesList::addKnownUnique`, symmetric dimer dissociation, shared `Rxn` rate expressions, lazy `originRuleNames_`, 32B `FastSlot`, $C_4$ ring canonicalization, and `RxnList::addCompiled`).
+- **Python full `tests/python`**: `5,967` passed, `32` skipped, `2` xfailed, `0` regressions (the 3 environment-specific failures—`test_b18_jax_ssa_never_fires_zero_propensity_or_goes_negative`, `test_generated_notebooks_execute_in_qualified_kernel`, and `test_formal_lean_crnt_export_bridge`—reproduced identically on unmodified baseline `#3`).
+- **Oracle & `.net` parity**: `10/10` models have byte-identical `parameters`, `reactions`, and `groups` sections vs baseline `#3` (`tlbr_gen` and `Motivating_cBNGL` fully byte-identical); `7/7` compatible models match independent `BNG2.pl` species and reaction counts exactly.
+- **Diff hygiene**: `git diff --check` clean (no Python files modified).
+
+### Rejected / Deferred Experiments
+- **Exact-size `reactions_.reserve(expectedTotal)` in `RxnList::reserve()`**: Calling exact-size `std::vector::reserve()` on every rule expansion turned geometric growth into quadratic copying on `e5`/`e6`/`e7` (-289% to -1233%). Fixed by growing `reactions_` geometrically by powers of 2, lifting `e5_gen` to **+41.7%** and `e7_gen` to **+38.1%**.
+- **Eager mid-iteration `speciesIndex.sync(speciesList, speciesList.size())` inside `applyMutationsAndEmit`**: Triggered unnecessary `ingest()`/`computeExactCanonKey()` on final-iteration species added by `LegacyNetworkRuleKernel` rules in mixed models (`tlbr_gen` -3.5%, and swapped 3 symmetric species index pairs in `Motivating_cBNGL`). Removed cleanly in favor of relying on `allSpeciesCompactValid(speciesList.size())`, turning `tlbr_gen` to **+1.2%** (Byte-EXACT) and restoring `Motivating_cBNGL` to **+7.4%** (Byte-EXACT).
+- **Next alternating focus**: `NFnext` (`cpp/nfnext/` and Metal GPU `cpp/engine/gpu/NfnextMetalBackend.mm`) to keep both surfaces balanced.
