@@ -280,8 +280,8 @@ bool hasScopedArgument(const std::string& pattern, const std::string& argument) 
     while (position != std::string::npos) {
         const std::size_t end = position + needle.size();
         if (end == pattern.size() || pattern.compare(end, 2, "::") == 0 ||
-            !std::isalnum(static_cast<unsigned char>(pattern[end])) &&
-                pattern[end] != '_') {
+            (!std::isalnum(static_cast<unsigned char>(pattern[end])) &&
+                pattern[end] != '_')) {
             return true;
         }
         position = pattern.find(needle, position + 1);

@@ -690,7 +690,6 @@ void PsaSimulator::compile() {
         return isReverse ? it->second.reverse : std::optional<bng::compile::RateLawKind>(it->second.forward);
     };
 
-    const bool hasCompartments = !model_.getCompartments().empty();
     compiledRxns_.clear();
     compiledRxns_.reserve(network_.reactions.size());
     std::size_t rxnIndex = 0;
