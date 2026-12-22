@@ -545,3 +545,35 @@ TEST_CASE("RxnList open-addressed fast table grows, deduplicates, and preserves 
     REQUIRE(rxns.size() == 103);
     REQUIRE(rxns.all()[102].getFactor() == 2.5);
 }
+
+TEST_CASE("SpeciesList::addKnownUnique lazily backfills indices on lookup and dedup") {
+    BNGcore::EntityType typeA("A", BNGcore::ENTITY_NODE_TYPE, BNGcore::NULL_STATE_TYPE);
+    BNGcore::EntityType typeB("B", BNGcore::ENTITY_NODE_TYPE, BNGcore::NULL_STATE_TYPE);
+
+    auto makeMonomer = [](const BNGcore::EntityType& t) {
+        BNGcore::PatternGraph pg;
+        pg.add_node(new BNGcore::Node(t));
+        return bng::ast::Species(bng::ast::SpeciesGraph(std::move(pg), ""), 0.0, false, "");
+    };
+
+    bng::ast::SpeciesList list;
+    const std::size_t idxA = list.addKnownUnique(makeMonomer(typeA));
+    const std::size_t idxB = list.addKnownUnique(makeMonomer(typeB));
+    REQUIRE(idxA == 0);
+    REQUIRE(idxB == 1);
+    REQUIRE(list.size() == 2);
+
+    // Subsequent findExact, add, and label queries must transparently backfill and deduplicate.
+    std::string exactA;
+    const auto foundA = list.findExact(makeMonomer(typeA), exactA);
+    REQUIRE(foundA.has_value());
+    REQUIRE(*foundA == idxA);
+
+    const auto [dupB, insertedB] = list.add(makeMonomer(typeB));
+    REQUIRE_FALSE(insertedB);
+    REQUIRE(dupB == idxB);
+
+    const std::string labelA = list.get(idxA).getSpeciesGraph().canonicalLabel();
+    REQUIRE(list.containsLabel(labelA));
+    REQUIRE(list.indexOfLabel(labelA) == idxA);
+}

@@ -14,6 +14,9 @@ const char* SpeciesList::identityLayer() {
 }
 
 void SpeciesList::setCheckIso(bool enabled) {
+    if (checkIso_ != enabled && indexedUpTo_ < species_.size()) {
+        ensureIndicesPopulated();
+    }
     checkIso_ = enabled;
 }
 
@@ -28,6 +31,9 @@ std::optional<std::size_t> SpeciesList::findExact(const Species& species) const 
 
 std::optional<std::size_t> SpeciesList::findExact(
     const Species& species, std::string& exact) const {
+    if (indexedUpTo_ < species_.size()) {
+        ensureIndicesPopulated();
+    }
     exact = species.getSpeciesGraph().toStringForDedup();
     if (exact.empty()) {
         return std::nullopt;
@@ -52,6 +58,9 @@ std::pair<std::size_t, bool> SpeciesList::add(Species species) {
     // exact keys so product lookup via findExact()/addWithExactKey() deduplicates
     // by exact string without running graph isomorphism.
     if (!checkIso_) {
+        if (indexedUpTo_ < species_.size()) {
+            ensureIndicesPopulated();
+        }
         const std::string exact = species.getSpeciesGraph().toStringForDedup();
         const std::size_t index = species_.size();
         species.setIndex(index);
@@ -59,6 +68,7 @@ std::pair<std::size_t, bool> SpeciesList::add(Species species) {
         if (!exact.empty()) {
             indicesByExactString_[exact].push_back(index);
         }
+        indexedUpTo_ = species_.size();
         return {index, true};
     }
 
@@ -75,7 +85,50 @@ std::pair<std::size_t, bool> SpeciesList::addAfterExactMiss(
     return addChecked(std::move(species), std::move(exact), true, true);
 }
 
+std::size_t SpeciesList::addKnownUnique(Species species) {
+    const std::size_t index = species_.size();
+    species.setIndex(index);
+    species_.push_back(std::move(species));
+    return index;
+}
+
+void SpeciesList::ensureIndicesPopulated() const {
+    for (std::size_t i = indexedUpTo_; i < species_.size(); ++i) {
+        const auto& sp = species_[i];
+        const std::string preExact = sp.getSpeciesGraph().toStringForDedup();
+        if (checkIso_) {
+            const std::string& label = sp.getSpeciesGraph().canonicalLabelRef();
+            indicesByLabel_[label].push_back(i);
+            std::string postExact = preExact;
+            if (!sp.getCompartment().empty()) {
+                postExact = sp.getSpeciesGraph().toStringForDedup();
+            }
+            if (!postExact.empty()) {
+                auto& bucket = indicesByExactString_[postExact];
+                if (std::find(bucket.begin(), bucket.end(), i) == bucket.end()) {
+                    bucket.push_back(i);
+                }
+            }
+            if (!preExact.empty() && preExact != postExact) {
+                auto& bucket = indicesByExactString_[preExact];
+                if (std::find(bucket.begin(), bucket.end(), i) == bucket.end()) {
+                    bucket.push_back(i);
+                }
+            }
+            if (hasNonNautyCompleteSpecies_) {
+                indicesByFingerprint_[sp.getSpeciesGraph().fingerprint()].push_back(i);
+            }
+        } else if (!preExact.empty()) {
+            indicesByExactString_[preExact].push_back(i);
+        }
+    }
+    indexedUpTo_ = species_.size();
+}
+
 void SpeciesList::ensureFingerprintIndexPopulated() {
+    if (indexedUpTo_ < species_.size()) {
+        ensureIndicesPopulated();
+    }
     if (hasNonNautyCompleteSpecies_) {
         return;
     }
@@ -87,6 +140,9 @@ void SpeciesList::ensureFingerprintIndexPopulated() {
 
 std::pair<std::size_t, bool> SpeciesList::addChecked(
     Species species, std::string exact, bool hasExact, bool skipInitialExactLookup) {
+    if (indexedUpTo_ < species_.size()) {
+        ensureIndicesPopulated();
+    }
     // Use compartment-aware string for dedup to distinguish species that differ
     // only by per-molecule compartments (e.g., Im@CP.NP vs Im@NU.NP).
     if (!hasExact) {
@@ -134,6 +190,7 @@ std::pair<std::size_t, bool> SpeciesList::addChecked(
         if (!currentExact.empty() && currentExact != exact) {
             indicesByExactString_[currentExact].push_back(index);
         }
+        indexedUpTo_ = species_.size();
         return {index, true};
     }
 
@@ -247,6 +304,7 @@ std::pair<std::size_t, bool> SpeciesList::addChecked(
     if (hasNonNautyCompleteSpecies_) {
         indicesByFingerprint_[fp].push_back(index);
     }
+    indexedUpTo_ = species_.size();
     return {index, true};
 }
 
@@ -259,11 +317,17 @@ Species& SpeciesList::get(std::size_t index) {
 }
 
 bool SpeciesList::containsLabel(const std::string& canonicalLabel) const {
+    if (indexedUpTo_ < species_.size()) {
+        ensureIndicesPopulated();
+    }
     const auto found = indicesByLabel_.find(canonicalLabel);
     return found != indicesByLabel_.end() && !found->second.empty();
 }
 
 std::size_t SpeciesList::indexOfLabel(const std::string& canonicalLabel) const {
+    if (indexedUpTo_ < species_.size()) {
+        ensureIndicesPopulated();
+    }
     const auto found = indicesByLabel_.find(canonicalLabel);
     if (found == indicesByLabel_.end() || found->second.empty()) {
         throw std::runtime_error("Unknown species label: " + canonicalLabel);

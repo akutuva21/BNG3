@@ -1910,16 +1910,30 @@ private:
                 prodIdx[k] = *resolvedIdx[k];
                 continue;
             }
-            std::string exact;
-            const auto existing = speciesList.findExact(*materialized[k], exact);
-            std::size_t pIdx = 0;
-            if (existing.has_value()) {
-                pIdx = *existing;
-            } else {
-                if (!useCanonDedup) {
-                    materialized[k]->getSpeciesGraph().canonicalLabel();
+            // If k == 0 inserted a brand-new species above, a symmetric second
+            // product (e.g. A.A -> A + A) may match it in byCanonKey_ now.
+            if (k > 0 && useCanonDedup && hasCanonKey[k] && !resolvedIdx[0].has_value()) {
+                if (const auto hit = speciesIndex.findByCanonKey(scratchCanonKeys_[k]);
+                    hit.has_value()) {
+                    prodIdx[k] = *hit;
+                    continue;
                 }
-                pIdx = speciesList.addWithExactKey(std::move(*materialized[k]), std::move(exact)).first;
+            }
+            std::size_t pIdx = 0;
+            if (useCanonDedup && hasCanonKey[k] &&
+                speciesIndex.allSpeciesCompactValid(speciesList.size())) {
+                pIdx = speciesList.addKnownUnique(std::move(*materialized[k]));
+            } else {
+                std::string exact;
+                const auto existing = speciesList.findExact(*materialized[k], exact);
+                if (existing.has_value()) {
+                    pIdx = *existing;
+                } else {
+                    if (!useCanonDedup) {
+                        materialized[k]->getSpeciesGraph().canonicalLabel();
+                    }
+                    pIdx = speciesList.addWithExactKey(std::move(*materialized[k]), std::move(exact)).first;
+                }
             }
             if (useCanonDedup) {
                 speciesIndex.registerSpecies(pIdx, scratchComps_[k], scratchCanonKeys_[k],

@@ -293,6 +293,7 @@ struct CompactSpecies {
     std::int16_t outerCompId = -1;
     bool valid = false;
     bool hasPolyvalent = false;
+    bool hasCanonKey = false;
     std::uint64_t molTypeMask = 0;
     std::vector<CompactMol> mols;
     std::vector<CompactSite> sites;
@@ -303,6 +304,7 @@ struct CompactSpecies {
         outerCompId = -1;
         valid = false;
         hasPolyvalent = false;
+        hasCanonKey = false;
         molTypeMask = 0;
         mols.clear();
         sites.clear();
@@ -1132,9 +1134,14 @@ public:
                 const auto& sp = speciesList.get(i);
                 if (species_[i].ingest(sp.getSpeciesGraph().getGraph(),
                                        sp.getCompartment(), schema_)) {
+                    ++validCompactCount_;
                     if (detail::computeExactCanonKey(species_[i], syncKey_, canonScratch_,
                                                      maxSymmetryLeaves_)) {
                         byCanonKey_.emplace(syncKey_, i);
+                        if (!species_[i].hasCanonKey) {
+                            species_[i].hasCanonKey = true;
+                            ++canonIndexedCount_;
+                        }
                     }
                 }
             }
@@ -1149,6 +1156,15 @@ public:
         return byCanonKey_.find(key);
     }
 
+    // True iff every species in [0, speciesListSize) has been ingested as a valid
+    // CompactSpecies and had computeExactCanonKey attempted with maxSymmetryLeaves_.
+    // Because computeExactCanonKey's success/failure and output are strictly
+    // isomorphism-invariant, any candidate with hasCanonKey == true that misses
+    // byCanonKey_ is guaranteed unique when allSpeciesCompactValid() holds.
+    bool allSpeciesCompactValid(std::size_t speciesListSize) const noexcept {
+        return synced_ == speciesListSize && validCompactCount_ == speciesListSize;
+    }
+
     void registerSpecies(std::size_t idx,
                          const CompactSpecies& cs,
                          const CanonKey& key,
@@ -1159,9 +1175,15 @@ public:
         }
         if (!species_[idx].valid) {
             species_[idx] = cs;
+            species_[idx].hasCanonKey = false;
+            ++validCompactCount_;
         }
         if (hasKey) {
             byCanonKey_.emplace(key, idx);
+            if (!species_[idx].hasCanonKey) {
+                species_[idx].hasCanonKey = true;
+                ++canonIndexedCount_;
+            }
         }
         // Keep posting lists strictly ordered by idx by only appending when synced_ advances.
         while (synced_ < species_.size() && species_[synced_].valid) {
@@ -1225,6 +1247,8 @@ private:
     CanonScratch canonScratch_;
     CanonKey syncKey_;
     std::size_t synced_ = 0;
+    std::size_t validCompactCount_ = 0;
+    std::size_t canonIndexedCount_ = 0;
 };
 
 } // namespace bng::engine

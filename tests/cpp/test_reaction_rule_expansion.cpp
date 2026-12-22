@@ -2944,4 +2944,30 @@ end model
         CHECK(net.species.size() == 3);
         CHECK(net.reactions.size() == 2);
     }
+
+    SECTION("Symmetric dimer dissociation deduplicates two identical newly-discovered products") {
+        auto model = parseModel(R"(
+begin model
+begin parameters
+  koff 1.0
+end parameters
+begin molecule types
+  A(a)
+end molecule types
+begin seed species
+  A(a!1).A(a!1) 10
+end seed species
+begin reaction rules
+  A(a!1).A(a!1) -> A(a) + A(a) koff
+end reaction rules
+end model
+)");
+        REQUIRE(model != nullptr);
+        const auto net = engine::NetworkGenerator(*model).generateNative(10);
+        REQUIRE(net.species.size() == 2);
+        REQUIRE(net.reactions.size() == 1);
+        REQUIRE(net.reactions.all()[0].getProducts().size() == 2);
+        CHECK(net.reactions.all()[0].getProducts()[0] ==
+              net.reactions.all()[0].getProducts()[1]);
+    }
 }

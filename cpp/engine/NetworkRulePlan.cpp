@@ -1561,14 +1561,11 @@ struct NetworkRulePlan::Impl {
                           !compiledRule.delayExpression().has_value() &&
                           !compiledRule.resolvedDelayExpression().has_value() &&
                           !compiledRule.hasDrivingWork()),
-          directUnaryStateChange(qualifiesDirectUnaryStateChange(
-              compiledRule, direction, model)),
-          directUnaryDeletion(!directSynthesis && !directUnaryStateChange &&
+          directUnaryStateChange(false),
+          directUnaryDeletion(!directSynthesis &&
               qualifiesDirectUnaryDeletion(compiledRule, direction, model)),
-          directBinaryBinding(!directSynthesis && !directUnaryStateChange && !directUnaryDeletion &&
-              qualifiesDirectBinaryBinding(compiledRule, direction, model)),
-          directBinaryUnbinding(!directSynthesis && !directUnaryStateChange && !directUnaryDeletion && !directBinaryBinding &&
-              qualifiesDirectBinaryUnbinding(compiledRule, direction, model)),
+          directBinaryBinding(false),
+          directBinaryUnbinding(false),
           filters(lowerFilters(direction, context)),
           localObservables(lowerLocalObservableDependencies(
             compiledRule, direction, model, context, reverseDirection)),
@@ -1579,6 +1576,28 @@ struct NetworkRulePlan::Impl {
           return expressionUsesFunctionProduct(
               direction.rateLaw->resolvedExpression(), model, activeFunctions);
         }()) {
+        if (!directSynthesis && !directUnaryDeletion) {
+            if (!pruneZeroRates) {
+                const CompiledModelSchema* schemaPtr = sharedSchema;
+                std::optional<CompiledModelSchema> localSchema;
+                if (schemaPtr == nullptr) {
+                    localSchema.emplace(model, context);
+                    schemaPtr = &*localSchema;
+                }
+                compiledComplex = CompiledComplexRule::tryCompile(
+                    compiledRule, direction, model, *schemaPtr, name,
+                    reverseDirection, pruneZeroRates,
+                    /*allowBimolecular=*/true, /*allowDuplicateSites=*/true);
+            }
+            if (!compiledComplex.has_value()) {
+                directUnaryStateChange = qualifiesDirectUnaryStateChange(
+                    compiledRule, direction, model);
+                directBinaryBinding = !directUnaryStateChange &&
+                    qualifiesDirectBinaryBinding(compiledRule, direction, model);
+                directBinaryUnbinding = !directUnaryStateChange && !directBinaryBinding &&
+                    qualifiesDirectBinaryUnbinding(compiledRule, direction, model);
+            }
+        }
         if (directSynthesis) {
             synthesisProducts.reserve(direction.productPatterns.size());
             for (const auto& pattern : direction.productPatterns) {
@@ -1671,7 +1690,7 @@ struct NetworkRulePlan::Impl {
                     compile::lowerResolvedExpressionToAst(resolved, model);
                 directRateLaw = directRateExpression->toString();
             }
-        } else {
+        } else if (!compiledComplex.has_value()) {
             const CompiledModelSchema* schemaPtr = sharedSchema;
             std::optional<CompiledModelSchema> localSchema;
             if (schemaPtr == nullptr) {
