@@ -155,3 +155,33 @@ Tracks strictly behavior-preserving C++ and Python code-health, compiler-warning
 - Full C++ CTest: **1013/1013 passed** (`12.48s`), including `architecture_layer_dependencies`.
 - Python architecture & affected suites (`test_architecture_dependencies.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_h_r1_parser_core.py`): **18 passed, 15 skipped, 0 failed** (`0.53s`).
 - `git diff --check`: clean.
+
+---
+
+## 2026-12-22 (`chore/daily-code-health-2026-12-22`, base: `main`)
+
+### Summary
+- **Default Release build first-party warnings**: **1,760 -> 0** (**-100%**; eliminated 11 `-Winconsistent-missing-override` declarations in `cpp/core/BNGcore.hpp` emitted across every TU including `BNGcore.hpp`).
+- **First-party `-Wall -Wextra -Woverloaded-virtual` unique warnings (338 unblocked first-party TUs)**: **24 -> 7** (**-17 unique warnings, -70.8%**; remaining 7 are 4 in validation fixture `tests/validation/Validate/DAT_validate/localfunc_mex_cvode.c`, 1 in `tests/architecture_contracts/nfnext/future_contract/contract_test.hpp:57`, 1 in upstream `cpp/core/Map.cpp:127`, and 1 in `cpp/host/host_json.hpp:899` touched by open PR `#2`).
+- **Dead code removal**: deleted **3** unreachable internal (`anonymous`-namespace) functions (**-257 lines**) — `extract_time_only_piecewise_branches` in `cpp/atomizer/events.cpp` (-58 lines), plus `addEnergyPatternsFromAst` (-179 lines) and `componentNameForGraphRef` (-18 lines) in `cpp/nfsim/NFinput/NFinput_fromAst.cpp`.
+- **Header fan-out & compile-time decoupling**:
+  - Decoupled **5** headers via forward declarations — `cpp/analysis/BifurcationAnalyzer.hpp`, `cpp/ast/PopulationMappingRule.hpp`, `cpp/ast/RefineRule.hpp`, `cpp/io/NetWriter.hpp`, and `cpp/io/SbmlWriter.hpp` — while keeping `provenance/architecture/ast_compat_allowlist.txt` untouched and passing `tools/check_architecture_dependencies.py`.
+  - Preprocessed line reductions: `BifurcationAnalyzer.hpp` **107,114 -> 86,359** (**-20,755 / -19.4%**), `PopulationMappingRule.hpp` **97,773 -> 81,358** (**-16,415 / -16.8%**), `RefineRule.hpp` **97,771 -> 81,358** (**-16,413 / -16.8%**), `NetWriter.hpp` **105,036 -> 97,810** (**-7,226 / -6.9%**), `SbmlWriter.hpp` **97,848 -> 91,444** (**-6,404 / -6.5%**).
+  - Clean full-tree Release build (`cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build`, 767 targets): baseline `105.66s` real / `1171.81s` user / `64.26s` sys; post-change `94.90s` real / `1101.34s` user / `59.38s` sys (**-10.76s wall-clock / -10.2%**, **-70.47s user CPU / -6.0%**).
+- **Open-PR conflict hygiene**: 0 overlapping files across all 4 open PRs (`#1`, `#2`, `#3`, `#4`).
+
+### Changes
+1. **`chore(cpp): fix 1,760 -Winconsistent-missing-override warnings in BNGcore.hpp and remaining -Wall -Wextra warnings`**
+   - `cpp/core/BNGcore.hpp`: added missing `override` specifiers on 11 overridden methods in `NullState` and `LabelState` (-1,760 default Release build warnings).
+   - `cpp/nfnext/include/nfnext/transformation.hpp`: added `{}` default initializer on `TransformationOp::initial_states` (`-Wmissing-field-initializers`).
+   - `cpp/engine/PsaSimulator.cpp`: removed unused `hasCompartments` local (`-Wunused-variable`).
+   - `cpp/nfsim/NFinput/NFinput_fromAst.cpp`: parenthesized `&&` within `||` in `hasScopedArgument` (`-Wlogical-op-parentheses`).
+2. **`chore(cpp): remove 3 dead internal functions in atomizer/events.cpp and NFinput_fromAst.cpp`**
+   - Deleted unreachable `extract_time_only_piecewise_branches` in `cpp/atomizer/events.cpp` and `addEnergyPatternsFromAst` / `componentNameForGraphRef` in `cpp/nfsim/NFinput/NFinput_fromAst.cpp` (-257 lines, -3 `-Wall -Wextra` warnings).
+3. **`chore(cpp): decouple 5 io, analysis, and ast headers via forward declarations`**
+   - Forward-declared `bng::ast::Model`, `bng::ast::Rxn`, and `bng::engine::GeneratedNetwork` across `cpp/analysis/BifurcationAnalyzer.hpp`, `cpp/ast/PopulationMappingRule.hpp`, `cpp/ast/RefineRule.hpp`, `cpp/io/NetWriter.hpp`, and `cpp/io/SbmlWriter.hpp`, and added direct includes to `BifurcationAnalyzer.cpp`, `PopulationMappingRule.cpp`, `RefineRule.cpp`, and `XppOdeWriter.cpp`.
+
+### Verification
+- Full C++ CTest: **1045/1045 passed** (`13.42s`), including `architecture_layer_dependencies`.
+- Python architecture & affected suites (`test_architecture_dependencies.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_h_r1_parser_core.py`, `test_xml_writer_molecule_deletion.py`): **20 passed, 15 skipped, 0 failed** (`0.56s`).
+- `git diff --check`: clean.
