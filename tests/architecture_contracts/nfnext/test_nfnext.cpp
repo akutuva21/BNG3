@@ -1068,6 +1068,53 @@ int main() {
             assert(idx.complexPairSum(cpRR) == refRR);
         }
     }
+    // Verify GenericGraphState::reserve, total_bound_sites_ O(1) hasCycleInCurrentState,
+    // and sequential ensureComplexTracking across monomer-only, bound, cyclic, and reused slots.
+    {
+        ModelIR m;
+        MoleculeTypeIR mt;
+        mt.id = 0; mt.name = "A";
+        mt.sites = {{"a", {}}, {"b", {}}};
+        m.molecule_types.push_back(mt);
+
+        // Monomer-only fast path in ensureComplexTracking + hasCycleInCurrentState.
+        GenericGraphState st1(m);
+        st1.reserve(16);
+        st1.reserveType(0, 16);
+        std::vector<ParticleId> ps;
+        for (int i = 0; i < 8; ++i) ps.push_back(st1.create(0));
+        assert(!st1.hasCycleInCurrentState());
+        st1.ensureComplexTrackingReady();
+        for (int i = 0; i < 8; ++i) {
+            assert(st1.complexId(ps[i]) == static_cast<std::uint32_t>(i));
+            assert(st1.complexSize(st1.complexId(ps[i])) == 1);
+        }
+        // Destroy and reuse a slot after reserve: verify sites are cleanly zeroed.
+        st1.bind(ps[0], 0, ps[1], 0);
+        assert(!st1.hasCycleInCurrentState());
+        st1.bind(ps[0], 1, ps[1], 1);
+        assert(st1.hasCycleInCurrentState());
+        st1.destroy(ps[0]);
+        assert(!st1.hasCycleInCurrentState());
+        const auto reused = st1.create(0);
+        assert(reused.index == ps[0].index);
+        assert(!st1.bound(reused, 0) && !st1.bound(reused, 1));
+        assert(st1.siteState(reused, 0) == 0 && st1.siteState(reused, 1) == 0);
+
+        // Mixed bound + unbound state before ensureComplexTracking.
+        GenericGraphState st2(m);
+        st2.reserve(8);
+        const auto a = st2.create(0);
+        const auto b = st2.create(0);
+        const auto c = st2.create(0);
+        st2.bind(a, 0, b, 0);
+        assert(!st2.hasCycleInCurrentState());
+        st2.ensureComplexTrackingReady();
+        assert(st2.sameComplex(a, b));
+        assert(!st2.sameComplex(a, c));
+        assert(st2.complexSize(st2.complexId(a)) == 2);
+        assert(st2.complexSize(st2.complexId(c)) == 1);
+    }
     std::cout << "nfnext tests: PASS\n";
     return 0;
 }

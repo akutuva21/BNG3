@@ -122,50 +122,95 @@ void GenericGraphState::ensureComplexTracking() const {
     complex_head_.assign(cap, kNoSlot);
     complex_size_.assign(cap, 0);
     free_cids_.clear();
-    free_cids_.reserve(cap);
-    for (std::size_t i = cap; i-- > 0;) free_cids_.push_back(static_cast<std::uint32_t>(i));
 
-    const auto epoch = nextBfsEpoch();
-    for (std::uint32_t slot = 0; slot < static_cast<std::uint32_t>(cap); ++slot) {
-        if (alive_[slot] == 0 || bfs_stamp_[slot] == epoch) continue;
-        const std::uint32_t cid = allocComplexId();
-        if (bound_site_counts_[slot] == 0) {
-            bfs_stamp_[slot] = epoch;
+    std::uint32_t nextCid = 0;
+    if (total_bound_sites_ == 0) {
+        for (std::uint32_t slot = 0; slot < static_cast<std::uint32_t>(cap); ++slot) {
+            if (alive_[slot] == 0) continue;
+            const std::uint32_t cid = nextCid++;
             complex_id_[slot] = cid;
             complex_next_[slot] = slot;
             complex_prev_[slot] = slot;
             complex_head_[cid] = slot;
             complex_size_[cid] = 1;
-            continue;
         }
-        split_qa_.clear();
-        split_qa_.push_back(slot);
-        bfs_stamp_[slot] = epoch;
-        for (std::size_t head = 0; head < split_qa_.size(); ++head) {
-            const std::uint32_t cur = split_qa_[head];
-            const auto count = type_site_counts_[types_[cur]];
-            const auto base = static_cast<std::size_t>(cur) * stride_;
-            for (std::uint16_t site = 0; site < count; ++site) {
-                const auto partner = bond_particles_[base + site];
-                if (!alive(partner)) continue;
-                const std::uint32_t ps = partner.index;
-                if (bfs_stamp_[ps] != epoch) {
-                    bfs_stamp_[ps] = epoch;
-                    split_qa_.push_back(ps);
+    } else {
+        const auto epoch = nextBfsEpoch();
+        for (std::uint32_t slot = 0; slot < static_cast<std::uint32_t>(cap); ++slot) {
+            if (alive_[slot] == 0) continue;
+            if (bound_site_counts_[slot] == 0) {
+                const std::uint32_t cid = nextCid++;
+                complex_id_[slot] = cid;
+                complex_next_[slot] = slot;
+                complex_prev_[slot] = slot;
+                complex_head_[cid] = slot;
+                complex_size_[cid] = 1;
+                continue;
+            }
+            if (bfs_stamp_[slot] == epoch) continue;
+            const std::uint32_t cid = nextCid++;
+            split_qa_.clear();
+            split_qa_.push_back(slot);
+            bfs_stamp_[slot] = epoch;
+            for (std::size_t head = 0; head < split_qa_.size(); ++head) {
+                const std::uint32_t cur = split_qa_[head];
+                const auto count = type_site_counts_[types_[cur]];
+                const auto base = static_cast<std::size_t>(cur) * stride_;
+                for (std::uint16_t site = 0; site < count; ++site) {
+                    const auto partner = bond_particles_[base + site];
+                    if (!alive(partner)) continue;
+                    const std::uint32_t ps = partner.index;
+                    if (bfs_stamp_[ps] != epoch) {
+                        bfs_stamp_[ps] = epoch;
+                        split_qa_.push_back(ps);
+                    }
                 }
             }
+            const std::size_t m = split_qa_.size();
+            complex_head_[cid] = split_qa_.front();
+            complex_size_[cid] = static_cast<std::uint32_t>(m);
+            for (std::size_t i = 0; i < m; ++i) {
+                const std::uint32_t s = split_qa_[i];
+                complex_id_[s] = cid;
+                complex_next_[s] = split_qa_[(i + 1 == m) ? 0 : (i + 1)];
+                complex_prev_[s] = split_qa_[(i == 0) ? (m - 1) : (i - 1)];
+            }
         }
-        const std::size_t m = split_qa_.size();
-        complex_head_[cid] = split_qa_.front();
-        complex_size_[cid] = static_cast<std::uint32_t>(m);
-        for (std::size_t i = 0; i < m; ++i) {
-            const std::uint32_t s = split_qa_[i];
-            complex_id_[s] = cid;
-            complex_next_[s] = split_qa_[(i + 1 == m) ? 0 : (i + 1)];
-            complex_prev_[s] = split_qa_[(i == 0) ? (m - 1) : (i - 1)];
+    }
+    if (nextCid < cap) {
+        free_cids_.reserve(cap - nextCid);
+        for (std::size_t i = cap; i-- > nextCid;) {
+            free_cids_.push_back(static_cast<std::uint32_t>(i));
         }
     }
     complex_tracking_ = true;
+}
+
+void GenericGraphState::reserve(std::size_t expected_particles) {
+    if (expected_particles <= types_.capacity()) return;
+    types_.reserve(expected_particles);
+    generations_.reserve(expected_particles);
+    alive_.reserve(expected_particles);
+    bound_site_counts_.reserve(expected_particles);
+    compartments_.reserve(expected_particles);
+    type_slot_pos_.reserve(expected_particles);
+    const std::size_t site_cap = expected_particles * static_cast<std::size_t>(stride_);
+    site_states_.reserve(site_cap);
+    bond_particles_.reserve(site_cap);
+    bond_sites_.reserve(site_cap);
+    if (complex_tracking_) {
+        complex_id_.reserve(expected_particles);
+        complex_next_.reserve(expected_particles);
+        complex_prev_.reserve(expected_particles);
+        complex_head_.reserve(expected_particles);
+        complex_size_.reserve(expected_particles);
+    }
+}
+
+void GenericGraphState::reserveType(TypeId type, std::size_t expected_count) {
+    if (type < slots_by_type_.size() && expected_count > slots_by_type_[type].capacity()) {
+        slots_by_type_[type].reserve(expected_count);
+    }
 }
 
 ParticleId GenericGraphState::create(TypeId type, CompartmentId comp) {
@@ -207,9 +252,11 @@ ParticleId GenericGraphState::create(TypeId type, CompartmentId comp) {
     type_slot_pos_[slot] = static_cast<std::uint32_t>(typeSlots.size());
     typeSlots.push_back(slot);
     const ParticleId id{slot, generations_[slot]};
-    for (std::uint16_t s = 0; s < stride_; ++s) {
-        const auto o = static_cast<std::size_t>(slot) * stride_ + s;
-        site_states_[o] = 0; bond_particles_[o] = {}; bond_sites_[o] = 0;
+    if (reused) {
+        for (std::uint16_t s = 0; s < stride_; ++s) {
+            const auto o = static_cast<std::size_t>(slot) * stride_ + s;
+            site_states_[o] = 0; bond_particles_[o] = {}; bond_sites_[o] = 0;
+        }
     }
     (void)sites;
     ++live_count_;
@@ -289,6 +336,7 @@ void GenericGraphState::bindUnchecked(ParticleId a, std::uint16_t sa, ParticleId
     bond_particles_[ob] = a; bond_sites_[ob] = sa;
     const std::uint64_t baMask = (bound_site_counts_[a.index]++ == 0) ? kDirtyBoundMask : 0ULL;
     const std::uint64_t bbMask = (bound_site_counts_[b.index]++ == 0) ? kDirtyBoundMask : 0ULL;
+    total_bound_sites_ += 2;
     if (complex_tracking_) {
         std::uint32_t cidA = complex_id_[a.index];
         std::uint32_t cidB = complex_id_[b.index];
@@ -327,7 +375,10 @@ void GenericGraphState::unbindUnchecked(ParticleId a, std::uint16_t sa) {
     const ParticleId b = bond_particles_[oa]; const std::uint16_t sb = bond_sites_[oa];
     bond_particles_[oa] = {}; bond_sites_[oa] = 0;
     std::uint64_t baMask = 0ULL;
-    if (bound_site_counts_[a.index] > 0 && --bound_site_counts_[a.index] == 0) baMask = kDirtyBoundMask;
+    if (bound_site_counts_[a.index] > 0) {
+        if (--bound_site_counts_[a.index] == 0) baMask = kDirtyBoundMask;
+        if (total_bound_sites_ > 0) --total_bound_sites_;
+    }
     markSlotDirty(a.index, siteDirtyBit(sa) | baMask);
     bool bAlive = false;
     if (alive(b) && sb < typeSiteCount(types_[b.index])) {
@@ -336,7 +387,10 @@ void GenericGraphState::unbindUnchecked(ParticleId a, std::uint16_t sa) {
         if (bond_particles_[ob] == a) {
             bond_particles_[ob] = {}; bond_sites_[ob] = 0;
             std::uint64_t bbMask = 0ULL;
-            if (bound_site_counts_[b.index] > 0 && --bound_site_counts_[b.index] == 0) bbMask = kDirtyBoundMask;
+            if (bound_site_counts_[b.index] > 0) {
+                if (--bound_site_counts_[b.index] == 0) bbMask = kDirtyBoundMask;
+                if (total_bound_sites_ > 0) --total_bound_sites_;
+            }
             markSlotDirty(b.index, siteDirtyBit(sb) | bbMask);
         }
     }
@@ -553,14 +607,11 @@ bool GenericGraphState::stillConnectedWithoutBond(ParticleId a, std::uint16_t sa
 }
 
 bool GenericGraphState::hasCycleInCurrentState() const {
+    if (total_bound_sites_ == 0) return false;
     const auto epoch = nextBfsEpoch();
     for (std::uint32_t slot = 0; slot < static_cast<std::uint32_t>(alive_.size()); ++slot) {
-        if (alive_[slot] == 0 || bfs_stamp_[slot] == epoch) continue;
+        if (alive_[slot] == 0 || bound_site_counts_[slot] == 0 || bfs_stamp_[slot] == epoch) continue;
         const ParticleId root{slot, generations_[slot]};
-        if (!anySiteBound(root)) {
-            bfs_stamp_[slot] = epoch;
-            continue;
-        }
         bfs_queue_.clear();
         bfs_queue_.push_back(root);
         bfs_stamp_[slot] = epoch;

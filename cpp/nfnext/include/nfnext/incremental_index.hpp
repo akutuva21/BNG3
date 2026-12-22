@@ -952,6 +952,32 @@ public:
             const bool hasSingle = (t < single_by_type_.size() && !single_by_type_[t].empty());
             const bool hasBondA = (t < bond_a_by_type_.size() && !bond_a_by_type_[t].empty());
             const bool hasConn = (t < conn_by_anchor_type_.size() && !conn_by_anchor_type_[t].empty());
+            if (hasSingle) {
+                for (const auto listId : single_by_type_[t]) {
+                    auto& lst = single_lists_[listId];
+                    if (!lst.dup_sites) {
+                        if (lst.fast_pos.size() < cap) lst.fast_pos.resize(cap, kNone);
+                        lst.fast_particles.reserve(slots.size());
+                        if (lst.track_bound && lst.fast_bound_pos.size() < cap) {
+                            lst.fast_bound_pos.resize(cap, kNone);
+                        }
+                    } else {
+                        lst.dup_pool.ensureSlotCapacity(cap);
+                        lst.dup_pool.particles.reserve(slots.size());
+                        lst.dup_pool.entry_slot.reserve(slots.size());
+                        lst.dup_pool.entry_prev.reserve(slots.size());
+                        lst.dup_pool.entry_next.reserve(slots.size());
+                        if (lst.dup_pool.site_map_stride > 0) {
+                            lst.dup_pool.flat_site_maps.reserve(slots.size() * lst.dup_pool.site_map_stride);
+                        } else if (lst.dup_pool.single_mentioned_site != 0xFFFFu) {
+                            lst.dup_pool.concrete_sites.reserve(slots.size());
+                        }
+                        if (lst.track_bound) {
+                            lst.dup_bound.ensureSlotCapacity(cap);
+                        }
+                    }
+                }
+            }
             for (const std::uint32_t slot : slots) {
                 slot_type_[slot] = t;
                 if (hasSingle) {

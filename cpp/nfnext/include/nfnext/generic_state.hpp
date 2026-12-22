@@ -24,6 +24,8 @@ public:
     explicit GenericGraphState(const ModelIR& model);
     GenericGraphState(const ModelIR& model, const GenericGraphState& previous);
 
+    void reserve(std::size_t expected_particles);
+    void reserveType(TypeId type, std::size_t expected_count);
     ParticleId create(TypeId type, CompartmentId comp = 0);
     void destroy(ParticleId id);
     bool alive(ParticleId id) const noexcept {
@@ -236,6 +238,7 @@ private:
     std::vector<std::uint64_t> dirty_mask_;
     std::uint32_t dirty_epoch_{1};
     std::size_t live_count_{0};
+    std::size_t total_bound_sites_{0};
 };
 
 } // namespace nfnext

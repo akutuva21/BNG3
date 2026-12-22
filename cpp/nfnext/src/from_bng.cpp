@@ -4942,9 +4942,15 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                 copy_count > available_particles / pat.nodes.size())
                 refuse("particle budget exceeded by seeds");
 
+            state.reserve(state.liveCount() + copy_count * pat.nodes.size());
+            for (const auto& node : pat.nodes) {
+                state.reserveType(node.molecule_type,
+                                  state.liveSlotsOfType(node.molecule_type).size() + copy_count);
+            }
+            std::vector<ParticleId> particles;
+            particles.reserve(pat.nodes.size());
             for (std::size_t count = 0; count < copy_count; ++count) {
-                std::vector<ParticleId> particles;
-                particles.reserve(pat.nodes.size());
+                particles.clear();
                 for (std::size_t nodeIdx = 0; nodeIdx < pat.nodes.size(); ++nodeIdx) {
                     const auto& node = pat.nodes[nodeIdx];
                     const CompartmentId comp = node.compartment.value_or(seedDefaultComp);
@@ -4952,7 +4958,7 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                     particles.push_back(particle);
                     for (const auto& constraint : node.constraints) {
                         if (constraint.kind == PatternIR::SiteConstraintKind::State) {
-                            state.setSiteState(particle, static_cast<std::uint16_t>(constraint.site), constraint.state);
+                            state.setSiteStateUnchecked(particle, static_cast<std::uint16_t>(constraint.site), constraint.state);
                         }
                     }
                 }
