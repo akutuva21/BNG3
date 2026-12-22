@@ -17,8 +17,8 @@ public:
     static std::uint64_t hashRateLaw(std::string_view rateLaw) noexcept;
 
     bool add(Rxn reaction);
-    // Fast-path insertion for compiled <=2-reactant, <=2-product, non-delayed,
-    // non-origin-boundary reactions with a precomputed hashRateLaw(rateLaw).
+    // Fast-path insertion for compiled <=2-reactant, <=2-product, non-delayed
+    // reactions without per-rule origin separation, using precomputed hashRateLaw(rateLaw).
     // Avoids constructing Rxn/vectors/label when merging into an existing entry.
     bool addCompiled(
         const std::array<std::size_t, 2>& reactants,
@@ -40,7 +40,7 @@ public:
 private:
     // Compact 32-byte trivially-copyable open-addressed slot for the common case
     // (<=2 reactants, <=2 products, 32-bit indices, no delay expression, and no
-    // rule-origin signature boundary). Rate-law equality checks reactions_[rxnIdx]
+    // per-rule origin separation). Rate-law equality checks reactions_[rxnIdx]
     // directly on key match, avoiding duplicating std::string in every slot.
     struct FastSlot {
         std::uint64_t hash = 0;
