@@ -90,6 +90,7 @@ struct MexExportHelpers {
     bool needSat = false;
     bool needMm4 = false;
     bool needRint = false;
+    bool needSign = false;
     bool needMinMax = false;
     bool needTruthy = false;
     bool needQuotient = false;
@@ -231,8 +232,8 @@ std::string renderExprToC(
             return "bng_rint(" + rendered[0] + ")";
         }
         if (lowerName == "sign" && rendered.size() == 1) {
-            return "(isnan(" + rendered[0] + ") ? (" + rendered[0] + ") : ((" + rendered[0] +
-                   ") > 0.0 ? 1.0 : ((" + rendered[0] + ") < 0.0 ? -1.0 : 0.0)))";
+            helpers.needSign = true;
+            return "bng_sign(" + rendered[0] + ")";
         }
         if ((lowerName == "min" || lowerName == "max") && !rendered.empty()) {
             if (rendered.size() == 1) return rendered[0];
@@ -777,6 +778,12 @@ std::string MexWriter::write(
             << "    if (!isfinite(x)) return x;\n"
             << "    fl = floor(x);\n"
             << "    return (x - fl >= 0.5) ? (fl + 1.0) : fl;\n"
+            << "}\n\n";
+    }
+    if (helpers.needSign) {
+        out << "static double bng_sign(double x) {\n"
+            << "    if (isnan(x)) return x;\n"
+            << "    return (x > 0.0) ? 1.0 : ((x < 0.0) ? -1.0 : 0.0);\n"
             << "}\n\n";
     }
     if (helpers.needMinMax) {

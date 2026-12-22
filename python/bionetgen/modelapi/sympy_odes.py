@@ -732,6 +732,10 @@ def _bng_mratio(a: Any, b: Any, z: Any) -> Any:
     return sp.hyper([a + 1], [b + 1], z) / sp.hyper([a], [b], z)
 
 
+def _bng_isnan(x: Any) -> Any:
+    return sp.S.true if x is sp.nan else sp.S.false
+
+
 _FORBIDDEN_MEX_NAMES = frozenset(
     {
         "__import__",
@@ -808,6 +812,8 @@ _ALLOWED_MEX_FUNCS = frozenset(
         "bng_sat",
         "bng_mm4",
         "bng_rint",
+        "bng_sign",
+        "isnan",
         "bng_min",
         "bng_max",
         "bng_hill",
@@ -1083,6 +1089,8 @@ def _math_local_dict(t: sp.Symbol) -> Dict[str, object]:
         "bng_sat": _bng_sat,
         "bng_mm4": _bng_mm4,
         "bng_rint": lambda x: sp.floor(x + sp.Rational(1, 2)),
+        "bng_sign": sp.sign,
+        "isnan": _bng_isnan,
         "bng_min": sp.Min,
         "bng_max": sp.Max,
         "bng_hill": _bng_hill,
