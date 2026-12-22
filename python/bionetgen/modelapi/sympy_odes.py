@@ -297,6 +297,7 @@ def _extract_odes_from_cvode_mex(text: str, mex_c_path: str) -> SympyOdes:
     local_dict.update({e.name: e for e in expr_syms})
     local_dict.update({o.name: o for o in obs_syms})
     local_dict.update({r.name: r for r in rate_syms})
+    local_dict.update(_extract_tfun_arrays(text))
     local_dict.update(_math_local_dict(t))
 
     def _parse_rhs(rhs: str) -> sp.Expr:
@@ -400,6 +401,7 @@ def _extract_odes_from_cpp_mex(text: str, mex_c_path: str) -> SympyOdes:
     local_dict.update({e.name: e for e in expr_syms})
     local_dict.update({o.name: o for o in obs_syms})
     local_dict.update({r.name: r for r in rate_syms})
+    local_dict.update(_extract_tfun_arrays(text))
     local_dict.update(_math_local_dict(t))
 
     def parse_rhs(rhs: str) -> sp.Expr:
@@ -732,6 +734,47 @@ def _bng_mratio(a: Any, b: Any, z: Any) -> Any:
     return sp.hyper([a + 1], [b + 1], z) / sp.hyper([a], [b], z)
 
 
+def _extract_tfun_arrays(text: str) -> Dict[str, Tuple[float, ...]]:
+    """Extract static const double bng_tfun_[xy]_<i>[] arrays from C++ MEX output."""
+    arrays: Dict[str, Tuple[float, ...]] = {}
+    pattern = re.compile(
+        r"static\s+const\s+double\s+(bng_tfun_[xy]_\d+)\s*\[\s*\]\s*=\s*\{([^}]*)\}\s*;"
+    )
+    for match in pattern.finditer(text):
+        name = match.group(1)
+        raw_vals = [tok.strip() for tok in match.group(2).split(",") if tok.strip()]
+        arrays[name] = tuple(float(tok) for tok in raw_vals)
+    return arrays
+
+
+def _bng_tfun(xs: Any, ys: Any, n: Any, x: Any, is_step: Any) -> Any:
+    """Lower MexWriter bng_tfun(xs, ys, n, x, is_step) to an exact SymPy Piecewise."""
+    if not isinstance(xs, tuple) or not isinstance(ys, tuple):
+        raise ValueError("bng_tfun requires table arrays extracted from MEX source")
+    n_int = int(n)
+    if n_int <= 0 or not xs or not ys:
+        return sp.Float(0.0)
+    if n_int != len(xs) or n_int != len(ys):
+        raise ValueError("bng_tfun table length mismatch")
+    if n_int == 1:
+        return sp.Float(ys[0])
+
+    step_mode = int(is_step) != 0
+    pieces: List[Tuple[Any, Any]] = [(sp.Float(ys[0]), x < sp.Float(xs[0]))]
+    for i in range(n_int - 1):
+        if xs[i + 1] == xs[i]:
+            continue
+        if step_mode or ys[i] == ys[i + 1]:
+            val: Any = sp.Float(ys[i])
+        else:
+            dx = sp.Float(xs[i + 1] - xs[i])
+            alpha = (x - sp.Float(xs[i])) / dx
+            val = (1 - alpha) * sp.Float(ys[i]) + alpha * sp.Float(ys[i + 1])
+        pieces.append((val, x < sp.Float(xs[i + 1])))
+    pieces.append((sp.Float(ys[n_int - 1]), True))
+    return sp.Piecewise(*pieces)
+
+
 def _bng_isnan(x: Any) -> Any:
     return sp.S.true if x is sp.nan else sp.S.false
 
@@ -821,6 +864,7 @@ _ALLOWED_MEX_FUNCS = frozenset(
         "bng_rem",
         "bng_arrhenius",
         "bng_mratio",
+        "bng_tfun",
         "tgamma",
         "exp",
         "log",
@@ -1098,6 +1142,7 @@ def _math_local_dict(t: sp.Symbol) -> Dict[str, object]:
         "bng_rem": _bng_fmod,
         "bng_arrhenius": _bng_arrhenius,
         "bng_mratio": _bng_mratio,
+        "bng_tfun": _bng_tfun,
         "tgamma": sp.gamma,
         "NAN": sp.nan,
         "exp": sp.exp,
