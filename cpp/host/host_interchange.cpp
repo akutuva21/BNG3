@@ -415,7 +415,8 @@ BNG_HOST_NOINLINE HostResponse handleSbmlToBngl(const JsonValue& req) {
     }
     const std::string& sbmlXml = *sbmlXmlPtr;
 
-    bng::atomizer::AtomizerOptions atomOpts = bng::atomizer::default_atomizer_options();
+    bng::atomizer::AtomizerOptions atomOpts;
+    atomOpts.shared_naming_conventions = &bng::atomizer::default_naming_conventions_ref();
     atomOpts.quiet_mode = true;
     atomOpts.source_path = std::nullopt;
     std::string sourceName = "model.sbml";

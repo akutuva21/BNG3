@@ -47,6 +47,18 @@ public:
     void clear();
 
 private:
+    friend AtomizerResult atomize_sbml(const std::string& sbml_xml,
+                                       const AtomizerOptions& options);
+    const NamingConventions* resolved_naming() const noexcept {
+        return (options_.shared_naming_conventions != nullptr &&
+                options_.naming_conventions.patterns.empty())
+                   ? options_.shared_naming_conventions
+                   : &options_.naming_conventions;
+    }
+    AtomizerResult atomize_impl(const std::string& sbml_xml,
+                                const std::optional<std::string>& source_path,
+                                bool move_model);
+
     AtomizerOptions options_;
     const WriterHooks* hooks_ = nullptr;
     std::optional<SBMLModel> model_;

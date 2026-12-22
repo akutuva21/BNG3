@@ -1,6 +1,8 @@
 #include "atomizer/ir.hpp"
 
 #include "atomizer/to_chars_compat.hpp"
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -590,195 +592,49 @@ bool SBMLModel::has_lossy_warnings() const {
     return false;
 }
 
+namespace {
+
+constexpr std::array<std::string_view, 180> kBnglLexerKeywords = {
+    "Arrhenius", "Counter", "DeleteMolecules", "FunctionProduct", "Hill", "MM", "MoveConnected", "Sat",
+    "TFUN", "TextReaction", "TextSpecies", "TotalRate", "_e", "_pi", "abs", "acos",
+    "acosh", "actions", "addConcentration", "argfile", "asin", "asinh", "atan", "atanh",
+    "atol", "atomize", "avg", "background", "bdf", "begin", "bifurcate", "binary_output",
+    "blocks", "check_iso", "collapse", "compartments", "complex", "continue", "cos", "cosh",
+    "end", "energy", "equil", "evaluate_expressions", "exclude_products", "exclude_reactants", "execute", "exp",
+    "exponentiale", "false", "file", "format", "functions", "generate_hybrid_model", "get_final_state", "gml",
+    "groups", "if", "include_model", "include_network", "include_products", "include_reactants", "ln", "log10",
+    "log2", "log_scale", "max", "maxOrder", "max_agg", "max_conv_fails", "max_err_test_fails", "max_iter",
+    "max_num_steps", "max_sim_steps", "max_step", "max_stoich", "method", "min", "model", "molecular",
+    "molecule_types", "molecules", "mratio", "n_output_steps", "n_scan_pts", "netfile", "nf", "nocslf",
+    "notf", "observables", "ode", "opts", "output_step_interval", "overwrite", "par_max", "par_min",
+    "param", "parameter", "parameter_scan", "parameters", "patterns", "pi", "pla", "pla_config",
+    "pla_output", "population", "prefix", "pretty_formatting", "print_CDAT", "print_end", "print_functions", "print_iter",
+    "print_net", "print_on_stop", "priority", "quit", "reaction", "reaction_rules", "readFile", "resetConcentrations",
+    "resetParameters", "reset_conc", "rint", "rtol", "rules", "safe", "sample_times", "saveConcentrations",
+    "saveParameters", "save_progress", "seed", "setConcentration", "setModelName", "setOption", "setParameter", "setVolume",
+    "simulate", "simulate_nf", "simulate_ode", "simulate_pla", "simulate_psa", "simulate_rm", "sin", "sinh",
+    "skip_actions", "sparse", "species", "sqrt", "ssa", "stats", "steady_state", "stiff",
+    "stop_if", "substanceUnits", "suffix", "sum", "t", "t_end", "t_start", "tan",
+    "tanh", "time", "true", "type", "types", "utl", "verbose", "version",
+    "visualize", "writeFile", "writeLatex", "writeMDL", "writeMexfile", "writeMfile", "writeModel", "writeNetwork",
+    "writeSBML", "writeSSC", "writeSSCcfg", "writeXML",
+};
+
+} // namespace
+
 const std::set<std::string>& bngl_lexer_keywords() {
-    static const std::set<std::string> kKeywords = {
-        "_e",
-        "_pi",
-        "exponentiale",
-        "pi",
-        "abs",
-        "acos",
-        "acosh",
-        "actions",
-        "addConcentration",
-        "argfile",
-        "Arrhenius",
-        "asin",
-        "asinh",
-        "atan",
-        "atanh",
-        "atol",
-        "atomize",
-        "avg",
-        "background",
-        "bdf",
-        "begin",
-        "bifurcate",
-        "binary_output",
-        "blocks",
-        "check_iso",
-        "collapse",
-        "compartments",
-        "complex",
-        "continue",
-        "cos",
-        "cosh",
-        "Counter",
-        "DeleteMolecules",
-        "end",
-        "energy",
-        "equil",
-        "evaluate_expressions",
-        "exclude_products",
-        "exclude_reactants",
-        "execute",
-        "exp",
-        "false",
-        "file",
-        "format",
-        "FunctionProduct",
-        "functions",
-        "generate_hybrid_model",
-        "get_final_state",
-        "gml",
-        "groups",
-        "Hill",
-        "if",
-        "include_model",
-        "include_network",
-        "include_products",
-        "include_reactants",
-        "ln",
-        "log_scale",
-        "log10",
-        "log2",
-        "max",
-        "max_agg",
-        "max_conv_fails",
-        "max_err_test_fails",
-        "max_iter",
-        "max_num_steps",
-        "max_sim_steps",
-        "max_step",
-        "max_stoich",
-        "maxOrder",
-        "method",
-        "min",
-        "MM",
-        "model",
-        "molecular",
-        "molecule_types",
-        "molecules",
-        "MoveConnected",
-        "mratio",
-        "n_output_steps",
-        "n_scan_pts",
-        "netfile",
-        "nf",
-        "nocslf",
-        "notf",
-        "observables",
-        "ode",
-        "opts",
-        "output_step_interval",
-        "overwrite",
-        "par_max",
-        "par_min",
-        "param",
-        "parameter",
-        "parameter_scan",
-        "parameters",
-        "patterns",
-        "pla",
-        "pla_config",
-        "pla_output",
-        "population",
-        "prefix",
-        "pretty_formatting",
-        "print_CDAT",
-        "print_end",
-        "print_functions",
-        "print_iter",
-        "print_net",
-        "print_on_stop",
-        "priority",
-        "quit",
-        "reaction",
-        "reaction_rules",
-        "readFile",
-        "reset_conc",
-        "resetConcentrations",
-        "resetParameters",
-        "rint",
-        "rtol",
-        "rules",
-        "safe",
-        "sample_times",
-        "Sat",
-        "save_progress",
-        "saveConcentrations",
-        "saveParameters",
-        "seed",
-        "setConcentration",
-        "setModelName",
-        "setOption",
-        "setParameter",
-        "setVolume",
-        "simulate",
-        "simulate_nf",
-        "simulate_ode",
-        "simulate_pla",
-        "simulate_psa",
-        "simulate_rm",
-        "sin",
-        "sinh",
-        "skip_actions",
-        "sparse",
-        "species",
-        "sqrt",
-        "ssa",
-        "stats",
-        "steady_state",
-        "stiff",
-        "stop_if",
-        "substanceUnits",
-        "suffix",
-        "sum",
-        "t",
-        "t_end",
-        "t_start",
-        "tan",
-        "tanh",
-        "TextReaction",
-        "TextSpecies",
-        "TFUN",
-        "time",
-        "TotalRate",
-        "true",
-        "type",
-        "types",
-        "utl",
-        "verbose",
-        "version",
-        "visu" "alize",
-        "writeFile",
-        "writeLatex",
-        "writeMDL",
-        "writeMexfile",
-        "writeMfile",
-        "writeModel",
-        "writeNetwork",
-        "writeSBML",
-        "writeSSC",
-        "writeSSCcfg",
-        "writeXML",
-    };
+    static const std::set<std::string> kKeywords = []() {
+        std::set<std::string> out;
+        for (std::string_view kw : kBnglLexerKeywords) {
+            out.emplace(kw);
+        }
+        return out;
+    }();
     return kKeywords;
 }
 
 bool is_bngl_lexer_keyword(std::string_view token) {
-    const auto& kw = bngl_lexer_keywords();
-    return kw.find(std::string(token)) != kw.end();
+    return std::binary_search(kBnglLexerKeywords.begin(), kBnglLexerKeywords.end(), token);
 }
 
 std::string standardize_name(std::string_view value) {
@@ -829,119 +685,110 @@ bool is_ghost_empty_set(std::string_view species_id, const SBMLModel* model) {
     return true;
 }
 
+const NamingConventions& default_naming_conventions_ref() {
+    static const NamingConventions kDefault = []() {
+        static constexpr const char* kModList[] = {
+            "Phosphorylation", "Double-Phosphorylation", "Triple-Phosphorylation",
+            "Dephosphorylation", "Ubiquitination", "Deubiquitination",
+            "Acetylation", "Deacetylation", "Methylation", "Demethylation",
+            "Activation", "Inactivation", "Binding", "Unbinding",
+            "Localization", "Translocation", "Dimerization", "Trimerization",
+            "Oligomerization", "Cleavage", "Synthesis", "Degradation",
+        };
+        static constexpr const char* kReactionSite[] = {
+            "phospho", "phos", "p", "ub", "ubiq", "ac", "acet",
+            "me", "methyl", "act", "active", "inact", "inactive",
+        };
+        static constexpr const char* kReactionState[] = {
+            "P", "PP", "PPP", "U", "UU", "Ac", "Me", "MeMe", "A", "I", "0", "1",
+        };
+        static constexpr struct { int rsi; int rst; } kDefs[] = {
+            {0, 0}, {0, 1}, {1, 2},
+        };
+        // Each entry encodes "+ c1", "+ c2", ... as compact ASCII characters in `chars`.
+        static constexpr struct { const char* chars; const char* mod; } kPatterns[] = {
+            {"p", "Phosphorylation"},
+            {"P", "Phosphorylation"},
+            {"_p", "Phosphorylation"},
+            {"_P", "Phosphorylation"},
+            {"phos", "Phosphorylation"},
+            {"phospho", "Phosphorylation"},
+            {"pp", "Double-Phosphorylation"},
+            {"PP", "Double-Phosphorylation"},
+            {"_PP", "Double-Phosphorylation"},
+            {"PP_", "Double-Phosphorylation"},
+            {"_pp", "Double-Phosphorylation"},
+            {"ppp", "Triple-Phosphorylation"},
+            {"PPP", "Triple-Phosphorylation"},
+            {"ub", "Ubiquitination"},
+            {"Ub", "Ubiquitination"},
+            {"_ub", "Ubiquitination"},
+            {"_Ub", "Ubiquitination"},
+            {"ubiq", "Ubiquitination"},
+            {"ac", "Acetylation"},
+            {"Ac", "Acetylation"},
+            {"_ac", "Acetylation"},
+            {"acet", "Acetylation"},
+            {"me", "Methylation"},
+            {"Me", "Methylation"},
+            {"_me", "Methylation"},
+            {"meth", "Methylation"},
+            {"a", "Activation"},
+            {"A", "Activation"},
+            {"*", "Activation"},
+            {"_a", "Activation"},
+            {"_A", "Activation"},
+            {"_act", "Activation"},
+            {"active", "Activation"},
+            {"i", "Inactivation"},
+            {"I", "Inactivation"},
+            {"_i", "Inactivation"},
+            {"_I", "Inactivation"},
+            {"inact", "Inactivation"},
+            {"_", "Binding"},
+            {"_bound", "Binding"},
+            {"_cyt", "Localization"},
+            {"_nuc", "Localization"},
+            {"_mem", "Localization"},
+            {"_pm", "Localization"},
+            {"_er", "Localization"},
+            {"2", "Dimerization"},
+            {"_dim", "Dimerization"},
+            {"_dimer", "Dimerization"},
+            {"3", "Trimerization"},
+            {"_trim", "Trimerization"},
+        };
+
+        NamingConventions nc;
+        nc.modification_list.reserve(std::size(kModList));
+        for (const char* s : kModList) nc.modification_list.emplace_back(s);
+        nc.reaction_site.reserve(std::size(kReactionSite));
+        for (const char* s : kReactionSite) nc.reaction_site.emplace_back(s);
+        nc.reaction_state.reserve(std::size(kReactionState));
+        for (const char* s : kReactionState) nc.reaction_state.emplace_back(s);
+        nc.definitions.reserve(std::size(kDefs));
+        for (const auto& d : kDefs) {
+            std::map<std::string, int> entry;
+            entry.emplace("rsi", d.rsi);
+            entry.emplace("rst", d.rst);
+            nc.definitions.push_back(std::move(entry));
+        }
+        nc.patterns.reserve(std::size(kPatterns));
+        for (const auto& p : kPatterns) {
+            std::vector<std::string> toks;
+            for (const char* c = p.chars; *c != '\0'; ++c) {
+                char buf[3] = {'+', ' ', *c};
+                toks.emplace_back(buf, 3);
+            }
+            nc.patterns.emplace_back(std::move(toks), p.mod);
+        }
+        return nc;
+    }();
+    return kDefault;
+}
+
 NamingConventions default_naming_conventions() {
-    NamingConventions nc;
-    nc.modification_list = {
-        "Phosphorylation",
-        "Double-Phosphorylation",
-        "Triple-Phosphorylation",
-        "Dephosphorylation",
-        "Ubiquitination",
-        "Deubiquitination",
-        "Acetylation",
-        "Deacetylation",
-        "Methylation",
-        "Demethylation",
-        "Activation",
-        "Inactivation",
-        "Binding",
-        "Unbinding",
-        "Localization",
-        "Translocation",
-        "Dimerization",
-        "Trimerization",
-        "Oligomerization",
-        "Cleavage",
-        "Synthesis",
-        "Degradation",
-    };
-    nc.reaction_site = {
-        "phospho",
-        "phos",
-        "p",
-        "ub",
-        "ubiq",
-        "ac",
-        "acet",
-        "me",
-        "methyl",
-        "act",
-        "active",
-        "inact",
-        "inactive",
-    };
-    nc.reaction_state = {
-        "P",
-        "PP",
-        "PPP",
-        "U",
-        "UU",
-        "Ac",
-        "Me",
-        "MeMe",
-        "A",
-        "I",
-        "0",
-        "1",
-    };
-    nc.definitions = {
-        {{"rsi", 0}, {"rst", 0}},
-        {{"rsi", 0}, {"rst", 1}},
-        {{"rsi", 1}, {"rst", 2}},
-    };
-    nc.patterns = {
-        {{"+ p"}, "Phosphorylation"},
-        {{"+ P"}, "Phosphorylation"},
-        {{"+ _", "+ p"}, "Phosphorylation"},
-        {{"+ _", "+ P"}, "Phosphorylation"},
-        {{"+ p", "+ h", "+ o", "+ s"}, "Phosphorylation"},
-        {{"+ p", "+ h", "+ o", "+ s", "+ p", "+ h", "+ o"}, "Phosphorylation"},
-        {{"+ p", "+ p"}, "Double-Phosphorylation"},
-        {{"+ P", "+ P"}, "Double-Phosphorylation"},
-        {{"+ _", "+ P", "+ P"}, "Double-Phosphorylation"},
-        {{"+ P", "+ P", "+ _"}, "Double-Phosphorylation"},
-        {{"+ _", "+ p", "+ p"}, "Double-Phosphorylation"},
-        {{"+ p", "+ p", "+ p"}, "Triple-Phosphorylation"},
-        {{"+ P", "+ P", "+ P"}, "Triple-Phosphorylation"},
-        {{"+ u", "+ b"}, "Ubiquitination"},
-        {{"+ U", "+ b"}, "Ubiquitination"},
-        {{"+ _", "+ u", "+ b"}, "Ubiquitination"},
-        {{"+ _", "+ U", "+ b"}, "Ubiquitination"},
-        {{"+ u", "+ b", "+ i", "+ q"}, "Ubiquitination"},
-        {{"+ a", "+ c"}, "Acetylation"},
-        {{"+ A", "+ c"}, "Acetylation"},
-        {{"+ _", "+ a", "+ c"}, "Acetylation"},
-        {{"+ a", "+ c", "+ e", "+ t"}, "Acetylation"},
-        {{"+ m", "+ e"}, "Methylation"},
-        {{"+ M", "+ e"}, "Methylation"},
-        {{"+ _", "+ m", "+ e"}, "Methylation"},
-        {{"+ m", "+ e", "+ t", "+ h"}, "Methylation"},
-        {{"+ a"}, "Activation"},
-        {{"+ A"}, "Activation"},
-        {{"+ *"}, "Activation"},
-        {{"+ _", "+ a"}, "Activation"},
-        {{"+ _", "+ A"}, "Activation"},
-        {{"+ _", "+ a", "+ c", "+ t"}, "Activation"},
-        {{"+ a", "+ c", "+ t", "+ i", "+ v", "+ e"}, "Activation"},
-        {{"+ i"}, "Inactivation"},
-        {{"+ I"}, "Inactivation"},
-        {{"+ _", "+ i"}, "Inactivation"},
-        {{"+ _", "+ I"}, "Inactivation"},
-        {{"+ i", "+ n", "+ a", "+ c", "+ t"}, "Inactivation"},
-        {{"+ _"}, "Binding"},
-        {{"+ _", "+ b", "+ o", "+ u", "+ n", "+ d"}, "Binding"},
-        {{"+ _", "+ c", "+ y", "+ t"}, "Localization"},
-        {{"+ _", "+ n", "+ u", "+ c"}, "Localization"},
-        {{"+ _", "+ m", "+ e", "+ m"}, "Localization"},
-        {{"+ _", "+ p", "+ m"}, "Localization"},
-        {{"+ _", "+ e", "+ r"}, "Localization"},
-        {{"+ 2"}, "Dimerization"},
-        {{"+ _", "+ d", "+ i", "+ m"}, "Dimerization"},
-        {{"+ _", "+ d", "+ i", "+ m", "+ e", "+ r"}, "Dimerization"},
-        {{"+ 3"}, "Trimerization"},
-        {{"+ _", "+ t", "+ r", "+ i", "+ m"}, "Trimerization"},
-    };
-    return nc;
+    return default_naming_conventions_ref();
 }
 
 AtomizerOptions default_atomizer_options() {
