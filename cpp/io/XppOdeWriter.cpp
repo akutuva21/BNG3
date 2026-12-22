@@ -16,6 +16,7 @@
 #include "ast/Expression.hpp"
 #include "compile/CompiledModel.hpp"
 #include "compile/TotalRate.hpp"
+#include "engine/NetworkGenerator.hpp"
 #include "engine/ObservableProjection.hpp"
 #include "io/EnergyExportGuard.hpp"
 #include "io/NetWriter.hpp"

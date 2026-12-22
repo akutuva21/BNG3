@@ -7,9 +7,13 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-#include "ast/Model.hpp"
 
-namespace bng::ast { class Rxn; }
+#include "ast/Expression.hpp"
+
+namespace bng::ast {
+class Model;
+class Rxn;
+} // namespace bng::ast
 namespace bng::compile { class CompiledModel; }
 namespace bng::engine { struct GeneratedNetwork; }
 

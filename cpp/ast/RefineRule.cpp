@@ -10,6 +10,7 @@
  */
 
 #include "RefineRule.hpp"
+#include "Model.hpp"
 
 #include <algorithm>
 #include <cctype>

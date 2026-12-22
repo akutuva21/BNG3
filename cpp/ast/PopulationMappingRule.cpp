@@ -7,6 +7,7 @@
  */
 
 #include "PopulationMappingRule.hpp"
+#include "Model.hpp"
 
 #include <algorithm>
 #include <regex>

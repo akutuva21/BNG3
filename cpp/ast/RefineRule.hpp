@@ -1,17 +1,17 @@
 #pragma once
 
 #include <cstddef>
-#include <functional>
-#include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "ReactionRule.hpp"
 #include "SpeciesGraph.hpp"
-#include "Model.hpp"
 
 namespace bng::ast {
+
+class Model;
 
 /**
  * RefineRule -- Hybrid particle/population rule refinement.
