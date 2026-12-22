@@ -1,7 +1,10 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -11,7 +14,24 @@ namespace bng::ast {
 
 class RxnList {
 public:
+    static std::uint64_t hashRateLaw(std::string_view rateLaw) noexcept;
+
     bool add(Rxn reaction);
+    // Fast-path insertion for compiled <=2-reactant, <=2-product, non-delayed,
+    // non-origin-boundary reactions with a precomputed hashRateLaw(rateLaw).
+    // Avoids constructing Rxn/vectors/label when merging into an existing entry.
+    bool addCompiled(
+        const std::array<std::size_t, 2>& reactants,
+        std::uint8_t nR,
+        const std::array<std::size_t, 2>& products,
+        std::uint8_t nP,
+        std::string_view ruleLabel,
+        const std::string& rateLaw,
+        std::uint64_t rateLawHash,
+        double factor,
+        const std::string& originRuleName,
+        const std::shared_ptr<const std::optional<Expression>>& sharedRateExpression,
+        bool totalRate);
     void reserve(std::size_t expectedTotal);
     bool containsLabel(const std::string& label) const;
     std::size_t size() const;

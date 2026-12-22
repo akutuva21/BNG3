@@ -561,6 +561,29 @@ TEST_CASE("RxnList open-addressed fast table grows, deduplicates, and preserves 
     // Merged reaction 0 accumulated both RuleA and RuleB lazily.
     REQUIRE(rxns.all()[0].getOriginRuleComment() == "RuleA,RuleB");
     REQUIRE(rxns.all()[0].getOriginRuleNames().size() == 2);
+
+    // addCompiled must deduplicate seamlessly with reactions previously added via add(),
+    // drop null reactions, and preserve distinct totalRate flags.
+    const std::string kf = "kf";
+    const std::uint64_t kfHash = bng::ast::RxnList::hashRateLaw(kf);
+    REQUIRE_FALSE(rxns.addCompiled(
+        {1, 0}, 2, {2, 0}, 1, "R_comp", kf, kfHash, 0.5, "RuleD", sharedExpr, false));
+    REQUIRE(rxns.size() == 104);
+    REQUIRE(rxns.all()[0].getFactor() == 4.0);
+    REQUIRE(rxns.all()[0].getOriginRuleComment() == "RuleA,RuleB,RuleD");
+
+    // Null reaction (identical reactant and product multiset) must be dropped.
+    REQUIRE_FALSE(rxns.addCompiled(
+        {5, 6}, 2, {6, 5}, 2, "R_null", kf, kfHash, 1.0, "RuleNull", sharedExpr, false));
+    REQUIRE(rxns.size() == 104);
+
+    // New compiled reaction inserts cleanly with exact label and shared expression.
+    REQUIRE(rxns.addCompiled(
+        {300, 200}, 2, {400, 0}, 1, "R_new", kf, kfHash, 2.0, "RuleNew", sharedExpr, true));
+    REQUIRE(rxns.size() == 105);
+    REQUIRE(rxns.all()[104].getLabel() == "R_new|200,300->400");
+    REQUIRE(rxns.all()[104].isTotalRate());
+    REQUIRE(rxns.all()[104].getFactor() == 2.0);
 }
 
 TEST_CASE("SpeciesList::addKnownUnique lazily backfills indices on lookup and dedup") {

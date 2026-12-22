@@ -266,6 +266,18 @@ public:
         plan.sharedRateExpression_ =
             std::make_shared<const std::optional<ast::Expression>>(plan.rateExpression_);
         plan.rateLawStr_ = astRate.toString();
+        plan.ratePreservesOriginRule_ =
+            (rk == compile::RateLawKind::ArrheniusEnergy) ||
+            (plan.rateLawStr_.find("|local:") != std::string::npos);
+        if (!plan.ratePreservesOriginRule_ &&
+            plan.rateExpression_.kind() == ast::ExpressionKind::Function) {
+            std::string fn = plan.rateExpression_.name();
+            std::transform(fn.begin(), fn.end(), fn.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (fn == "arrhenius" || fn == "functionproduct") {
+                plan.ratePreservesOriginRule_ = true;
+            }
+        }
         plan.nProductPatterns_ = nP;
         plan.numMolTypes_ = schema.molTypes.size();
 
@@ -644,6 +656,22 @@ public:
             reactions.reserve(reactions.size() + pendingRxns_.size());
         }
         std::size_t created = 0;
+        const bool canUseAddCompiled = !hasLocalRates_ && !ratePreservesOriginRule_;
+        if (canUseAddCompiled) {
+            if (!rateLawHashReady_) {
+                rateLawHash_ = RxnListT::hashRateLaw(rateLawStr_);
+                rateLawHashReady_ = true;
+            }
+            for (const auto& pr : pendingRxns_) {
+                if (reactions.addCompiled(
+                        pr.r, pr.nR, pr.p, pr.nP,
+                        ruleLabel_, rateLawStr_, rateLawHash_,
+                        pr.factor, ruleName_, sharedRateExpression_, hasTotalRate_)) {
+                    ++created;
+                }
+            }
+            return created;
+        }
         char stackLabel[128];
         for (auto& pr : pendingRxns_) {
             std::vector<std::size_t> rVec;
@@ -836,6 +864,9 @@ private:
     std::string ruleName_;
     std::string ruleLabel_;
     std::string rateLawStr_;
+    std::uint64_t rateLawHash_ = 0;
+    bool rateLawHashReady_ = false;
+    bool ratePreservesOriginRule_ = false;
     ast::Expression rateExpression_;
     std::shared_ptr<const std::optional<ast::Expression>> sharedRateExpression_;
     bool pruneZeroRates_ = false;

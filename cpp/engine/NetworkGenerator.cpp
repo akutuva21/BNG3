@@ -613,7 +613,7 @@ GeneratedNetwork NetworkGenerator::generateNative(
                     std::to_string(*options.maxReactions) + ")");
             }
 
-            const bool debugRules = std::getenv("BNG_DEBUG_RULES") != nullptr;
+            static const bool debugRules = std::getenv("BNG_DEBUG_RULES") != nullptr;
             if (debugRules) {
                 std::cerr << "[generate_network] iter=" << (iter + 1)
                           << " rule=" << plan.name()
