@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -319,6 +320,41 @@ private:
     std::vector<std::pair<uint32_t, HostResponse>> entries_;
 };
 
+template <typename T>
+class HandleMap {
+public:
+    T* find(uint32_t id) const noexcept {
+        for (const auto& entry : entries_) {
+            if (entry.first == id) return entry.second.get();
+        }
+        return nullptr;
+    }
+
+    bool contains(uint32_t id) const noexcept {
+        return find(id) != nullptr;
+    }
+
+    void insert(uint32_t id, std::unique_ptr<T> ptr) {
+        entries_.emplace_back(id, std::move(ptr));
+    }
+
+    bool erase(uint32_t id) noexcept {
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+            if (entries_[i].first == id) {
+                if (i + 1u < entries_.size()) {
+                    entries_[i] = std::move(entries_.back());
+                }
+                entries_.pop_back();
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    std::vector<std::pair<uint32_t, std::unique_ptr<T>>> entries_;
+};
+
 // ---------------------------------------------------------------------------
 // Zero-allocation JSON escaping & double formatting helpers
 // ---------------------------------------------------------------------------
@@ -572,8 +608,13 @@ struct JsonValue {
         return kEmpty;
     }
 
+    std::string* asMutableString() noexcept {
+        return kind == Kind::String ? &storage_.strVal : nullptr;
+    }
+
     const std::vector<JsonValue>& asArray() const noexcept;
     const std::vector<Member>& asObject() const noexcept;
+    std::vector<Member>* asMutableObject() noexcept;
 
     void setNull() noexcept {
         destroy();
@@ -625,6 +666,10 @@ inline const std::vector<JsonValue::Member>& JsonValue::asObject() const noexcep
     if (kind == Kind::Object) return storage_.objVal;
     static const std::vector<Member> kEmpty;
     return kEmpty;
+}
+
+inline std::vector<JsonValue::Member>* JsonValue::asMutableObject() noexcept {
+    return kind == Kind::Object ? &storage_.objVal : nullptr;
 }
 
 inline std::vector<JsonValue>& JsonValue::setArray() {
@@ -887,6 +932,7 @@ private:
         auto& obj = out.setObject();
         skipWs();
         if (consume('}')) return true;
+        obj.reserve(4);
         std::string key;
         while (true) {
             skipWs();
@@ -1033,10 +1079,24 @@ inline const JsonValue* getField(const JsonValue& obj, std::string_view key) noe
     return nullptr;
 }
 
+inline JsonValue* getField(JsonValue& obj, std::string_view key) noexcept {
+    auto* members = obj.asMutableObject();
+    if (!members) return nullptr;
+    for (auto& kv : *members) {
+        if (kv.first == key) return &kv.second;
+    }
+    return nullptr;
+}
+
 inline const std::string* getOptionalStringPtr(const JsonValue& obj, std::string_view key) noexcept {
     const JsonValue* v = getField(obj, key);
     if (!v || !v->isString()) return nullptr;
     return &v->asString();
+}
+
+inline std::string* getMutableStringPtr(JsonValue& obj, std::string_view key) noexcept {
+    JsonValue* v = getField(obj, key);
+    return v ? v->asMutableString() : nullptr;
 }
 
 inline bool getOptionalString(const JsonValue& obj, std::string_view key, std::string& out) {

@@ -64,6 +64,7 @@ namespace {
 
 static constexpr const char* kModuleName = "bng3_interchange";
 
+using bng::host::HandleMap;
 using bng::host::HostBuffer;
 using bng::host::HostResponse;
 using bng::host::JsonParser;
@@ -77,6 +78,7 @@ using bng::host::getOptionalNumberArray;
 using bng::host::getOptionalString;
 using bng::host::getOptionalStringArray;
 using bng::host::getOptionalStringPtr;
+using bng::host::jsonDouble;
 using bng::host::jsonString;
 using bng::host::makeJsonResponse;
 using bng::host::makeStaticJsonResponse;
@@ -110,7 +112,7 @@ struct HostContext {
 
 struct ContextRegistry {
     uint32_t nextCtx = 1;
-    std::unordered_map<uint32_t, std::unique_ptr<HostContext>> contexts;
+    HandleMap<HostContext> contexts;
 };
 
 ContextRegistry& registry() {
@@ -119,8 +121,8 @@ ContextRegistry& registry() {
 }
 
 HostContext* findContext(uint32_t ctx) {
-    auto it = registry().contexts.find(ctx);
-    return it == registry().contexts.end() ? nullptr : it->second.get();
+    if (ctx == 0) return nullptr;
+    return registry().contexts.find(ctx);
 }
 
 uint32_t storeResponse(HostContext& ctx, HostResponse resp) {
@@ -198,7 +200,7 @@ std::string buildErrorJson(const std::string& op,
     oss << ",\"provenance\":";
     appendProvenanceJson(oss, prov);
     oss << "}";
-    return oss.str();
+    return oss.takeString();
 }
 
 // ---------------------------------------------------------------------------
@@ -755,8 +757,8 @@ BNG_HOST_NOINLINE HostResponse handleAnalyze(const JsonValue& req) {
     }
     analysis = lowercaseCopy(analysis);
 
-    std::string bnglSource;
-    const bool hasBngl = getOptionalString(req, "bngl_source", bnglSource) && !bnglSource.empty();
+    const std::string* bnglSourcePtr = getOptionalStringPtr(req, "bngl_source");
+    const bool hasBngl = bnglSourcePtr != nullptr && !bnglSourcePtr->empty();
     const JsonValue* optsObj = getField(req, "options");
     bng::actions::InMemoryExecutionOptions execOpts;
     execOpts.failClosedOnHostFs = true;
@@ -766,7 +768,7 @@ BNG_HOST_NOINLINE HostResponse handleAnalyze(const JsonValue& req) {
             throw std::runtime_error(
                 "MISSING_BNGL_SOURCE: analysis '" + analysis + "' requires 'bngl_source'");
         }
-        return parseAndApplyOverrides(bnglSource, req, ensureNet, execOpts);
+        return parseAndApplyOverrides(*bnglSourcePtr, req, ensureNet, execOpts);
     };
 
     try {
@@ -1023,7 +1025,7 @@ BNG_HOST_NOINLINE HostResponse handleAnalyze(const JsonValue& req) {
                 lnaOss << "], \"timePoints\": [";
                 for (std::size_t i = 0; i < tc.timePoints.size(); ++i) {
                     if (i > 0) lnaOss << ", ";
-                    lnaOss << bng::io::formatJsonDouble(tc.timePoints[i]);
+                    lnaOss << jsonDouble(tc.timePoints[i]);
                 }
                 const auto appendMat2D = [&](const char* key,
                                              const std::vector<std::vector<double>>& mat) {
@@ -1033,7 +1035,7 @@ BNG_HOST_NOINLINE HostResponse handleAnalyze(const JsonValue& req) {
                         lnaOss << "[";
                         for (std::size_t c = 0; c < mat[r].size(); ++c) {
                             if (c > 0) lnaOss << ", ";
-                            lnaOss << bng::io::formatJsonDouble(mat[r][c]);
+                            lnaOss << jsonDouble(mat[r][c]);
                         }
                         lnaOss << "]";
                     }
@@ -1042,7 +1044,7 @@ BNG_HOST_NOINLINE HostResponse handleAnalyze(const JsonValue& req) {
                 appendMat2D("variances", tc.variances);
                 appendMat2D("fano", tc.fano);
                 lnaOss << "]}";
-                resultJson = lnaOss.str();
+                resultJson = lnaOss.takeString();
             } else {
                 resultJson = bng::analysis::LnaAnalyzer::analyzeSteadyState(
                                  *pm.model, *pm.exec->state().network, opts)
@@ -1699,8 +1701,8 @@ BNG_HOST_EXPORT uint32_t bng_host_open(void) {
     do {
         id = reg.nextCtx++;
         if (id == 0) id = reg.nextCtx++;
-    } while (reg.contexts.find(id) != reg.contexts.end());
-    reg.contexts.emplace(id, std::move(ctx));
+    } while (reg.contexts.contains(id));
+    reg.contexts.insert(id, std::move(ctx));
     return id;
 }
 
