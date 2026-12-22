@@ -78,7 +78,7 @@ def _export_modern_sympy_odes(
     except ImportError as exc:  # pragma: no cover - guarded by package setup
         raise ImportError("The compiled _bionetgen_cpp extension is required") from exc
 
-    network = model.generate_network()
+    network = model._network if model._network is not None else model.generate_network()
     if model.source_path:
         raw_stem = Path(model.source_path).stem
     else:

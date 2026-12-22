@@ -234,3 +234,54 @@ end model
     res = model.simulate(method="ode", t_end=1e-5, n_steps=1, rtol=1e-10, atol=1e-12)
     dB_nat = res.observables["Btot"][-1] / 1e-5
     assert dB_sym == pytest.approx(dB_nat, rel=1e-3)
+
+
+def test_sympy_odes_reuses_bounded_cached_network():
+    """RT-2026-12-22-03: export_sympy_odes must reuse model._network when already generated."""
+    bngl = """
+begin model
+begin parameters
+  k1 0.5
+end parameters
+begin molecule types
+  A(s~0~1~2~3~4)
+end molecule types
+begin seed species
+  A(s~0) 100
+end seed species
+begin observables
+  Molecules A0 A(s~0)
+  Molecules A1 A(s~1)
+end observables
+begin reaction rules
+  A(s~0) -> A(s~1) k1
+  A(s~1) -> A(s~2) k1
+  A(s~2) -> A(s~3) k1
+  A(s~3) -> A(s~4) k1
+end reaction rules
+end model
+"""
+    model = _load_bngl(bngl)
+    net = model.generate_network(max_iter=1)
+    assert net.num_species == 2
+
+    so = export_sympy_odes(model)
+    assert len(so.odes) == 2
+    assert len(so.species) == 2
+
+    # Derivative matches native ODE on the same 2-species bounded network
+    res = model.simulate(method="ode", t_end=1e-5, n_steps=1, rtol=1e-10, atol=1e-12)
+    dA1_nat = res.observables["A1"][-1] / 1e-5
+    dA1_sym = float(
+        so.odes[1]
+        .subs(
+            {
+                so.t: sp.Float(0.0),
+                so.params[0]: sp.Float(0.5),
+                so.species[0]: sp.Float(100.0),
+                so.species[1]: sp.Float(0.0),
+            }
+        )
+        .evalf()
+    )
+    assert dA1_sym == pytest.approx(dA1_nat, rel=1e-3)
