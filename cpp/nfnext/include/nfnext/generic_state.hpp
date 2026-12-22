@@ -96,6 +96,10 @@ public:
     std::uint32_t complexHead(std::uint32_t cid) const noexcept { return complex_head_[cid]; }
     std::uint32_t complexNext(std::uint32_t slot) const noexcept { return complex_next_[slot]; }
     std::uint32_t complexSize(std::uint32_t cid) const noexcept { return complex_size_[cid]; }
+    std::uint64_t bondTopologyEpoch() const noexcept { return bond_topology_epoch_; }
+    std::uint64_t complexTopoEpochAtSlot(std::uint32_t slot) const noexcept {
+        return complex_topo_epoch_[complex_id_[slot]];
+    }
     void enableComplexMoveTracking(bool enable = true) {
         if (enable && !complex_tracking_) ensureComplexTracking();
         complex_move_tracking_ = enable;
@@ -227,7 +231,9 @@ private:
     mutable std::vector<std::uint32_t> complex_prev_;
     mutable std::vector<std::uint32_t> complex_head_;
     mutable std::vector<std::uint32_t> complex_size_;
+    mutable std::vector<std::uint64_t> complex_topo_epoch_;
     mutable std::vector<std::uint32_t> free_cids_;
+    std::uint64_t bond_topology_epoch_{1};
     mutable bool complex_move_tracking_{false};
     mutable std::vector<std::uint32_t> complex_moved_slots_;
     mutable std::vector<std::uint32_t> complex_move_stamp_;

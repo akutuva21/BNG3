@@ -9199,6 +9199,19 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
         return (c0 * c1 >= invalidPairs) ? (c0 * c1 - invalidPairs) : 0;
     };
 
+    struct UnbindConnCacheEntry {
+        ParticleId p1{};
+        ParticleId p2{};
+        std::uint16_t s1{0};
+        std::uint16_t s2{0};
+        std::uint64_t epoch{0};
+        std::uint8_t stillConn{0};
+    };
+    std::vector<std::vector<UnbindConnCacheEntry>> ruleUnbindConnCache;
+    if (!allRulesStaticInc) ruleUnbindConnCache.resize(nExpandedRules);
+    std::vector<std::pair<std::size_t, double>> scratchValidW;
+    std::vector<std::size_t> scratchValidCis;
+
     if (allRulesStaticInc) {
         auto computeStaticIncRule = [&](std::size_t index) {
             const auto& plan = ruleIncPlans[index];
@@ -11442,9 +11455,22 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                             std::vector<Embedding> sampled;
                             double prop = 0.0;
                             if (nConn > 0) {
+                                const bool useUnbindCache = singleUnbindCheck && modelCanFormCycle;
+                                std::vector<UnbindConnCacheEntry>* unbindCache = nullptr;
+                                if (useUnbindCache) {
+                                    state.ensureComplexTrackingReady();
+                                    unbindCache = &ruleUnbindConnCache[index];
+                                    if (unbindCache->size() < nConn) unbindCache->resize(nConn);
+                                }
                                 auto passesUnbind = [&](std::size_t ci, const ParticleId* parts) -> bool {
                                     if (!singleUnbindCheck) return true;
                                     if (!modelCanFormCycle) return wantDifferent;
+                                    const ParticleId p1 = parts[ubN1];
+                                    const ParticleId p2 = parts[ubN2];
+                                    if (state.boundSiteCountAtSlot(p1.index) <= 1 ||
+                                        state.boundSiteCountAtSlot(p2.index) <= 1) {
+                                        return wantDifferent;
+                                    }
                                     std::uint16_t s1 = ubS1;
                                     std::uint16_t s2 = ubS2;
                                     if (cl.use_site_maps) {
@@ -11452,8 +11478,16 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                                         s1 = sm[cl.smap_offsets[ubN1] + ubS1];
                                         s2 = sm[cl.smap_offsets[ubN2] + ubS2];
                                     }
-                                    const bool stillConn = state.stillConnectedWithoutBond(
-                                        parts[ubN1], s1, parts[ubN2], s2);
+                                    const std::uint64_t cEpoch = state.complexTopoEpochAtSlot(p1.index);
+                                    auto& entry = (*unbindCache)[ci];
+                                    if (entry.epoch == cEpoch && entry.p1 == p1 && entry.p2 == p2 &&
+                                        entry.s1 == s1 && entry.s2 == s2) {
+                                        const bool stillConn = (entry.stillConn != 0);
+                                        return wantDifferent ? !stillConn : stillConn;
+                                    }
+                                    const bool stillConn = state.stillConnectedWithoutBond(p1, s1, p2, s2);
+                                    entry = UnbindConnCacheEntry{
+                                        p1, p2, s1, s2, cEpoch, static_cast<std::uint8_t>(stillConn ? 1 : 0)};
                                     return wantDifferent ? !stillConn : stillConn;
                                 };
                                 std::uint64_t auxWord = output.event_count * 65536ULL +
@@ -11469,11 +11503,11 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                                                 obsIt = currentObservableValues.emplace(
                                                     depId, evaluateObservable(observables[def->second])).first;
                                             }
-                                            functionEnvironment.set("observable_" + std::to_string(depId), obsIt->second);
+                                            setObservableEnv(depId, obsIt->second);
                                         }
                                     }
-                                    std::vector<std::pair<std::size_t, double>> validW;
-                                    validW.reserve(nConn);
+                                    scratchValidW.clear();
+                                    if (scratchValidW.capacity() < nConn) scratchValidW.reserve(nConn);
                                     for (std::size_t ci = 0; ci < nConn; ++ci) {
                                         const ParticleId* parts = cl.flat_particles.data() + ci * cl.n_nodes;
                                         if (!passesUnbind(ci, parts)) continue;
@@ -11498,7 +11532,12 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                                                 const double localVal = evaluateObservableLocally(
                                                     observables[lb.observable_index], scratchMembers,
                                                     anchor, lb.molecule_scope);
-                                                functionEnvironment.set(localObsEnvNames[lb.slot], localVal);
+                                                const auto envSlot = localObsEnvSlots[lb.slot];
+                                                if (envSlot != FunctionEnvironment::kInvalidSlot) {
+                                                    functionEnvironment.setSlot(envSlot, localVal);
+                                                } else {
+                                                    functionEnvironment.set(localObsEnvNames[lb.slot], localVal);
+                                                }
                                             }
                                             mRate = prep.compiledFunction->evaluate(functionEnvironment);
                                             if (!std::isfinite(mRate) || mRate < 0.0) {
@@ -11508,39 +11547,39 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                                         }
                                         const double w = mRate / effectiveDiv;
                                         if (w > 0.0) {
-                                            validW.emplace_back(ci, w);
+                                            scratchValidW.emplace_back(ci, w);
                                             prop += w;
                                         }
                                     }
-                                    if (prop > 0.0 && !validW.empty()) {
+                                    if (prop > 0.0 && !scratchValidW.empty()) {
                                         double draw = rng.uniformOpen01(
                                             layout.word(RngPurpose::Auxiliary, auxWord)) * prop;
-                                        std::size_t chosenCi = validW.back().first;
-                                        for (const auto& [ci, w] : validW) {
+                                        std::size_t chosenCi = scratchValidW.back().first;
+                                        for (const auto& [ci, w] : scratchValidW) {
                                             if (draw < w) { chosenCi = ci; break; }
                                             draw -= w;
                                         }
                                         sampled.push_back(cl.buildEmbeddingAt(chosenCi));
                                     }
                                 } else {
-                                    std::vector<std::size_t> validCis;
-                                    validCis.reserve(nConn);
+                                    scratchValidCis.clear();
+                                    if (scratchValidCis.capacity() < nConn) scratchValidCis.reserve(nConn);
                                     for (std::size_t ci = 0; ci < nConn; ++ci) {
                                         const ParticleId* parts = cl.flat_particles.data() + ci * cl.n_nodes;
-                                        if (passesUnbind(ci, parts)) validCis.push_back(ci);
+                                        if (passesUnbind(ci, parts)) scratchValidCis.push_back(ci);
                                     }
-                                    if (!validCis.empty()) {
+                                    if (!scratchValidCis.empty()) {
                                         const double effRate = evalGlobalRate();
                                         prop = rule.total_rate
                                             ? effRate
-                                            : (effRate * static_cast<double>(validCis.size()) / effectiveDiv);
+                                            : (effRate * static_cast<double>(scratchValidCis.size()) / effectiveDiv);
                                         if (prop > 0.0) {
                                             const double u = rng.uniformOpen01(
                                                 layout.word(RngPurpose::Auxiliary, auxWord));
                                             std::size_t pick = static_cast<std::size_t>(
-                                                u * static_cast<double>(validCis.size()));
-                                            if (pick >= validCis.size()) pick = validCis.size() - 1;
-                                            sampled.push_back(cl.buildEmbeddingAt(validCis[pick]));
+                                                u * static_cast<double>(scratchValidCis.size()));
+                                            if (pick >= scratchValidCis.size()) pick = scratchValidCis.size() - 1;
+                                            sampled.push_back(cl.buildEmbeddingAt(scratchValidCis[pick]));
                                         }
                                     }
                                 }

@@ -1114,6 +1114,26 @@ int main() {
         assert(!st2.sameComplex(a, c));
         assert(st2.complexSize(st2.complexId(a)) == 2);
         assert(st2.complexSize(st2.complexId(c)) == 1);
+
+        // Verify per-complex bond_topology_epoch_ updates only for affected complexes.
+        const auto epAB0 = st2.complexTopoEpochAtSlot(a.index);
+        const auto epC0 = st2.complexTopoEpochAtSlot(c.index);
+        // Intra-complex ring closure bumps a/b complex epoch, leaves c untouched.
+        st2.bind(a, 1, b, 1);
+        const auto epAB1 = st2.complexTopoEpochAtSlot(a.index);
+        assert(epAB1 > epAB0);
+        assert(st2.complexTopoEpochAtSlot(b.index) == epAB1);
+        assert(st2.complexTopoEpochAtSlot(c.index) == epC0);
+        // Ring opening (still connected) bumps a/b complex epoch, leaves c untouched.
+        st2.unbind(a, 1);
+        const auto epAB2 = st2.complexTopoEpochAtSlot(a.index);
+        assert(epAB2 > epAB1);
+        assert(st2.complexTopoEpochAtSlot(c.index) == epC0);
+        // Leaf detach bumps both resulting singletons.
+        st2.unbind(a, 0);
+        assert(st2.complexTopoEpochAtSlot(a.index) > epAB2);
+        assert(st2.complexTopoEpochAtSlot(b.index) > epAB2);
+        assert(st2.complexTopoEpochAtSlot(c.index) == epC0);
     }
     std::cout << "nfnext tests: PASS\n";
     return 0;
