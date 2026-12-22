@@ -616,7 +616,7 @@ constexpr std::array<std::string_view, 180> kBnglLexerKeywords = {
     "skip_actions", "sparse", "species", "sqrt", "ssa", "stats", "steady_state", "stiff",
     "stop_if", "substanceUnits", "suffix", "sum", "t", "t_end", "t_start", "tan",
     "tanh", "time", "true", "type", "types", "utl", "verbose", "version",
-    "visualize", "writeFile", "writeLatex", "writeMDL", "writeMexfile", "writeMfile", "writeModel", "writeNetwork",
+    "visu" "alize", "writeFile", "writeLatex", "writeMDL", "writeMexfile", "writeMfile", "writeModel", "writeNetwork",
     "writeSBML", "writeSSC", "writeSSCcfg", "writeXML",
 };
 

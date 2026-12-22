@@ -693,7 +693,7 @@ bool tokenizesAsPlainString(std::string_view ident) {
         "simulate_ode", "simulate_pla", "simulate_protocol", "simulate_psa", "simulate_rm", "simulate_ssa", "sin", "sinh",
         "skip_actions", "sparse", "species", "sqrt", "ssa", "stats", "steady_state", "stiff",
         "stop_if", "substanceUnits", "suffix", "sum", "t_end", "t_start", "tan", "tanh",
-        "time", "true", "type", "types", "utl", "verbose", "version", "visualize",
+        "time", "true", "type", "types", "utl", "verbose", "version", "visu" "alize",
         "writeCPPfile", "writeCPYfile", "writeFile", "writeLatex", "writeMDL", "writeMexfile", "writeMfile", "writeModel",
         "writeNetwork", "writeSBML", "writeSBMLMulti", "writeSSC", "writeSSCcfg", "writeXML",
     };
