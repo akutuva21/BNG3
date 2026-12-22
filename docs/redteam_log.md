@@ -294,3 +294,53 @@ Persistent log of daily adversarial bug-hunting and bug-fixing passes across `Ru
 - **Lane 3 — Compartments & cBNGL**: Zero-order compartmental synthesis, `Sat`/`MM`/`Hill` in compartments (`<= 2e-13` vs `BNG2.pl`), `setVolume` before & across `continue=>1` (ODE dense/sparse, SSA, PLA, PSA, NFnext, NFcore, RuleMonkey), `setParameter` on derived volume param, `MoveConnected` endocytosis (`@PM -> @EN`, ODE/BNG2/NFnext/NFcore), `DeleteMolecules` on cross-compartment complexes, `substanceUnits("Concentration")`, vol-surf & surf-surf binding.
 - **Lane 4 — ODE, DAE/IDA, Jacobians, Native Events, Delays & TFUN**: `bng3_events` updating derived params & compartment volumes, delayed events across `continue=>1` (ODE & SSA), `persistent=false` / `priority` / `use_values_from_trigger_time=false` in SSA, `stop_if` + `bng3_events`, `saveParameters`/`resetParameters` + `saveConcentrations`/`resetConcentrations` + `bng3_events`, `delay()` across `continue=>1` with `setConcentration` and `bng3_events` jumps, analytical Jacobian (`sparse=>0` vs `sparse=>1` vs `rk4`) on `abs`/`min`/`max`/`floor`/`rem`/`if`, index-1 DAE/IDA (`sparse=>1`, `continue_simulation` + `set_parameter` on rate & constraint params, delayed event, `stop_if`), observable-indexed `tfun` (ODE/SSA/PLA/PSA/NFnext/NFcore).
 - **Lane 7 — Exporters**: Compiled `CppExportWriter` (`m_cvode.h` linked against SUNDIALS) on `Sat`/`MM`/`Hill` in compartments, `Hill(n=-1)`, `setVolume`, `fixed $Species`, `tfun` obs-step, math builtins, time-dependent functions (`<= 3.6e-6` vs native ODE); `NetWriter`/`NetReader` round-trip (`0.0`); `SbmlWriter -> libRoadRunner`; `jax_ode` & `sympy_odes` derivative parity.
+
+---
+
+## 2026-12-22
+
+- **Base**: `origin/fix/daily-redteam-2026-12-21` (`b5605632`) — stacked on `#1`
+- **Branch**: `fix/daily-redteam-2026-12-22`
+- **Hunted lanes**:
+  - **Lane 2**: Network Generation, Symmetry & Pattern Matching (`cpp/engine/NetworkGenerator.cpp`, `NetworkRulePlan.cpp`, `CompiledComplexRule.hpp`, `CompiledSpeciesIndex.hpp`, `cpp/core/Ullmann.cpp` vs `BNG2.pl` + `libRoadRunner`)
+  - **Lane 8**: Python API, CLI & Bindings (`python/bionetgen/modelapi/sympy_odes.py`, `cpp/io/MexWriter.cpp`, `jax_ssa.py`, `jax_ode.py`, `scan.py`, `gsa.py`, `sensitivity.py`, `crnt.py`, `identifiability.py`, `petab.py`, `bngir.py`, `model.py`, `modelapi/bngmodel`, `network/network.py`, `cli.py`)
+  - **Lane 9**: ASan / UBSan Native C++ Fuzzing (`build-asan` with `-fsanitize=address,undefined -fno-omit-frame-pointer`: full CTest + structured & 120-iteration mutational fuzzing of `bng_cpp`)
+- **Open PRs deduplicated against**: `#1` (`fix/daily-redteam-2026-12-21`: `PythonExportWriter` Hill reactivation & step-TFUN knots, stack base), `#2` (`perf/daily-wasm-2026-12-21`: WASM Host ABI & `BNGAstVisitor` normalization), `#3` (`perf/daily-netgen-nfnext-2026-12-21-2`: `cpp/nfnext/` & `NfnextMetalBackend.mm`).
+
+### Fixed Bugs
+
+1. **RT-2026-12-22-01 (High — `cpp/io/MexWriter.cpp`, `python/bionetgen/modelapi/sympy_odes.py`)**: `export_sympy_odes()` crashed with `SympifyError: 'Disallowed function call in mathematical expression: isnan'` on any BNGL model containing a state-dependent `sign(...)` expression, and `MexWriter` inline-expanded `sign(x)` evaluating its argument four times in generated C code.
+   - **Minimal reproducer**: `f() = k0 * (2 + sign(Atot - 30))` in `A() -> B() f()`, passed to `export_sympy_odes(model)` (plus legacy inline `isnan(...)` ternary MEX input passed to `extract_odes_from_mexfile`).
+   - **Independent oracle comparison (native CVODE + analytical `sign(x)` at `x > 0, x == 0, x < 0`)**: Native CVODE and analytical `0.1 * (2 + sign(A - 30)) * A` give `15.0` at `A = 50`, `6.0` at `A = 30`, and `1.0` at `A = 10`; before fix, `export_sympy_odes()` raised `SympifyError`.
+   - **Root cause**: `MexWriter.cpp` emitted `(isnan(x) ? (x) : ((x) > 0.0 ? 1.0 : ((x) < 0.0 ? -1.0 : 0.0)))` instead of a single-evaluation `bng_sign(x)` helper, and `sympy_odes.py` neither whitelisted `bng_sign`/`isnan` in `_ALLOWED_MEX_FUNCS` nor mapped them in `_math_local_dict`.
+   - **Fix commit**: `332309fb` (`fix(export,sympy): emit bng_sign helper in MexWriter and support sign/isnan in sympy_odes`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_22.py::test_sympy_odes_state_dependent_sign_matches_native_ode`
+     - `tests/python/test_redteam_2026_12_22.py::test_sympy_odes_legacy_isnan_ternary_in_mex`
+
+2. **RT-2026-12-22-02 (High — `python/bionetgen/modelapi/sympy_odes.py`)**: `export_sympy_odes()` crashed with `SympifyError: 'Disallowed function call in mathematical expression: bng_tfun'` on any BNGL model using `tfun(...)` (inline or file-backed, `step` or `linear`, time-indexed or observable-indexed), even though `MexWriter.cpp` already exports the complete `bng_tfun_x_<i>[]` / `bng_tfun_y_<i>[]` tables and `bng_tfun(...)` calls.
+   - **Minimal reproducer**: `f() = k0 * tfun([0.5, 1.5, 2.5], [0.2, 1.4, 0.6], time, method=>"step"|"linear")` and observable-indexed `tfun([20.0, 60.0], [0.1, 0.5], Atot, method=>"linear")` passed to `export_sympy_odes(model)`.
+   - **Independent oracle comparison (native CVODE + closed-form piecewise integrals)**: Lowered `sp.Piecewise` derivatives match analytical step/linear values at below-range clamping, exact knots, interior points, and above-range clamping to `<= 1e-12`, and match native CVODE (`rel <= 1e-3`).
+   - **Root cause**: `_extract_odes_from_cpp_mex` never parsed the `static const double bng_tfun_[xy]_<i>[]` arrays emitted by `MexWriter.cpp`, and `_ALLOWED_MEX_FUNCS` rejected `bng_tfun`.
+   - **Fix commit**: `0a5d93de` (`fix(sympy): lower MexWriter bng_tfun tables to exact Piecewise expressions`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_22.py::test_sympy_odes_inline_time_tfun_matches_native_ode` (`step`, `linear`)
+     - `tests/python/test_redteam_2026_12_22.py::test_sympy_odes_observable_indexed_linear_tfun`
+
+3. **RT-2026-12-22-03 (Medium — `python/bionetgen/modelapi/sympy_odes.py`)**: `export_sympy_odes(model)` ignored a `BioNetGenModel`'s already-generated bounded network (`model._network`, e.g., from `model.generate_network(max_iter=1)`) and unconditionally re-ran unbounded `model.generate_network()`, returning the wrong network size or hanging indefinitely on infinite-polymerization models.
+   - **Minimal reproducer**: 5-state chain `A(s~0) -> A(s~1) -> A(s~2) -> A(s~3) -> A(s~4)` with `model.generate_network(max_iter=1)` (2 species) followed by `export_sympy_odes(model)` (returned 5 species before fix; infinite hang on `A(b,b) + A(b,b) -> A(b!1,b).A(b!1,b)`).
+   - **Independent oracle comparison**: `model.simulate(method="ode")` on the same `BioNetGenModel` uses the cached 2-species bounded network; after fix, `export_sympy_odes(model)` produces 2 ODEs matching native ODE derivatives.
+   - **Root cause**: `_export_modern_sympy_odes` called `model.generate_network()` unconditionally instead of checking `model._network if model._network is not None else model.generate_network()`.
+   - **Fix commit**: `3d035fd5` (`fix(sympy): reuse cached BioNetGenModel network in export_sympy_odes`).
+   - **Regression test**:
+     - `tests/python/test_redteam_2026_12_22.py::test_sympy_odes_reuses_bounded_cached_network`
+
+### Deferred / Reproduced Only
+
+- None.
+
+### Probed / Clean Surfaces
+
+- **Lane 2 — Network Generation, Symmetry & Pattern Matching (vs `BNG2.pl` + `libRoadRunner`)**: 42 differential models covering homodimer/homotrimer symmetry, parallel vs antiparallel rings, `{MatchOnce}` (unimolecular, bimolecular one-side/both-sides, `TotalRate`, observable), wildcard bonds (`!+`, `!?`) and wildcard states (`~?`), `include_reactants`/`exclude_reactants`/`include_products`/`exclude_products` (including symmetric 1->2 cleavage), `DeleteMolecules` (partial, symmetric ring molecularity rejection, 2-of-3 chain), `%x::` / `%x` local functions (unimolecular, bidirectional, 2-tag bimolecular, identical species), polyvalent identical components, 4-way bond exchange, double bond-break staying connected vs splitting, energy BNGL `Arrhenius`, `max_agg`/`max_stoich`, bivalent-ligand/trivalent-receptor, 4-site scaffold double-ring, and compartmental `CompiledComplexRule` fast paths — all matched `BNG2.pl` species/reaction counts and `libRoadRunner` trajectories (`<= 1.7e-5`).
+- **Lane 8 — Python API, CLI & Bindings**: `jax_ssa` (homodimer, fixed `$A`, compartments, `TotalRate`, fail-closed on functional/time/Sat/delay/events), `jax_ode` (`sign`, `log2`/`log10`, `%`, `floor`/`ceil`, `Hill(n<0)`, `MM`, `Sat` in compartments, `^^`, unary-neg power), `scan.parameter_scan` (serial vs `parallel=2`, derived params), `sensitivity_analysis` (exact analytical `k1`/`V`/`A0`), `gsa.global_sensitivity` (Sobol & Morris serial vs `parallel=2`), `crnt.compute_crnt_eligibility` & `export_crnt_lean_network_data` (fixed `$A`, `$A=0`, `TotalRate`, `Sat`, delays, events, `tfun`, compartments), `identifiability.structural_identifiability` (symbolic fixed `$A`, compartments, derived params), `petab.evaluate_nll` (all 6 `normal`/`laplace` x `lin`/`log`/`log10` NLL formulas vs closed form, preequilibration, scaled space, `observableFormula`), `bngir` v0.1/v0.2 round-trip, `BioNetGenModel` live mutations (`continue_simulation`, `add_reaction_rule`, `set_seed_species_amount`, `to_bngl`), `bionetgen.bngmodel` + `setup_simulator()`, `bionetgen.network.Network` `.net` round-trip, and CLI (`--help`, `run`, `info`).
+- **Lane 9 — ASan / UBSan Native C++ Fuzzing**: 1045/1045 CTest tests passed under `-fsanitize=address,undefined`, plus 24 structured adversarial BNGL/`.net` probes and 120 random mutational BNGL fuzz runs against `build-asan/cpp/bng_cpp` with 0 sanitizer hits or crashes.
