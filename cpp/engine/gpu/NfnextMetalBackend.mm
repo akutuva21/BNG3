@@ -1432,9 +1432,13 @@ kernel void nfnext_graph_batch(
                 break;
             }
             float total = 0.0f;
+            float localProps[64];
+            const bool useLocalProps = (!hasDynamicRules && params.numRules <= 64u);
             if (!hasDynamicRules) {
                 for (uint r = 0; r < params.numRules; ++r) {
-                    total += computeStaticRuleProp(trajectory, batchSize, rules[r], mlCounts);
+                    const float rp = computeStaticRuleProp(trajectory, batchSize, rules[r], mlCounts);
+                    if (useLocalProps) localProps[r] = rp;
+                    total += rp;
                 }
             } else {
                 ulong mask = params.dynamicObsMask;
@@ -1546,7 +1550,8 @@ kernel void nfnext_graph_batch(
             for (uint r = 0; r < params.numRules; ++r) {
                 const float prop = hasDynamicRules
                     ? as_type<float>(rulePropsBits[r * batchSize + trajectory])
-                    : computeStaticRuleProp(trajectory, batchSize, rules[r], mlCounts);
+                    : (useLocalProps ? localProps[r]
+                                     : computeStaticRuleProp(trajectory, batchSize, rules[r], mlCounts));
                 if (!(prop > 0.0f)) continue;
                 lastPositive = r;
                 cum += prop;
