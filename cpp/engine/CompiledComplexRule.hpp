@@ -886,7 +886,7 @@ private:
     mutable std::vector<std::uint64_t> localFullRateHashTable_{0ULL};
     mutable std::unordered_map<std::string, std::uint32_t> localRateToId_;
     // Compact cache mapping packed (patIdx + up to 7 one-byte obs counts) -> localRateId
-    // to eliminate per-embedding std::string formatting and hashing on local-function rules.
+    // to eliminate per-embedding std::string formatting and hashing on scoped local rate rules.
     mutable std::vector<std::pair<std::uint64_t, std::uint32_t>> localCountsCache_;
     bool canUseLocalCountsCache_ = false;
 
