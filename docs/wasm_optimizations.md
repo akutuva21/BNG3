@@ -347,3 +347,73 @@ Initial linear memory unchanged (4 MiB); the widened ATN vectors (152 KB) are he
 - Clean `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
 - Native Release `cmake --build build-native && ctest --test-dir build-native --output-on-failure`: **1046/1046 tests passed (0 failures)**, including `keyword identifier normalization matches BNGLexer vocabulary` and all `host::` C++ ABI contract tests.
 - Native hosted smoke (`SKIP_WASM=1 bash scripts/wasm/build_host_smoke.sh`): **ALL CHECKS PASSED**.
+
+---
+
+## 2026-12-23 — Daily WASM Optimization Pass (`perf/daily-wasm-2026-12-23`)
+
+- **Base**: `origin/main` (`3a7e2aa4`)
+- **Toolchain**: `emcc 6.0.10-git` (matches `scripts/wasm/versions.json` CI pin `6.0.10`), `node v26.10.0`, `Ninja`, `Release` + `-Oz -flto -fwasm-exceptions --closure=1`
+
+### Profiling Findings
+1. **Repeated `dynamic_cast` Parse-Tree Traversals in `BNGAstVisitor`**: V8 `--cpu-prof` on `--profiling-funcs` WASM builds showed `__dynamic_cast` (4.8%) + `__cxxabiv1::__si_class_type_info::search_below_dst` (3.2%) + `collectParseContexts<T>` (2.1%) consuming ~10% of `session_open` CPU time. `BNGAstVisitor::visitProg` walked the entire parse tree 5 separate times via `collectParseContexts` (`dynamic_cast` on every node and token leaf), constructed and sorted a `MoleculeType` via `inferMoleculeTypeFromPattern` for every `molecule_pattern` even when already explicitly declared, walked the tree a 6th time via `visitChildren`/`accept()` (`dynamic_cast<BNGParserVisitor*>` on every node), and called `ctx->getRuleContexts<ChildT>()` (`std::vector` heap allocation + `dynamic_cast` + `std::function`) at every tier of `buildLeftAssociativeExpression` / `buildEqualityWithRelationalPrecedence` even for single-child pass-through nodes.
+2. **Redundant SBML XML Parses & DOM Walks in `bng::atomizer`**: On every `sbml_to_bngl` call for standard SBML Core models, `SBMLParser::parse` parsed the full XML with TinyXML **three times** (`has_arrays_constructs` → `flatten_arrays_package` → `XmlDocument::parse`), built two redundant `DomNode` trees, copied the full XML string twice, ran `check_req` and `scan_pkgs` full DOM walks with `XmlNsScope` map copies even when `req`/packages were absent, built a full `DomNode` copy in `parse_multi_package` before checking for `/multi/`, serialized unused `source_metadata_payload` / `package_metadata_json` / `to_ir_sct` / `structural_report` in hosted `sbml_to_bngl`, ran `decode_utf8` + `sbml_char_translation` per character in `standardize_name` even for plain ASCII IDs, and allocated `std::vector<std::string>` per builtin in `convert_math_function` even when no `(` was present.
+3. **Host ABI Marshaling & `handleAnalyze` Frame Size**: `host_nf.cpp` copied `bngl_source` out of `JsonValue`, allocated two `std::ostringstream`s per `nf_run` for `CoutCaptureGuard`, grew `obsSeries` vectors without reserving `nSteps + 1`, and re-queried `getObsToOutput()` per step. In `bng3_interchange.wasm`, `handleAnalyze` was a single 98 KB / 70,843-line function with 636 `catch_all` pads, and `parseAndApplyOverrides` constructed empty override `std::map`s unconditionally.
+
+### Optimizations Implemented
+1. **`perf(wasm,parser): single-pass rule-index AST prescan, direct dispatch, and zero-dynamic_cast expression builders`** (`cpp/parser/BNGAstVisitor.cpp`, `cpp/parser/BNGAstVisitor.hpp`, `cpp/CMakeLists.txt`)
+   - Replaced the 5 `collectParseContexts<T>` walks with a single `prescanProgTree` pass switching on `ParserRuleContext::getRuleIndex()` (skipping terminal leaves and non-matching blocks) and short-circuited `inferMoleculeTypeFromPattern` when the molecule name is already in `explicitNames`.
+   - Added direct rule-index `dispatchSubtree` for `visitProg`, `visitBng3_events_block`, and `visitProtocol_block`, and invoked `visitor.visitProg(tree)` directly from `parseModelSource`.
+   - Replaced `ctx->getRuleContexts<ChildT>()` and `std::function` in `buildLeftAssociativeExpression` / `buildEqualityWithRelationalPrecedence` with a zero-allocation single-child fast path, non-template `collectDirectRuleChildren`, and plain function pointers.
+   - Applied `-fno-rtti` in Emscripten to non-visitor parser and WASM entry TUs (`ThermoSourceNormalization.cpp`, `ThermoModelFinalize.cpp`, `bng3_*` executable entry targets).
+2. **`perf(wasm,atomizer): fast-reject comp/arrays/multi/req XML passes, skip unused hosted metadata, and optimize standardize_name/math_builtins`** (`cpp/atomizer/{ir.hpp,ir.cpp,parser.cpp,atomizer.cpp,arrays.cpp,multi.cpp,math_builtins.cpp}`, `cpp/host/host_interchange.cpp`)
+   - Added exact ASCII/NUL-safe fast-reject guards in `has_arrays_constructs`, `parse_multi_package`, and `SBMLParser::parse` (`comp`, `arrays`, `listOfChangedMaths`, and `scan_pkgs` when `declared_pkgs` is empty), avoiding duplicate XML copies and two redundant TinyXML + `DomNode` parses on standard SBML models.
+   - Added opt-out `AtomizerOptions::populate_result_metadata` / `ParseOptions::extract_metadata` (default `true`; set `false` in hosted `handleSbmlToBngl`) to skip unused `source_metadata_payload`, `package_metadata_json`, `to_ir_sct`, and `structural_report` construction while preserving `import_warnings`, `unsupported_packages`, `has_lossy_warnings`, and `requires_ida`.
+   - Added an ASCII `[A-Za-z_][A-Za-z0-9_]*` fast path in `standardize_name`, compacted `math_builtins()` via `constexpr` descriptor tables, switched builtin/intrinsic lookups to zero-alloc `std::string_view` keys, and guarded `convert_math_function` call/word passes with cached lowering rules and `(` / alpha scans.
+3. **`perf(wasm,host): zero-copy Host ABI marshaling, NullStreamBuf stdout capture, and outlined handleAnalyze branches`** (`cpp/host/host_nf.cpp`, `cpp/host/host_finite.cpp`, `cpp/host/host_interchange.cpp`)
+   - Replaced `CoutCaptureGuard`'s per-call `std::ostringstream` in `host_nf.cpp` with a static zero-allocation `NullStreamBuf`, switched `handleNfRun` to zero-copy `getOptionalStringPtr`, hoisted `getObsToOutput()`, and pre-reserved `obsSeries` to `nSteps + 1`.
+   - Pre-reserved `allTimePoints`, `bufMetas`, `resp`, and `JsonWriter` in `host_finite.cpp`'s `packExecutionResult`.
+   - Outlined the heaviest `handleAnalyze` branches (`lna`, `fit_parameters`, `profile_likelihood`, `abc_smc`, `sobol`, `residuals`, `posterior_predictive`) with `BNG_HOST_NOINLINE`, avoided empty override map setup in `parseAndApplyOverrides`, and used zero-copy string lookups / `takeString()`.
+
+### Rejected / Deferred Experiments
+- **`-Wl,-mllvm,-inline-threshold=-25`**: Saved `-22.3 KB` raw (`-0.94%`) / `-4.6 KB` gzip-9 on `bng3_finite`, but risks regressing hot simulation/parse loops and stays well below the 3% binary-size bar; omitted.
+- **`-Wl,-mllvm,-enable-machine-outliner=always` / `-Wl,--lto-O2 -Wl,-mllvm,-unroll-threshold=0`**: Neutral (`0 B` raw / `-6 B` gzip-9); omitted.
+
+### Measured Results (Baseline `3a7e2aa4` vs. Candidate `perf/daily-wasm-2026-12-23`)
+
+#### Binary & JS Glue Sizes
+| Module | Artifact | Baseline Raw | Candidate Raw | Delta Raw | Baseline Gzip-9 | Candidate Gzip-9 | Delta Gzip-9 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bng3_finite` | `.wasm` | 2,380,088 B | 2,379,254 B | -0.04% (-834 B) | 901,832 B | 901,857 B | +0.00% (+25 B) |
+| `bng3_finite` | `.mjs` | 6,401 B | 6,401 B | 0.00% | 3,045 B | 3,045 B | 0.00% |
+| `bng3_nf` | `.wasm` | 1,979,885 B | 1,978,750 B | -0.06% (-1,135 B) | 761,533 B | 760,334 B | -0.16% (-1,199 B) |
+| `bng3_nf` | `.mjs` | 6,361 B | 6,361 B | 0.00% | 3,034 B | 3,034 B | 0.00% |
+| `bng3_interchange` | `.wasm` | 4,721,776 B | 4,717,879 B | -0.08% (-3,897 B) | 1,803,722 B | 1,803,842 B | +0.01% (+120 B) |
+| `bng3_interchange` | `.mjs` | 6,371 B | 6,371 B | 0.00% | 3,036 B | 3,036 B | 0.00% |
+| **Total WASM** | **3 `.wasm`** | **9,081,749 B** | **9,075,883 B** | **-0.06%** (-5,866 B) | **3,467,087 B** | **3,466,033 B** | **-0.03%** (-1,054 B) |
+
+#### Interleaved Node.js Cold-Init & First-Op Timings (15 alternating subprocess pairs, quiet CPU, median)
+| Module | Cold Init (import + init + open/hello/close) | Cold First Parse / Op |
+| --- | ---: | ---: |
+| `bng3_finite` | 5.573 ms → 5.555 ms (-0.3%) | 23.258 ms → 23.272 ms (+0.1%, `session_open`) |
+| `bng3_nf` | 5.394 ms → 5.427 ms (+0.6%) | 37.800 ms → 37.641 ms (-0.4%, `nf_run`) |
+| `bng3_interchange` | 8.464 ms → 8.351 ms (**-1.3%**) | 32.221 ms → 32.437 ms (+0.7%, `bngl_to_export(sbml)`) |
+
+#### Interleaved Node.js Host ABI & Marshaling Timings (15 alternating pairs, quiet CPU, median)
+| Workload | Baseline | Candidate | Delta |
+| --- | ---: | ---: | ---: |
+| `bng3_interchange` `sbml_to_bngl` × 10 | 29.221 ms | 23.117 ms | **-20.9%** |
+| `bng3_interchange` `analyze(crnt)` × 10 | 22.245 ms | 18.855 ms | **-15.2%** |
+| `bng3_interchange` `bngl_to_export(sbml)` × 10 | 15.073 ms | 13.002 ms | **-13.7%** |
+| `bng3_finite` `session_open` (small) × 10 | 8.407 ms | 7.648 ms | **-9.0%** |
+| `bng3_finite` `session_validate` × 10 | 8.140 ms | 7.408 ms | **-9.0%** |
+| `bng3_nf` `nf_run` (50 steps) × 5 | 6.096 ms | 5.622 ms | **-7.8%** |
+| `bng3_interchange` `analyze(lna, 50 steps)` × 10 | 64.295 ms | 61.937 ms | **-3.7%** |
+| `bng3_nf` `hello` × 500 | 1.730 ms | 1.678 ms | **-3.0%** |
+| `bng3_interchange` `hello` × 500 | 1.918 ms | 1.863 ms | **-2.9%** |
+| `bng3_finite` `hello` × 500 | 2.021 ms | 2.007 ms | -0.7% |
+| `bng3_finite` `session_run_actions(ssa, 200 steps)` × 10 | 14.943 ms | 14.887 ms | -0.4% |
+
+### Verification
+- Clean `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
+- Native Release `cmake --build build-native && ctest --test-dir build-native --output-on-failure`: **1050/1050 tests passed (0 failures)**, including all `host::` C++ ABI contract tests.
