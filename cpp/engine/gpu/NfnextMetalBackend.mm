@@ -703,6 +703,10 @@ struct GpuObsDef {
     ushort pad1;
 };
 
+inline uint siteDirtyBit(uint site) {
+    return (site < 30u) ? (1u << site) : 0xFFFFFFFFu;
+}
+
 bool nodeMatchesConstraints(
     uint pBase,
     uint maxSites,
@@ -740,8 +744,6 @@ bool particleMatchesList(
     device const int* siteBondMol,
     device const int* siteBondSite)
 {
-    if (alive[pBase + (uint)mol] == 0) return false;
-    if (molType[pBase + (uint)mol] != ml.anchorType) return false;
     if (!nodeMatchesConstraints(pBase, maxSites, mol,
                                 ml.node0ConstraintOffset, ml.node0ConstraintCount,
                                 constraints, siteState, siteBondMol)) {
@@ -763,16 +765,15 @@ void updateMatchListForMol(
     uint traj,
     constant GraphSimParams& params,
     uint mlIdx,
+    GpuMatchListDef ml,
+    uint typeOffset,
     int mol,
     bool shouldContain,
-    constant uint* typeOffsets,
-    constant GpuMatchListDef* matchLists,
     device int* mlItems,
     device int* mlPos,
     device uint* mlCounts)
 {
-    const GpuMatchListDef ml = matchLists[mlIdx];
-    const uint localIdx = (uint)mol - typeOffsets[(uint)ml.anchorType];
+    const uint localIdx = (uint)mol - typeOffset;
     const uint mlBase = traj * params.totalMatchListSlots + ml.listOffset;
     const uint cntIdx = mlIdx * params.batchSize + traj;
     const int pos = mlPos[mlBase + localIdx];
@@ -788,7 +789,7 @@ void updateMatchListForMol(
             const uint lastIdx = mlCounts[cntIdx] - 1u;
             const int lastMol = mlItems[mlBase + lastIdx];
             mlItems[mlBase + (uint)pos] = lastMol;
-            const uint lastLocal = (uint)lastMol - typeOffsets[(uint)ml.anchorType];
+            const uint lastLocal = (uint)lastMol - typeOffset;
             mlPos[mlBase + lastLocal] = pos;
             mlPos[mlBase + localIdx] = -1;
             mlCounts[cntIdx] = lastIdx;
@@ -801,10 +802,12 @@ void refreshMolecule(
     uint pBase,
     int mol,
     int slotType,
+    uint dirtyMask,
     constant GraphSimParams& params,
     constant uint* typeOffsets,
     constant uint* typeMlOffsets,
     constant uint* typeMlIndices,
+    constant uint* mlAnchorSiteMask,
     constant GpuSiteConstraint* constraints,
     constant GpuMatchListDef* matchLists,
     device const char* alive,
@@ -819,22 +822,25 @@ void refreshMolecule(
     const uint mlBegin = typeMlOffsets[(uint)slotType];
     const uint mlEnd = typeMlOffsets[(uint)slotType + 1u];
     if (mlBegin >= mlEnd) return;
+    const uint typeOffset = typeOffsets[(uint)slotType];
     if (alive[pBase + (uint)mol] == 0) {
         for (uint k = mlBegin; k < mlEnd; ++k) {
+            const uint mlIdx = typeMlIndices[k];
             updateMatchListForMol(
-                traj, params, typeMlIndices[k], mol, false, typeOffsets, matchLists,
+                traj, params, mlIdx, matchLists[mlIdx], typeOffset, mol, false,
                 mlItems, mlPos, mlCounts);
         }
         return;
     }
     for (uint k = mlBegin; k < mlEnd; ++k) {
         const uint mlIdx = typeMlIndices[k];
+        if ((mlAnchorSiteMask[mlIdx] & dirtyMask) == 0u) continue;
         const GpuMatchListDef ml = matchLists[mlIdx];
         const bool ok = particleMatchesList(
             pBase, params.maxSites, mol, ml, constraints,
             alive, molType, siteState, siteBondMol, siteBondSite);
         updateMatchListForMol(
-            traj, params, mlIdx, mol, ok, typeOffsets, matchLists,
+            traj, params, mlIdx, ml, typeOffset, mol, ok,
             mlItems, mlPos, mlCounts);
     }
 }
@@ -1348,6 +1354,8 @@ kernel void nfnext_graph_batch(
     constant uint* typeMlIndices = typeMlOffsets + (params.numTypes + 1u);
     constant uint* obsDirectMl = typeMlIndices + params.numMatchLists;
     constant uint* obsDirectWeight = obsDirectMl + params.numObservables;
+    constant uint* mlAnchorSiteMask = obsDirectWeight + params.numObservables;
+    constant uint* typeHasPartnerMl = mlAnchorSiteMask + params.numMatchLists;
 
     const uint batchSize = params.batchSize;
     const uint pBase = trajectory * params.totalCapacity;
@@ -1404,8 +1412,9 @@ kernel void nfnext_graph_batch(
         const uint hw = typeHighWater[t * batchSize + trajectory];
         for (uint m = start; m < start + hw; ++m) {
             if (alive[pBase + m] == 0) continue;
-            refreshMolecule(trajectory, pBase, (int)m, (int)t, params, typeOffsets,
-                            typeMlOffsets, typeMlIndices,
+            refreshMolecule(trajectory, pBase, (int)m, (int)t, 0xFFFFFFFFu,
+                            params, typeOffsets,
+                            typeMlOffsets, typeMlIndices, mlAnchorSiteMask,
                             constraints, matchLists, alive, molType, siteState,
                             siteBondMol, siteBondSite, mlItems, mlPos, mlCounts);
         }
@@ -1799,17 +1808,23 @@ kernel void nfnext_graph_batch(
             }
             uint touchedCount = 0u;
             bool touchedOverflow = false;
-            // Record reactants and their pre-reaction direct bond partners.
+            bool hasLifecycleAction = false;
+            uint n0Mask = 0u;
+            uint n1Mask = 0u;
+            // Record reactants and pre-reaction direct bond partners that have 2-node match lists.
             for (uint ni = 0; ni < 2u; ++ni) {
                 if (nodes[ni] < 0) continue;
                 addTouched(touchedBuf, touchedMark, touchedEpoch, params.totalCapacity,
                            touchedCount, nodes[ni], touchedOverflow);
                 const uint sc = typeSiteCounts[(uint)molType[pBase + (uint)nodes[ni]]];
+                const uint mBase = (pBase + (uint)nodes[ni]) * params.maxSites;
                 for (uint s = 0; s < sc; ++s) {
-                    addTouched(touchedBuf, touchedMark, touchedEpoch, params.totalCapacity,
-                               touchedCount,
-                               siteBondMol[(pBase + (uint)nodes[ni]) * params.maxSites + s],
-                               touchedOverflow);
+                    const int nb = siteBondMol[mBase + s];
+                    if (nb < 0) continue;
+                    if (typeHasPartnerMl[(uint)molType[pBase + (uint)nb]] != 0u) {
+                        addTouched(touchedBuf, touchedMark, touchedEpoch, params.totalCapacity,
+                                   touchedCount, nb, touchedOverflow);
+                    }
                 }
             }
 
@@ -1858,6 +1873,9 @@ kernel void nfnext_graph_batch(
                         siteBondSite[sIdx] = -1;
                     }
                     nodes[act.targetNode] = slot;
+                    hasLifecycleAction = true;
+                    if (act.targetNode == 0u) n0Mask = 0xFFFFFFFFu;
+                    else if (act.targetNode == 1u) n1Mask = 0xFFFFFFFFu;
                     addTouched(touchedBuf, touchedMark, touchedEpoch, params.totalCapacity,
                                touchedCount, slot, touchedOverflow);
                 }
@@ -1867,6 +1885,9 @@ kernel void nfnext_graph_batch(
                 if (act.kind == 0u) {
                     const int m = nodes[act.targetNode];
                     siteState[(pBase + (uint)m) * params.maxSites + (uint)act.site] = act.value;
+                    const uint sb = siteDirtyBit((uint)act.site);
+                    if (act.targetNode == 0u) n0Mask |= sb;
+                    else if (act.targetNode == 1u) n1Mask |= sb;
                 } else if (act.kind == 1u) {
                     const int mA = nodes[act.targetNode];
                     const int mB = nodes[act.partnerNode];
@@ -1876,6 +1897,12 @@ kernel void nfnext_graph_batch(
                     siteBondSite[iA] = (int)act.partnerSite;
                     siteBondMol[iB] = mA;
                     siteBondSite[iB] = (int)act.site;
+                    const uint sbA = siteDirtyBit((uint)act.site);
+                    const uint sbB = siteDirtyBit((uint)act.partnerSite);
+                    if (act.targetNode == 0u) n0Mask |= sbA;
+                    else if (act.targetNode == 1u) n1Mask |= sbA;
+                    if (act.partnerNode == 0u) n0Mask |= sbB;
+                    else if (act.partnerNode == 1u) n1Mask |= sbB;
                 } else if (act.kind == 2u) {
                     const int mA = nodes[act.targetNode];
                     const int mB = nodes[act.partnerNode];
@@ -1885,7 +1912,16 @@ kernel void nfnext_graph_batch(
                     siteBondSite[iA] = -1;
                     siteBondMol[iB] = -1;
                     siteBondSite[iB] = -1;
+                    const uint sbA = siteDirtyBit((uint)act.site);
+                    const uint sbB = siteDirtyBit((uint)act.partnerSite);
+                    if (act.targetNode == 0u) n0Mask |= sbA;
+                    else if (act.targetNode == 1u) n1Mask |= sbA;
+                    if (act.partnerNode == 0u) n0Mask |= sbB;
+                    else if (act.partnerNode == 1u) n1Mask |= sbB;
                 } else if (act.kind == 4u) {
+                    hasLifecycleAction = true;
+                    n0Mask = 0xFFFFFFFFu;
+                    n1Mask = 0xFFFFFFFFu;
                     const int m = nodes[act.targetNode];
                     const uint sc = typeSiteCounts[(uint)molType[pBase + (uint)m]];
                     for (uint s = 0; s < sc; ++s) {
@@ -1917,6 +1953,9 @@ kernel void nfnext_graph_batch(
                         typeLiveCount[mt * batchSize + trajectory] -= 1u;
                     }
                 } else if (act.kind == 5u) {
+                    hasLifecycleAction = true;
+                    n0Mask = 0xFFFFFFFFu;
+                    n1Mask = 0xFFFFFFFFu;
                     uint dqh = 0u, dqt = 0u;
                     const int root = nodes[act.targetNode];
                     if (root >= 0 && alive[pBase + (uint)root] != 0) {
@@ -1961,12 +2000,22 @@ kernel void nfnext_graph_batch(
                 eventCounts[trajectory] = events;
                 return;
             }
+            // Bit 30 marks all 2-node (partner-inspecting) match lists: if nodes[1] mutated,
+            // refresh 2-node match lists on nodes[0] (and vice versa), while still skipping
+            // unrelated 1-node match lists on the unmutated sites.
+            if (n1Mask != 0u) n0Mask |= 0x40000000u;
+            if (n0Mask != 0u) n1Mask |= 0x40000000u;
+            const uint otherMask = hasLifecycleAction ? 0xFFFFFFFFu : 0x40000000u;
             for (uint ti = 0; ti < touchedCount; ++ti) {
                 const int m = touchedBuf[ti];
                 const int st = molType[pBase + (uint)m];
                 if (st >= 0) {
-                    refreshMolecule(trajectory, pBase, m, st, params, typeOffsets,
-                                    typeMlOffsets, typeMlIndices,
+                    uint dMask = otherMask;
+                    if (m == nodes[0]) dMask = n0Mask;
+                    else if (m == nodes[1]) dMask = n1Mask;
+                    if (dMask == 0u) continue;
+                    refreshMolecule(trajectory, pBase, m, st, dMask, params, typeOffsets,
+                                    typeMlOffsets, typeMlIndices, mlAnchorSiteMask,
                                     constraints, matchLists, alive, molType, siteState,
                                     siteBondMol, siteBondSite, mlItems, mlPos, mlCounts);
                 }
@@ -2156,6 +2205,27 @@ NfnextDeviceOutput simulateNfnextGraphMetal(
         }
     }
 
+    std::vector<std::uint32_t> mlAnchorSiteMask(plan.matchLists.size(), 0x80000000u);
+    std::vector<std::uint32_t> typeHasPartnerMl(plan.numTypes, 0u);
+    for (std::size_t mlIdx = 0; mlIdx < plan.matchLists.size(); ++mlIdx) {
+        const auto& ml = plan.matchLists[mlIdx];
+        std::uint32_t mask = 0x80000000u; // bit 31: create/destroy life bit
+        for (std::uint32_t ci = 0; ci < ml.node0ConstraintCount; ++ci) {
+            const auto site = plan.constraints[ml.node0ConstraintOffset + ci].site;
+            if (site < 30u) mask |= (1u << site);
+            else mask = 0xFFFFFFFFu;
+        }
+        if (ml.partnerType >= 0) {
+            mask |= 0x40000000u; // bit 30: partner-inspecting 2-node match list
+            if (ml.anchorType >= 0 && static_cast<std::uint32_t>(ml.anchorType) < plan.numTypes) {
+                typeHasPartnerMl[static_cast<std::size_t>(ml.anchorType)] = 1u;
+            }
+            if (ml.bondSite0 < 30u) mask |= (1u << ml.bondSite0);
+            else mask = 0xFFFFFFFFu;
+        }
+        mlAnchorSiteMask[mlIdx] = mask;
+    }
+
     @autoreleasepool {
         id<MTLDevice> device = nil;
         id<MTLCommandQueue> queue = nil;
@@ -2167,8 +2237,8 @@ NfnextDeviceOutput simulateNfnextGraphMetal(
         const auto outputBytes = checkedBytes(outputValues, sizeof(float));
 
         std::vector<std::uint32_t> typeMeta;
-        typeMeta.reserve(static_cast<std::size_t>(plan.numTypes) * 4u + 1u +
-                         plan.matchLists.size() + plan.observables.size() * 2u);
+        typeMeta.reserve(static_cast<std::size_t>(plan.numTypes) * 5u + 1u +
+                         plan.matchLists.size() * 2u + plan.observables.size() * 2u);
         typeMeta.insert(typeMeta.end(), plan.typeOffsets.begin(), plan.typeOffsets.end());
         typeMeta.insert(typeMeta.end(), plan.typeCapacities.begin(), plan.typeCapacities.end());
         typeMeta.insert(typeMeta.end(), plan.typeSiteCounts.begin(), plan.typeSiteCounts.end());
@@ -2176,6 +2246,8 @@ NfnextDeviceOutput simulateNfnextGraphMetal(
         typeMeta.insert(typeMeta.end(), typeMlIndices.begin(), typeMlIndices.end());
         typeMeta.insert(typeMeta.end(), obsDirectMl.begin(), obsDirectMl.end());
         typeMeta.insert(typeMeta.end(), obsDirectWeight.begin(), obsDirectWeight.end());
+        typeMeta.insert(typeMeta.end(), mlAnchorSiteMask.begin(), mlAnchorSiteMask.end());
+        typeMeta.insert(typeMeta.end(), typeHasPartnerMl.begin(), typeHasPartnerMl.end());
 
         const std::size_t scratchSlots = checkedBytes(totalParticleSlots, 2u);
         std::size_t markTotalUints = scratchSlots + checkedBytes(request.batchSize, static_cast<std::size_t>(plan.numTypes) * 2u);
