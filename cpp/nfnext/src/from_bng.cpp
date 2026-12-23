@@ -8414,6 +8414,7 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
         std::uint32_t connList{IncrementalRuleIndex::kNone};
         bool comp0IsConn{false};
         bool comp1IsConn{false};
+        bool disjointComplexes{false};
         std::uint32_t complexPair{IncrementalRuleIndex::kNone};
         bool differentComplex{false};
         bool sameTypePair{false};
@@ -8765,6 +8766,25 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                             p.comp0IsConn = (k0 >= 2);
                             p.comp1IsConn = (k1 >= 2);
                             p.differentComplex = true;
+                            const bool closed0 = p.comp0IsConn
+                                ? incIndex.connectedList(id0).isClosedComplex()
+                                : incIndex.singleList(id0).allSitesFree();
+                            const bool closed1 = p.comp1IsConn
+                                ? incIndex.connectedList(id1).isClosedComplex()
+                                : incIndex.singleList(id1).allSitesFree();
+                            if (closed0 || closed1) {
+                                bool typesOverlap = false;
+                                for (const auto& nd0 : pat0.nodes) {
+                                    for (const auto& nd1 : pat1.nodes) {
+                                        if (nd0.molecule_type == nd1.molecule_type) {
+                                            typesOverlap = true;
+                                            break;
+                                        }
+                                    }
+                                    if (typesOverlap) break;
+                                }
+                                p.disjointComplexes = !typesOverlap;
+                            }
                             p.extraVolFactor = singleCompUnqualFactor(rule);
                             continue;
                         }
@@ -8982,7 +9002,11 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
             } else if (plan.kind == RuleIncPlan::Kind::TwoNodeIndep) {
                 singleListToRules[plan.list0].push_back(index);
                 if (plan.list1 != plan.list0) singleListToRules[plan.list1].push_back(index);
-                if (plan.differentComplex) topoSensitiveRules.push_back(index);
+                if (plan.differentComplex &&
+                    !incIndex.singleList(plan.list0).allSitesFree() &&
+                    !incIndex.singleList(plan.list1).allSitesFree()) {
+                    topoSensitiveRules.push_back(index);
+                }
             } else if (plan.kind == RuleIncPlan::Kind::TwoNodeSameComplex) {
                 singleListToRules[plan.list0].push_back(index);
                 if (plan.list1 != plan.list0) singleListToRules[plan.list1].push_back(index);
@@ -8999,7 +9023,7 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                 } else {
                     if (plan.comp0IsConn || plan.list1 != plan.list0) singleListToRules[plan.list1].push_back(index);
                 }
-                topoSensitiveRules.push_back(index);
+                if (!plan.disjointComplexes) topoSensitiveRules.push_back(index);
             }
 
             bool direct = rule.created_compartment_inherit.empty() && !rule.actions.empty();
@@ -9068,6 +9092,10 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                     : state.complexIdAtSlot(incIndex.singleList(plan.list1).particles()[j].index);
             };
             std::size_t p0Idx = 0, p1Idx = 0;
+            if (plan.disjointComplexes) {
+                p0Idx = drawIndex(c0);
+                p1Idx = drawIndex(c1);
+            } else {
             bool picked = false;
             for (int attempt = 0; attempt < 32; ++attempt) {
                 const std::size_t i0 = drawIndex(c0);
@@ -9097,6 +9125,7 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                     if (target == 0) { p1Idx = j; break; }
                     --target;
                 }
+            }
             }
             const std::size_t nTotal = rule.pattern.nodes.size();
             std::vector<ParticleId> parts;
@@ -9528,6 +9557,7 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
             : incIndex.singleList(plan.list1).size();
         if (c0 == 0 || c1 == 0) return 0;
         if (c1 > std::numeric_limits<std::size_t>::max() / c0) return 0;
+        if (plan.disjointComplexes) return c0 * c1;
         std::size_t invalidPairs = 0;
         const std::size_t bsz0 = plan.comp0IsConn
             ? c0 : incIndex.singleList(plan.list0).boundParticles().size();
@@ -9751,7 +9781,7 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                 const auto [e0, e1] = incIndex.sampleComplexPair(plan.complexPair, plan.list0, plan.list1, target, state);
                 p0Idx = e0;
                 p1Idx = e1;
-            } else if (plan.differentComplex || plan.sameTypePair) {
+            } else if (plan.sameTypePair || (plan.differentComplex && !l0.allSitesFree() && !l1.allSitesFree())) {
                 if (plan.differentComplex) state.ensureComplexTrackingReady();
                 auto pairKey = [&](ParticleId p) -> std::uint32_t {
                     return plan.differentComplex ? state.complexIdAtSlot(p.index) : p.index;
@@ -9860,10 +9890,22 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                             for (const std::size_t r : topoSensitiveRules) {
                                 if (ruleDirtyStamp[r] != ep) {
                                     const auto& p = ruleIncPlans[r];
-                                    const auto& l0 = incIndex.singleList(p.list0);
-                                    const auto& l1 = incIndex.singleList(p.list1);
-                                    if (!l0.boundParticles().empty() &&
-                                        (p.interchangeablePair || !l1.boundParticles().empty())) {
+                                    bool mayOverlap = false;
+                                    if (p.kind == RuleIncPlan::Kind::TwoCompIndep) {
+                                        const bool has0 = p.comp0IsConn
+                                            ? !incIndex.connectedList(p.list0).empty()
+                                            : !incIndex.singleList(p.list0).boundParticles().empty();
+                                        const bool has1 = p.comp1IsConn
+                                            ? !incIndex.connectedList(p.list1).empty()
+                                            : !incIndex.singleList(p.list1).boundParticles().empty();
+                                        mayOverlap = has0 && has1;
+                                    } else {
+                                        const auto& l0 = incIndex.singleList(p.list0);
+                                        const auto& l1 = incIndex.singleList(p.list1);
+                                        mayOverlap = !l0.boundParticles().empty() &&
+                                            (p.interchangeablePair || !l1.boundParticles().empty());
+                                    }
+                                    if (mayOverlap) {
                                         ruleDirtyStamp[r] = ep;
                                         computeStaticIncRule(r);
                                     }

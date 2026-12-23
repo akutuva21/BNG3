@@ -1194,6 +1194,76 @@ int main() {
         assert(stBatch.siteState(stBatch.particleAtSlot(2), 0) == 0);
         assert(stBatch.siteState(stBatch.particleAtSlot(2), 1) == 1);
     }
+
+    // Verify IncrementalRuleIndex allSitesFree(), isClosedComplex(), and lazy noBonds
+    // initialization (skipping Bound-requiring lists at init, then populating on bind).
+    {
+        ModelIR m;
+        MoleculeTypeIR mtR{0, "R", {{"r", {}}, {"r", {}}}, false};
+        MoleculeTypeIR mtL{1, "L", {{"l", {}}, {"l", {}}}, false};
+        MoleculeTypeIR mtS{2, "S", {{"a", {}}, {"b", {}}}, false};
+        m.molecule_types = {mtR, mtL, mtS};
+
+        PatternIR pLFree;
+        pLFree.addNode(1);
+        pLFree.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::Free, 0, 0, {}});
+        pLFree.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::Free, 1, 0, {}});
+
+        PatternIR pLBound;
+        pLBound.addNode(1);
+        pLBound.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::Free, 0, 0, {}});
+        pLBound.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::Bound, 1, 0, {}});
+
+        PatternIR pRPartial;
+        pRPartial.addNode(0);
+        pRPartial.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::Free, 0, 0, {}});
+
+        PatternIR pClosedDimer;
+        pClosedDimer.addNode(1);
+        pClosedDimer.addNode(2);
+        pClosedDimer.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::Free, 0, 0, {}});
+        pClosedDimer.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::Bound, 1, 0, {}});
+        pClosedDimer.nodes[1].constraints.push_back({PatternIR::SiteConstraintKind::Bound, 0, 0, {}});
+        pClosedDimer.nodes[1].constraints.push_back({PatternIR::SiteConstraintKind::Free, 1, 0, {}});
+        pClosedDimer.bonds.push_back({0, 1, 1, 0});
+
+        PatternIR pOpenDimer;
+        pOpenDimer.addNode(1);
+        pOpenDimer.addNode(2);
+        pOpenDimer.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::Bound, 1, 0, {}});
+        pOpenDimer.nodes[1].constraints.push_back({PatternIR::SiteConstraintKind::Bound, 0, 0, {}});
+        pOpenDimer.bonds.push_back({0, 1, 1, 0});
+
+        IncrementalRuleIndex idx(m);
+        const auto idLFree = idx.registerSingleNode(pLFree, 0, nullptr);
+        const auto idLBound = idx.registerSingleNode(pLBound, 0, nullptr);
+        const auto idRPart = idx.registerSingleNode(pRPartial, 0, nullptr);
+        const auto idClosed = idx.registerConnectedPattern(pClosedDimer, nullptr, nullptr);
+        const auto idOpen = idx.registerConnectedPattern(pOpenDimer, nullptr, nullptr);
+
+        assert(idx.singleList(idLFree).allSitesFree());
+        assert(!idx.singleList(idLBound).allSitesFree());
+        assert(!idx.singleList(idRPart).allSitesFree());
+        assert(idx.connectedList(idClosed).isClosedComplex());
+        assert(!idx.connectedList(idOpen).isClosedComplex());
+
+        GenericGraphState st(m);
+        const auto r0 = st.create(0);
+        const auto l0 = st.create(1);
+        const auto s0 = st.create(2);
+        idx.initialize(st);
+        assert(idx.singleList(idLFree).size() == 2); // 2 permutations of (l0, l1)
+        assert(idx.singleList(idLBound).empty());
+        assert(idx.singleList(idRPart).size() == 2);
+
+        // Forming a bond lazily populates the skipped Bound-requiring list.
+        st.bind(r0, 0, l0, 0);
+        idx.sync(st);
+        assert(idx.singleList(idLFree).empty());
+        assert(idx.singleList(idLBound).size() == 1); // unique (free->1, bound->0) dup-site assignment
+        assert(idx.singleList(idRPart).size() == 1);
+        (void)s0;
+    }
     std::cout << "nfnext tests: PASS\n";
     return 0;
 }

@@ -156,6 +156,8 @@ public:
         bool has_rel_filter{false};
         bool single_site_relevant{true};
         bool track_bound{true};
+        bool requires_bound{false};
+        bool all_sites_free{false};
         std::uint64_t watched_mask{GenericGraphState::kDirtyLifeMask};
         std::vector<std::uint16_t> relevant_sites;
         NodeSpec spec;
@@ -203,6 +205,7 @@ public:
         std::size_t size() const noexcept { return particles().size(); }
         bool empty() const noexcept { return particles().empty(); }
         bool isDupSites() const noexcept { return dup_sites; }
+        bool allSitesFree() const noexcept { return all_sites_free; }
         bool hasSiteMaps() const noexcept {
             return dup_sites && (dup_pool.hasFlatSiteMaps() || dup_pool.single_mentioned_site != 0xFFFFu);
         }
@@ -313,6 +316,7 @@ public:
         bool use_site_maps{false};
         std::uint16_t total_smap_len{0};
         bool has_dedup{false};
+        bool is_closed_complex{false};
         std::vector<std::uint64_t> watched_mask_by_type; // indexed by TypeId (0 = type not involved)
         std::vector<TypeId> node_types;
         std::vector<std::uint8_t> node_dup;
@@ -336,6 +340,7 @@ public:
 
         std::size_t size() const noexcept { return entry_slot.size(); }
         bool empty() const noexcept { return entry_slot.empty(); }
+        bool isClosedComplex() const noexcept { return is_closed_complex; }
 
         void ensureSlotCapacity(std::size_t cap) {
             if (slot_head.size() < cap) slot_head.resize(cap, kNone);
@@ -489,7 +494,37 @@ public:
                 lst.dup_pool.site_map_stride = lst.spec.total_sites;
             }
         }
-        std::uint64_t wmask = GenericGraphState::kDirtyLifeMask | GenericGraphState::kDirtyBoundMask;
+        for (const auto& c : node.constraints) {
+            if (c.kind == PatternIR::SiteConstraintKind::Bound) {
+                lst.requires_bound = true;
+                break;
+            }
+        }
+        {
+            const std::size_t nSites = mt.sites.size();
+            std::vector<std::uint8_t> siteHasFree(nSites, 0);
+            for (const auto& c : node.constraints) {
+                if (c.kind == PatternIR::SiteConstraintKind::Free && c.site < nSites) {
+                    siteHasFree[c.site] = 1;
+                }
+            }
+            if (!dup) {
+                std::size_t freeCnt = 0;
+                for (std::size_t s = 0; s < nSites; ++s) freeCnt += siteHasFree[s];
+                lst.all_sites_free = (freeCnt == nSites);
+            } else {
+                bool allFree = true;
+                for (std::size_t s = 0; s < nSites; ++s) {
+                    if (!siteHasFree[s]) { allFree = false; break; }
+                }
+                lst.all_sites_free = allFree;
+            }
+            if (lst.all_sites_free) {
+                lst.track_bound = false;
+            }
+        }
+        std::uint64_t wmask = GenericGraphState::kDirtyLifeMask;
+        if (lst.track_bound) wmask |= GenericGraphState::kDirtyBoundMask;
         if (node.compartment.has_value()) wmask |= GenericGraphState::kDirtyCompMask;
         if (!dup) {
             for (const auto& c : node.constraints) {
@@ -798,6 +833,30 @@ public:
             }
         }
 
+        // Determine whether every site of every node in the pattern is either explicitly
+        // constrained Free or bound by an internal pattern bond, proving that any match is
+        // an entire closed connected complex with no external bonds.
+        {
+            bool closed = true;
+            for (std::size_t u = 0; u < n && closed; ++u) {
+                const std::uint16_t nSites = cl.site_counts[u];
+                std::vector<std::uint8_t> covered(nSites, 0);
+                for (const auto& c : pattern.nodes[u].constraints) {
+                    if (c.kind == PatternIR::SiteConstraintKind::Free && c.site < nSites) {
+                        covered[c.site] = 1;
+                    }
+                }
+                for (const auto& b : pattern.bonds) {
+                    if (b.first == u && b.first_site < nSites) covered[b.first_site] = 1;
+                    if (b.second == u && b.second_site < nSites) covered[b.second_site] = 1;
+                }
+                for (std::uint16_t s = 0; s < nSites; ++s) {
+                    if (!covered[s]) { closed = false; break; }
+                }
+            }
+            cl.is_closed_complex = closed;
+        }
+
         conn_by_anchor_type_[cl.anchor_type].push_back(id);
         if (cl.radius > max_connected_radius_) max_connected_radius_ = cl.radius;
 
@@ -837,8 +896,9 @@ public:
     void setTrackBound(std::uint32_t listId, bool enable) {
         if (listId >= single_lists_.size()) return;
         auto& lst = single_lists_[listId];
-        lst.track_bound = enable;
-        if (enable) lst.watched_mask |= GenericGraphState::kDirtyBoundMask;
+        const bool effEnable = enable && !lst.all_sites_free;
+        lst.track_bound = effEnable;
+        if (effEnable) lst.watched_mask |= GenericGraphState::kDirtyBoundMask;
         else lst.watched_mask &= ~GenericGraphState::kDirtyBoundMask;
     }
 
@@ -948,6 +1008,7 @@ public:
             state.enableComplexMoveTracking(true);
             slot_cid_.assign(cap, kNone);
         }
+        const bool noBonds = state.hasNoBonds();
         for (TypeId t = 0; t < static_cast<TypeId>(types_by_id_.size()); ++t) {
             if (!types_by_id_[t]) continue;
             const auto& slots = state.liveSlotsOfType(t);
@@ -955,62 +1016,134 @@ public:
             const bool hasSingle = (t < single_by_type_.size() && !single_by_type_[t].empty());
             const bool hasBondA = (t < bond_a_by_type_.size() && !bond_a_by_type_[t].empty());
             const bool hasConn = (t < conn_by_anchor_type_.size() && !conn_by_anchor_type_[t].empty());
-            if (hasSingle) {
-                for (const auto listId : single_by_type_[t]) {
-                    auto& lst = single_lists_[listId];
-                    if (!lst.dup_sites) {
-                        if (lst.fast_pos.size() < cap) lst.fast_pos.resize(cap, kNone);
-                        lst.fast_particles.reserve(slots.size());
-                        if (lst.track_bound && lst.fast_bound_pos.size() < cap) {
-                            lst.fast_bound_pos.resize(cap, kNone);
-                        }
-                    } else {
-                        lst.dup_pool.ensureSlotCapacity(cap);
-                        std::size_t estEntries = slots.size();
-                        if (lst.dup_pool.single_mentioned_site != 0xFFFFu && lst.single_site_relevant) {
-                            const std::size_t mult =
-                                lst.spec.same_name_sites[lst.dup_pool.single_mentioned_site].size();
-                            if (mult > 1) estEntries = slots.size() * mult;
-                        }
-                        lst.dup_pool.particles.reserve(estEntries);
-                        lst.dup_pool.entry_slot.reserve(estEntries);
-                        lst.dup_pool.entry_prev.reserve(estEntries);
-                        lst.dup_pool.entry_next.reserve(estEntries);
-                        if (lst.dup_pool.site_map_stride > 0) {
-                            lst.dup_pool.flat_site_maps.reserve(estEntries * lst.dup_pool.site_map_stride);
-                        } else if (lst.dup_pool.single_mentioned_site != 0xFFFFu) {
-                            lst.dup_pool.concrete_sites.reserve(estEntries);
-                        }
-                        if (lst.track_bound) {
-                            lst.dup_bound.ensureSlotCapacity(cap);
-                        }
-                    }
+            if (noBonds) {
+                std::uint32_t maxSlotForType = 0;
+                for (const std::uint32_t slot : slots) {
+                    slot_type_[slot] = t;
+                    if (slot > maxSlotForType) maxSlotForType = slot;
                 }
-            }
-            const bool noBonds = state.hasNoBonds();
-            for (const std::uint32_t slot : slots) {
-                slot_type_[slot] = t;
+                const std::size_t typeSlotCap = static_cast<std::size_t>(maxSlotForType) + 1;
                 if (hasSingle) {
                     for (const auto listId : single_by_type_[t]) {
-                        syncSingleSlot(single_lists_[listId], slot, state, true);
-                    }
-                }
-                if (!noBonds && hasComplexPairs && state.anySiteBoundAtSlot(slot)) {
-                    const std::uint32_t cid = state.complexIdAtSlot(slot);
-                    slot_cid_[slot] = cid;
-                    if (t < complex_lists_by_type_.size()) {
-                        for (const auto listId : complex_lists_by_type_[t]) {
-                            auto& lst = single_lists_[listId];
-                            const std::uint16_t m = lst.currentSlotMult(slot);
-                            if (m > 0) {
-                                if (lst.slot_mult.size() <= slot) lst.slot_mult.resize(cap, 0);
-                                lst.slot_mult[slot] = m;
-                                applyComplexDelta(listId, cid, static_cast<std::int32_t>(m));
+                        auto& lst = single_lists_[listId];
+                        if (lst.requires_bound) continue;
+                        if (!lst.dup_sites) {
+                            if (lst.fast_pos.size() < typeSlotCap) lst.fast_pos.resize(typeSlotCap, kNone);
+                            lst.fast_particles.reserve(slots.size());
+                            for (const std::uint32_t slot : slots) {
+                                if (nodeMatchesSlotKnownType(lst.node, slot, state)) {
+                                    lst.fast_pos[slot] = static_cast<std::uint32_t>(lst.fast_particles.size());
+                                    lst.fast_particles.push_back(state.particleAtSlot(slot));
+                                }
+                            }
+                        } else {
+                            lst.dup_pool.ensureSlotCapacity(typeSlotCap);
+                            std::size_t estEntries = slots.size();
+                            if (lst.dup_pool.single_mentioned_site != 0xFFFFu && lst.single_site_relevant) {
+                                const std::size_t mult =
+                                    lst.spec.same_name_sites[lst.dup_pool.single_mentioned_site].size();
+                                if (mult > 1) estEntries = slots.size() * mult;
+                            }
+                            lst.dup_pool.particles.reserve(estEntries);
+                            lst.dup_pool.entry_slot.reserve(estEntries);
+                            lst.dup_pool.entry_prev.reserve(estEntries);
+                            lst.dup_pool.entry_next.reserve(estEntries);
+                            if (lst.dup_pool.site_map_stride > 0) {
+                                lst.dup_pool.flat_site_maps.reserve(estEntries * lst.dup_pool.site_map_stride);
+                            } else if (lst.dup_pool.single_mentioned_site != 0xFFFFu) {
+                                lst.dup_pool.concrete_sites.reserve(estEntries);
+                            }
+                            if (lst.spec.mentioned.size() == 1) {
+                                const bool hasComp = lst.node.compartment.has_value();
+                                const CompartmentId reqComp = hasComp ? *lst.node.compartment : 0;
+                                const std::uint16_t ps = lst.spec.mentioned[0];
+                                const auto& sameSites = lst.spec.same_name_sites[ps];
+                                const bool takeAll = lst.single_site_relevant;
+                                auto& pool = lst.dup_pool;
+                                for (const std::uint32_t slot : slots) {
+                                    if (hasComp && state.compartmentAtSlot(slot) != reqComp) continue;
+                                    const ParticleId p = state.particleAtSlot(slot);
+                                    const std::size_t base = state.slotBase(slot);
+                                    for (const std::uint16_t cs : sameSites) {
+                                        if (concreteSiteSatisfiesAtOffset(lst.node, lst.spec, ps, cs, base, state)) {
+                                            const std::uint32_t idx = static_cast<std::uint32_t>(pool.particles.size());
+                                            const std::uint32_t oldHead = pool.slot_head[slot];
+                                            pool.particles.push_back(p);
+                                            pool.concrete_sites.push_back(cs);
+                                            pool.entry_slot.push_back(slot);
+                                            pool.entry_prev.push_back(kNone);
+                                            pool.entry_next.push_back(oldHead);
+                                            if (oldHead != kNone) pool.entry_prev[oldHead] = idx;
+                                            pool.slot_head[slot] = idx;
+                                            ++pool.slot_count[slot];
+                                            if (!takeAll) break;
+                                        }
+                                    }
+                                }
+                            } else {
+                                for (const std::uint32_t slot : slots) {
+                                    syncSingleSlot(lst, slot, state, true);
+                                }
                             }
                         }
                     }
                 }
-                if (!noBonds && (hasBondA || hasConn) && state.anySiteBoundAtSlot(slot)) {
+            } else {
+                if (hasSingle) {
+                    for (const auto listId : single_by_type_[t]) {
+                        auto& lst = single_lists_[listId];
+                        if (!lst.dup_sites) {
+                            if (lst.fast_pos.size() < cap) lst.fast_pos.resize(cap, kNone);
+                            lst.fast_particles.reserve(slots.size());
+                            if (lst.track_bound && lst.fast_bound_pos.size() < cap) {
+                                lst.fast_bound_pos.resize(cap, kNone);
+                            }
+                        } else {
+                            lst.dup_pool.ensureSlotCapacity(cap);
+                            std::size_t estEntries = slots.size();
+                            if (lst.dup_pool.single_mentioned_site != 0xFFFFu && lst.single_site_relevant) {
+                                const std::size_t mult =
+                                    lst.spec.same_name_sites[lst.dup_pool.single_mentioned_site].size();
+                                if (mult > 1) estEntries = slots.size() * mult;
+                            }
+                            lst.dup_pool.particles.reserve(estEntries);
+                            lst.dup_pool.entry_slot.reserve(estEntries);
+                            lst.dup_pool.entry_prev.reserve(estEntries);
+                            lst.dup_pool.entry_next.reserve(estEntries);
+                            if (lst.dup_pool.site_map_stride > 0) {
+                                lst.dup_pool.flat_site_maps.reserve(estEntries * lst.dup_pool.site_map_stride);
+                            } else if (lst.dup_pool.single_mentioned_site != 0xFFFFu) {
+                                lst.dup_pool.concrete_sites.reserve(estEntries);
+                            }
+                            if (lst.track_bound) {
+                                lst.dup_bound.ensureSlotCapacity(cap);
+                            }
+                        }
+                    }
+                }
+                for (const std::uint32_t slot : slots) {
+                    slot_type_[slot] = t;
+                    if (hasSingle) {
+                        for (const auto listId : single_by_type_[t]) {
+                            syncSingleSlot(single_lists_[listId], slot, state, true);
+                        }
+                    }
+                    if (!state.anySiteBoundAtSlot(slot)) continue;
+                    if (hasComplexPairs) {
+                        const std::uint32_t cid = state.complexIdAtSlot(slot);
+                        slot_cid_[slot] = cid;
+                        if (t < complex_lists_by_type_.size()) {
+                            for (const auto listId : complex_lists_by_type_[t]) {
+                                auto& lst = single_lists_[listId];
+                                const std::uint16_t m = lst.currentSlotMult(slot);
+                                if (m > 0) {
+                                    if (lst.slot_mult.size() <= slot) lst.slot_mult.resize(cap, 0);
+                                    lst.slot_mult[slot] = m;
+                                    applyComplexDelta(listId, cid, static_cast<std::int32_t>(m));
+                                }
+                            }
+                        }
+                    }
                     if (hasBondA) {
                         for (const auto blId : bond_a_by_type_[t]) {
                             auto& bl = bond_lists_[blId];

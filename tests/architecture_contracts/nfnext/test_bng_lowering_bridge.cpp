@@ -3202,6 +3202,45 @@ end reaction rules
     assert(std::abs(meanCompAp - expCompAp) < 1.0);
 }
 
+void executesTwoCompIndepDisjointAndOverlappingTopology() {
+    // Exercises both closed-complex disjoint TwoCompIndep (O(1), skipped from topoSensitiveRules)
+    // and non-disjoint TwoCompIndep where a connected pattern and single-node pattern can share
+    // a complex (requiring exact DifferentComplex exclusion across topology changes).
+    const auto ast = bng::parser::parseModel(R"BNGL(
+begin molecule types
+  E(a,b)
+  G(s,t)
+  S(d)
+end molecule types
+begin seed species
+  E(a!1,b).G(s!1,t!2).S(d!2) 1
+  E(a!1,b).G(s!1,t) 1
+  G(s,t!1).S(d!1) 1
+end seed species
+begin observables
+  Molecules BoundES E(b!1).G(s!1,t!2).S(d!2)
+  Molecules BoundEE E(b!1).E(b!1)
+end observables
+begin reaction rules
+  # Disjoint closed-complex TwoCompIndep: G(s,t!1).S(d!1) is closed and has no E.
+  bind_closed: E(a!1,b).G(s!1,t) + G(s,t!2).S(d!2) -> E(a!1,b!3).G(s!1,t).G(s!3,t!2).S(d!2) 10.0
+  # Overlapping non-closed TwoCompIndep: E(a!+,b) and E(a!1,b).G(s!1,t!+) can be in the same complex.
+  bind_overlap: E(a!1,b).G(s!1,t!+) + E(a!+,b) -> E(a!1,b!2).G(s!1,t!+).E(a!+,b!2) 10.0
+end reaction rules
+)BNGL");
+    assert(ast);
+    const bng::compile::CompiledModel semantic(*ast);
+    assert(semantic.valid());
+    nfnext::BngExecutionRequest req;
+    req.sample_times = {0.0, 5.0};
+    req.seed = 930101;
+    const auto res = nfnext::executeFromBioNetGen(semantic, req);
+    assert(res.rows.size() == 2);
+    assert(res.event_count >= 1);
+    const auto res2 = nfnext::executeFromBioNetGen(semantic, req);
+    assert(res.event_count == res2.event_count && res.rows == res2.rows);
+}
+
 int main() {
     // Mirror the worked typed-semantic fixture in formal/lean/BNG/Examples.lean.
     // The production side deliberately starts from BNGL so this test crosses
@@ -3345,6 +3384,7 @@ end reaction rules
     executesMultiNodeSingleUnbindProductMolecularityFastPaths();
     executesCompiledSimpleEnergyPatternArrheniusParity();
     executesSingleNodePerMatchLocalFunctionCaches();
+    executesTwoCompIndepDisjointAndOverlappingTopology();
 
     std::cout << "BNG -> NFnext lowering bridge: PASS\n";
     return 0;
