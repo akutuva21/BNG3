@@ -619,3 +619,218 @@ end model
         CHECK(std::isfinite(smallRes.observables.back()[0]));
     }
 }
+
+TEST_CASE("PsaSimulator adaptive block propensity tree scales across all size regimes",
+          "[PsaSimulator][PropensityTree]") {
+    // 6-site combinatorial network -> 64 species, 384 reactions (exercises 3-level M > 128 tree),
+    // and 4-site network -> 16 species, 64 reactions (exercises 2-level 32 < M <= 128 tree).
+    const auto makeSitesModel = [](int nSites, int initCount) {
+        std::string bngl = "begin model\nbegin parameters\n  kp 0.6\n  kd 0.4\nend parameters\n"
+                           "begin molecule types\n  S(";
+        for (int i = 0; i < nSites; ++i) {
+            if (i > 0) bngl += ",";
+            bngl += "s" + std::to_string(i) + "~u~p";
+        }
+        bngl += ")\nend molecule types\nbegin seed species\n  S(";
+        for (int i = 0; i < nSites; ++i) {
+            if (i > 0) bngl += ",";
+            bngl += "s" + std::to_string(i) + "~u";
+        }
+        bngl += ") " + std::to_string(initCount) +
+                "\nend seed species\nbegin observables\n"
+                "  Molecules S0p S(s0~p)\n"
+                "  Molecules Stot S()\n"
+                "end observables\nbegin reaction rules\n";
+        for (int i = 0; i < nSites; ++i) {
+            bngl += "  S(s" + std::to_string(i) + "~u) <-> S(s" + std::to_string(i) + "~p) kp, kd\n";
+        }
+        bngl += "end reaction rules\nend model\n";
+        return bngl;
+    };
+
+    for (const int nSites : {4, 6}) {
+        auto model = bng::parser::parseModel(makeSitesModel(nSites, 500));
+        REQUIRE(model != nullptr);
+        bng::engine::NetworkGenerator gen(*model);
+        const auto net = gen.generateNative();
+        if (nSites == 4) REQUIRE(net.reactions.size() == 64);
+        if (nSites == 6) REQUIRE(net.reactions.size() == 384);
+
+        bng::engine::PsaSimulator psa(*model, net);
+        bng::engine::OdeOptions opts;
+        opts.method = "psa";
+        opts.tEnd = 5.0;
+        opts.nSteps = 4;
+
+        // Exact equilibrium fraction p* = kp / (kp + kd) = 0.6, so E[S0p] = 300.
+        double s0pSum = 0.0;
+        constexpr int nRuns = 24;
+        for (int seed = 1; seed <= nRuns; ++seed) {
+            opts.seed = static_cast<unsigned int>(seed);
+            const auto res = psa.simulate(opts, 0.0);
+            REQUIRE(res.observables.size() == 5);
+            CHECK(res.observables.back()[1] == Catch::Approx(500.0));
+            s0pSum += res.observables.back()[0];
+        }
+        const double meanS0p = s0pSum / static_cast<double>(nRuns);
+        const double expected = 500.0 * 0.6 * (1.0 - std::exp(-5.0));
+        CHECK(meanS0p == Catch::Approx(expected).margin(20.0));
+
+        // Deterministic replay invariance
+        opts.seed = 42;
+        const auto r1 = psa.simulate(opts, 10.0, true);
+        const auto r2 = psa.simulate(opts, 10.0, true);
+        CHECK(r1.concentrations == r2.concentrations);
+        CHECK(r1.observables == r2.observables);
+    }
+}
+
+TEST_CASE("PsaSimulator compiled functional VM and incremental observables match exact SSA",
+          "[PsaSimulator][FunctionalVM]") {
+    // Exercises closed-form LinearObs, InvLinearObs, Hill1Obs, and general bytecode (if/min/max/exp)
+    // plus catalyst/fixed-species dependency pruning and incremental observable tracking.
+    auto model = bng::parser::parseModel(R"BNGL(
+begin model
+begin parameters
+  k_base 0.2
+  k_act 1.5
+  K_half 40.0
+  k_deg 0.5
+end parameters
+begin molecule types
+  Src()
+  Cat()
+  A()
+  B()
+  C()
+end molecule types
+begin seed species
+  $Src() 10
+  Cat() 15
+  A() 120
+  B() 20
+  C() 0
+end seed species
+begin observables
+  Molecules Aobs A()
+  Molecules Bobs B()
+  Molecules Cobs C()
+  Molecules CatObs Cat()
+  Molecules SrcObs Src()
+end observables
+begin functions
+  f_lin() = 0.05 * Aobs
+  f_inv() = k_act / (K_half + Bobs)
+  f_hill1() = k_base + k_act * Aobs / (K_half + Aobs)
+  f_branch() = if(Bobs > 30, min(0.8, 0.2 + 0.01 * Bobs), 0.1)
+end functions
+begin reaction rules
+  Src() -> Src() + A() f_lin()
+  A() + Cat() -> B() + Cat() f_inv()
+  B() -> C() f_hill1()
+  C() -> B() f_branch()
+  B() -> 0 k_deg
+end reaction rules
+end model
+)BNGL");
+    REQUIRE(model != nullptr);
+    bng::engine::NetworkGenerator gen(*model);
+    const auto net = gen.generateNative();
+
+    bng::engine::PsaSimulator psa(*model, net);
+    bng::engine::OdeIntegrator ode(*model, net);
+    bng::engine::OdeOptions opts;
+    opts.tEnd = 3.0;
+    opts.nSteps = 3;
+
+    double psaB = 0.0, psaC = 0.0;
+    double ssaB = 0.0, ssaC = 0.0;
+    constexpr int nRuns = 48;
+    for (int seed = 1; seed <= nRuns; ++seed) {
+        opts.seed = static_cast<unsigned int>(100 + seed);
+        opts.method = "psa";
+        const auto rp = psa.simulate(opts, 0.0);
+        // Catalyst and fixed source must remain invariant
+        CHECK(rp.observables.back()[3] == 15.0);
+        CHECK(rp.observables.back()[4] == 10.0);
+        psaB += rp.observables.back()[1];
+        psaC += rp.observables.back()[2];
+
+        opts.method = "ssa";
+        const auto rs = ode.integrate(opts);
+        ssaB += rs.observables.back()[1];
+        ssaC += rs.observables.back()[2];
+    }
+    CHECK((psaB / nRuns) == Catch::Approx(ssaB / nRuns).margin(12.0));
+    CHECK((psaC / nRuns) == Catch::Approx(ssaC / nRuns).margin(12.0));
+}
+
+TEST_CASE("PsaSimulator fast typed Sat/MM/Hill kernels handle normal and extreme ranges",
+          "[PsaSimulator][FastTyped]") {
+    auto model = bng::parser::parseModel(R"BNGL(
+begin model
+begin parameters
+  k1 2.5
+  K1 25.0
+  vmax 80.0
+  kh 30.0
+end parameters
+begin molecule types
+  S()
+  E()
+  P()
+  Q()
+end molecule types
+begin seed species
+  S() 200
+  E() 40
+  P() 10
+  Q() 0
+end seed species
+begin observables
+  Molecules S_obs S()
+  Molecules E_obs E()
+  Molecules P_obs P()
+  Molecules Q_obs Q()
+end observables
+begin reaction rules
+  S() + E() -> P() + E() Sat(k1, K1)
+  P() -> Q() Hill(vmax, kh, 2, P_obs)
+  Q() -> S() MM(k1, K1)
+end reaction rules
+end model
+)BNGL");
+    REQUIRE(model != nullptr);
+    bng::engine::NetworkGenerator gen(*model);
+    const auto net = gen.generateNative();
+
+    bng::engine::OdeIntegrator ode(*model, net);
+    bng::engine::OdeOptions odeOpts;
+    odeOpts.method = "cvode";
+    odeOpts.tEnd = 4.0;
+    odeOpts.nSteps = 4;
+    const auto ref = ode.integrate(odeOpts);
+
+    bng::engine::PsaSimulator psa(*model, net);
+    bng::engine::OdeOptions psaOpts;
+    psaOpts.method = "psa";
+    psaOpts.tEnd = 4.0;
+    psaOpts.nSteps = 4;
+
+    double meanS = 0.0, meanP = 0.0, meanQ = 0.0;
+    constexpr int nRuns = 48;
+    for (int seed = 1; seed <= nRuns; ++seed) {
+        psaOpts.seed = static_cast<unsigned int>(200 + seed);
+        const auto res = psa.simulate(psaOpts, 5.0, true);
+        // Mass conservation: S + P + Q == 210, E == 40
+        const auto& last = res.observables.back();
+        CHECK(last[0] + last[2] + last[3] == Catch::Approx(210.0));
+        CHECK(last[1] == 40.0);
+        meanS += last[0];
+        meanP += last[2];
+        meanQ += last[3];
+    }
+    CHECK((meanS / nRuns) == Catch::Approx(ref.observables.back()[0]).margin(15.0));
+    CHECK((meanP / nRuns) == Catch::Approx(ref.observables.back()[2]).margin(15.0));
+    CHECK((meanQ / nRuns) == Catch::Approx(ref.observables.back()[3]).margin(15.0));
+}
