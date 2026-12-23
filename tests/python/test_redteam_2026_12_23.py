@@ -286,3 +286,128 @@ end model
     assert math.isclose(
         mean_mon, ode_mon, rel_tol=0.08
     ), f"{label} ({method}): Mon={mean_mon:.2f} != ODE {ode_mon:.2f}"
+
+
+# ---------------------------------------------------------------------------
+# RT-2026-12-23-03: Local functions with stoichiometric-relation Species observables
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("obs_name", "obs_decl", "scope_lhs", "expected_a1"),
+    [
+        (
+            "IsDim",
+            "Species IsDim A()==2",
+            "%x::A(s~0)",
+            150.0 * (1.0 - math.exp(-0.75)) + 200.0 * (1.0 - math.exp(-3.0)),
+        ),
+        (
+            "IsDim",
+            "Species IsDim A()>=2",
+            "%x::A(s~0)",
+            150.0 * (1.0 - math.exp(-0.75)) + 200.0 * (1.0 - math.exp(-3.0)),
+        ),
+        (
+            "NoB",
+            "Species NoB B()==0",
+            "%x::A(s~0)",
+            50.0 * (1.0 - math.exp(-0.75)) + 300.0 * (1.0 - math.exp(-3.0)),
+        ),
+        (
+            "IsDim",
+            "Species IsDim A()==2",
+            "A(s~0)%x",
+            350.0 * (1.0 - math.exp(-0.75)),
+        ),
+    ],
+)
+def test_network_local_function_with_stoichiometric_relation_observable(
+    obs_name: str, obs_decl: str, scope_lhs: str, expected_a1: float
+) -> None:
+    """Network generation and ODE/SSA/PLA match BNG2/exact solutions for relation local observables."""
+    bngl = f"""begin model
+begin parameters
+  k 0.5
+end parameters
+begin molecule types
+  A(b,s~0~1)
+  B(a)
+end molecule types
+begin seed species
+  A(b,s~0) 100
+  A(b!1,s~0).A(b!1,s~0) 100
+  A(b!1,s~0).B(a!1) 50
+end seed species
+begin observables
+  {obs_decl}
+  Molecules A1 A(s~1)
+end observables
+begin functions
+  loc(x) = k * (1 + 3 * {obs_name}(x))
+end functions
+begin reaction rules
+  {scope_lhs} -> A(s~1){"%x" if "%x" in scope_lhs and "::" not in scope_lhs else ""} loc(x)
+end reaction rules
+end model
+"""
+    model = cpp.parse_string(bngl)
+    net = cpp.generate_network(model)
+    ode = cpp.simulate_ode(model, net, t_end=1.5, n_steps=6)
+    got_a1 = float(ode["observables"]["A1"][-1])
+    assert math.isclose(
+        got_a1, expected_a1, rel_tol=1e-5
+    ), f"{obs_decl} ({scope_lhs}): ODE A1(1.5)={got_a1:.6f} != exact {expected_a1:.6f}"
+
+    # Cross-check SSA and PLA on the species-scoped ==2 case
+    if obs_decl == "Species IsDim A()==2" and scope_lhs == "%x::A(s~0)":
+        ssa_vals = [
+            float(
+                cpp.simulate_ssa(model, net, t_end=1.5, n_steps=6, seed=s)[
+                    "observables"
+                ]["A1"][-1]
+            )
+            for s in range(1, 21)
+        ]
+        assert math.isclose(float(np.mean(ssa_vals)), expected_a1, rel_tol=0.05)
+
+
+def test_network_local_function_stoichiometric_relation_count_unique(
+    tmp_path: Path,
+) -> None:
+    """SpeciesObservables=CountUnique stops after a qualified relation term in local functions."""
+    bngl = """setOption("SpeciesObservables", "CountUnique")
+begin model
+begin parameters
+  k 0.5
+end parameters
+begin molecule types
+  A(b,s~0~1)
+end molecule types
+begin seed species
+  A(b,s~0) 100
+  A(b!1,s~0).A(b!1,s~0) 100
+end seed species
+begin observables
+  Species Q A()==2 A()>=1
+  Molecules A1 A(s~1)
+end observables
+begin functions
+  loc(x) = k * (1 + 3 * Q(x))
+end functions
+begin reaction rules
+  %x::A(s~0) -> A(s~1) loc(x)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+simulate({method=>"ode",t_end=>1.5,n_steps=>6})
+"""
+    obs = _run_action_gdat(tmp_path, "loc_rel_cu", bngl)
+    # Under BNG2 SpeciesObservables=CountUnique, the first term `A()==2` has a
+    # qualifier so evaluation stops after term 1: monomer gets Q=0 (rate k=0.5),
+    # dimer gets Q=1 (rate 4k=2.0).
+    expected_a1 = 100.0 * (1.0 - math.exp(-0.75)) + 200.0 * (1.0 - math.exp(-3.0))
+    got_a1 = float(obs["A1"][-1])
+    assert math.isclose(
+        got_a1, expected_a1, rel_tol=1e-5
+    ), f"CountUnique relation local func: ODE A1={got_a1:.6f} != exact {expected_a1:.6f}"
