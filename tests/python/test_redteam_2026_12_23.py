@@ -1,0 +1,218 @@
+"""Regression tests for daily red-team pass 2026-12-23."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import bionetgen._bionetgen_cpp as cpp
+
+
+def _parse_gdat(path: Path) -> tuple[list[str], np.ndarray]:
+    header: list[str] = []
+    rows: list[list[float]] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            header = line.lstrip("#").split()
+        else:
+            rows.append([float(tok) for tok in line.split()])
+    return header, np.asarray(rows, dtype=float)
+
+
+def _run_action_gdat(
+    tmp_path: Path,
+    stem: str,
+    bngl: str,
+    gdat_name: str | None = None,
+) -> dict[str, np.ndarray]:
+    bngl_path = tmp_path / f"{stem}.bngl"
+    bngl_path.write_text(bngl, encoding="utf-8")
+    model = cpp.parse_file(str(bngl_path))
+    cpp.execute(model, str(bngl_path))
+    target = tmp_path / (gdat_name or f"{stem}.gdat")
+    header, rows = _parse_gdat(target)
+    return {col: rows[:, idx] for idx, col in enumerate(header)}
+
+
+# ---------------------------------------------------------------------------
+# RT-2026-12-23-01: Fixed population species ($P_A()) in NFcore & RuleMonkey
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["nfcore", "rm"])
+def test_fixed_population_species_held_constant_in_nfcore_and_rm(
+    tmp_path: Path, method: str
+) -> None:
+    """$P_A() must remain constant under consumption in NFcore and RuleMonkey."""
+    body = """begin model
+begin parameters
+  k1 0.5
+  k2 0.2
+end parameters
+begin molecule types
+  P_A population
+  B()
+end molecule types
+begin seed species
+  $P_A() 100
+  B() 0
+end seed species
+begin observables
+  Molecules PA P_A()
+  Molecules Btot B()
+end observables
+begin reaction rules
+  P_A() -> B() k1
+  B() -> 0 k2
+end reaction rules
+end model
+"""
+    t_end = 1.5
+    # Exact analytical solution: P_A(t) = 100, dB/dt = 50 - 0.2*B => B(t) = 250*(1 - exp(-0.2*t))
+    exact_b = 250.0 * (1.0 - math.exp(-0.2 * t_end))
+
+    if method == "nfcore":
+        # Direct AST path must also accept fixed population species without XML fallback.
+        direct_model = cpp.parse_string(body)
+        direct_res = cpp.simulate_nf(
+            direct_model, t_end=t_end, n_steps=6, seed=1, require_direct=True
+        )
+        assert np.all(np.asarray(direct_res["observables"]["PA"]) == 100.0)
+
+    b_finals = []
+    for seed in range(1, 25):
+        action = (
+            f'simulate({{method=>"{method}",t_end=>{t_end},n_steps=>6,seed=>{seed}}})\n'
+        )
+        obs = _run_action_gdat(tmp_path, f"fixpop_{method}_{seed}", body + action)
+        assert np.all(
+            obs["PA"] == 100.0
+        ), f"{method} seed={seed}: fixed population P_A drifted: {obs['PA']}"
+        b_finals.append(float(obs["Btot"][-1]))
+
+    mean_b = float(np.mean(b_finals))
+    assert math.isclose(
+        mean_b, exact_b, rel_tol=0.06
+    ), f"{method}: mean B({t_end})={mean_b:.2f} != exact {exact_b:.2f}"
+
+
+@pytest.mark.parametrize("method", ["nfcore", "rm"])
+def test_fixed_population_species_suppression_and_compartment_in_nfcore(
+    tmp_path: Path, method: str
+) -> None:
+    """Fixed compartmental population species suppresses excess production and stays constant."""
+    body = """begin model
+begin parameters
+  ksyn 60.0
+  kf 0.02
+  kr 0.5
+  Vc 3.0
+end parameters
+begin compartments
+  C 3 Vc
+end compartments
+begin molecule types
+  A(b)
+  B(a)
+  P_A population
+end molecule types
+begin seed species
+  $@C:P_A() 100
+  @C:B(a) 200
+end seed species
+begin observables
+  Molecules PA @C:P_A()
+  Molecules AB @C:A(b!1).B(a!1)
+  Molecules Atot A(), P_A()
+end observables
+begin reaction rules
+  0 -> @C:P_A() ksyn
+  @C:P_A() + @C:B(a) -> @C:A(b!1).B(a!1) kf
+  @C:A(b!1).B(a!1) -> @C:P_A() + @C:B(a) kr DeleteMolecules
+end reaction rules
+end model
+"""
+    model = cpp.parse_string(body)
+    net = cpp.generate_network(model)
+    ode = cpp.simulate_ode(model, net, t_end=1.5, n_steps=6)
+    ode_ab = float(ode["observables"]["AB"][-1])
+    ode_atot = float(ode["observables"]["Atot"][-1])
+
+    ab_finals = []
+    atot_finals = []
+    for seed in range(1, 25):
+        action = (
+            f'simulate({{method=>"{method}",t_end=>1.5,n_steps=>6,seed=>{seed}}})\n'
+        )
+        obs = _run_action_gdat(tmp_path, f"fixpop_comp_{method}_{seed}", body + action)
+        assert np.all(
+            obs["PA"] == 100.0
+        ), f"{method} seed={seed}: compartmental fixed population drifted: {obs['PA']}"
+        ab_finals.append(float(obs["AB"][-1]))
+        atot_finals.append(float(obs["Atot"][-1]))
+
+    assert math.isclose(float(np.mean(ab_finals)), ode_ab, rel_tol=0.06)
+    assert math.isclose(float(np.mean(atot_finals)), ode_atot, rel_tol=0.05)
+
+
+def test_hpp_fixed_seed_species_matches_ode_in_nfcore(tmp_path: Path) -> None:
+    """HPP model from a fixed seed species ($A(b)) preserves fixed count under nfcore."""
+    body = """begin model
+begin parameters
+  kf 0.01
+  kr 0.5
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  $A(b) 100
+  B(a) 200
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules AB A(b!1).B(a!1)
+end observables
+begin population maps
+  A(b) -> P_A() 100
+end population maps
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) kf, kr
+end reaction rules
+end model
+"""
+    model = cpp.parse_string(body)
+    net = cpp.generate_network(model)
+    ode = cpp.simulate_ode(model, net, t_end=1.5, n_steps=3)
+    ode_atot = float(ode["observables"]["Atot"][-1])
+    ode_ab = float(ode["observables"]["AB"][-1])
+
+    atot_vals = []
+    ab_vals = []
+    for seed in range(1, 21):
+        action = (
+            "generate_hybrid_model({overwrite=>1,execute=>1,"
+            f"actions=>['simulate({{method=>\"nfcore\",t_end=>1.5,n_steps=>3,seed=>{seed}}})']}})\n"
+        )
+        obs = _run_action_gdat(
+            tmp_path,
+            f"hpp_fix_{seed}",
+            body + action,
+            gdat_name=f"hpp_fix_{seed}_hpp.gdat",
+        )
+        atot_vals.append(float(obs["Atot"][-1]))
+        ab_vals.append(float(obs["AB"][-1]))
+
+    assert math.isclose(
+        float(np.mean(atot_vals)), ode_atot, rel_tol=0.06
+    ), f"HPP nfcore Atot={np.mean(atot_vals):.2f} != ODE {ode_atot:.2f}"
+    assert math.isclose(
+        float(np.mean(ab_vals)), ode_ab, rel_tol=0.08
+    ), f"HPP nfcore AB={np.mean(ab_vals):.2f} != ODE {ode_ab:.2f}"
