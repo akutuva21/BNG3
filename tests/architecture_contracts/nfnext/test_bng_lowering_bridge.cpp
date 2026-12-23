@@ -2955,6 +2955,94 @@ end reaction rules
     assert(out1.rows.back()[2] > 0.0);
 }
 
+void executesMultiNodeSingleUnbindProductMolecularityFastPaths() {
+    // 1. Acyclic 3-node complex dissociation where product_molecularity pairs A(0) with C(2)
+    // while the Unbind action is on B(1)-C(2) across surviving bond A(0)-B(1).
+    {
+        auto parsed = bng::parser::parseModel(R"BNGL(
+begin model
+begin parameters
+  k_off 10.0
+end parameters
+begin molecule types
+  A(b)
+  B(a,c)
+  C(b)
+end molecule types
+begin seed species
+  A(b!1).B(a!1,c!2).C(b!2) 40
+end seed species
+begin observables
+  Molecules Trimer A(b!1).B(a!1,c!2).C(b!2)
+  Molecules Dimer  A(b!1).B(a!1,c)
+  Molecules FreeC  C(b)
+end observables
+begin reaction rules
+  R_dissoc: A(b!1).B(a!1,c!2).C(b!2) -> A(b!1).B(a!1,c) + C(b) k_off
+end reaction rules
+end model
+)BNGL");
+        assert(parsed);
+        const bng::compile::CompiledModel semantic(*parsed);
+        assert(semantic.valid());
+        nfnext::BngExecutionRequest req;
+        req.sample_times = {0.0, 2.0};
+        req.seed = 404;
+        const auto res = nfnext::executeFromBioNetGen(semantic, req);
+        assert(res.rows.size() == 2);
+        assert(res.rows[0][1] == 40.0);
+        assert(res.rows[1][1] == 0.0);
+        assert(res.rows[1][2] == 40.0);
+        assert(res.rows[1][3] == 40.0);
+    }
+
+    // 2. Cyclic 3-ring vs acyclic 3-chain: DifferentComplex ('+') unbind of B-C must only
+    // fire on the acyclic chain (not the ring), while SameComplex ('.') unbind of B-C must
+    // only fire on the ring (not the chain).
+    {
+        auto parsed = bng::parser::parseModel(R"BNGL(
+begin model
+begin parameters
+  k_off 50.0
+end parameters
+begin molecule types
+  A(b,c)
+  B(a,c)
+  C(b,a,tag~chain~ring)
+end molecule types
+begin seed species
+  A(b!1,c).B(a!1,c!2).C(b!2,a,tag~chain) 25
+  A(b!1,c!3).B(a!1,c!2).C(b!2,a!3,tag~ring) 25
+end seed species
+begin observables
+  Molecules ChainFreeC C(b,a,tag~chain)
+  Molecules RingBroken C(b,a!+,tag~ring)
+  Molecules RingClosed A(b!1,c!3).B(a!1,c!2).C(b!2,a!3,tag~ring)
+end observables
+begin reaction rules
+  R_diff: A(b!1).B(a!1,c!2).C(b!2,tag~chain) -> A(b!1).B(a!1,c) + C(b,tag~chain) k_off
+  R_diff_ring: A(b!1).B(a!1,c!2).C(b!2,tag~ring) -> A(b!1).B(a!1,c) + C(b,tag~ring) k_off
+  R_same_chain: A(b!1).B(a!1,c!2).C(b!2,tag~chain) -> A(b!1).B(a!1,c).C(b,tag~chain) k_off
+  R_same_ring: A(b!1).B(a!1,c!2).C(b!2,tag~ring) -> A(b!1).B(a!1,c).C(b,tag~ring) k_off
+end reaction rules
+end model
+)BNGL");
+        assert(parsed);
+        const bng::compile::CompiledModel semantic(*parsed);
+        assert(semantic.valid());
+        nfnext::BngExecutionRequest req;
+        req.sample_times = {0.0, 1.0};
+        req.seed = 405;
+        const auto res = nfnext::executeFromBioNetGen(semantic, req);
+        assert(res.rows.size() == 2);
+        // All 25 chains dissociate via R_diff (never R_same_chain), and all 25 rings open
+        // via R_same_ring (never R_diff_ring).
+        assert(res.rows[1][1] == 25.0);
+        assert(res.rows[1][2] == 25.0);
+        assert(res.rows[1][3] == 0.0);
+    }
+}
+
 int main() {
     // Mirror the worked typed-semantic fixture in formal/lean/BNG/Examples.lean.
     // The production side deliberately starts from BNGL so this test crosses
@@ -3095,6 +3183,7 @@ end reaction rules
     moleculeCompartmentPopulationMapAndTotalRate();
     executesPhysicalUnitsTimeBasisHigherOrderAndConcentrationSeeds();
     executesConnectedLocalFunctionAndCyclicSameComplexUnbind();
+    executesMultiNodeSingleUnbindProductMolecularityFastPaths();
 
     std::cout << "BNG -> NFnext lowering bridge: PASS\n";
     return 0;

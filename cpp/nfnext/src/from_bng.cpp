@@ -6620,6 +6620,106 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
             state, rule, emb, beforeComps, explicitParticles, scratchMembers, nullptr);
     };
 
+    // Analyze whether a rule with a single Unbind action (and only state/compartment
+    // updates otherwise) reduces all of its product_molecularity constraints to a single
+    // connectivity check across the unbound bond (u, su)-(v, sv) via surviving pattern bonds.
+    struct SingleUnbindProdMolInfo {
+        bool applicable{false};
+        bool alwaysSatisfied{false};
+        bool wantDifferent{true};
+        PatternNodeId u{0};
+        PatternNodeId v{0};
+        std::uint16_t su{0};
+        std::uint16_t sv{0};
+        std::array<std::uint8_t, 16> comp{};
+        std::uint8_t compU{0};
+        std::uint8_t compV{0};
+    };
+    auto analyzeSingleUnbindProductMolecularity = [&](const ExpandedRuleIR& rule) -> SingleUnbindProdMolInfo {
+        SingleUnbindProdMolInfo info;
+        const std::size_t nNodes = rule.pattern.nodes.size();
+        if (rule.product_molecularity.empty() || nNodes < 2 || nNodes > info.comp.size()) {
+            return info;
+        }
+        const ActionIR* singleUnbind = nullptr;
+        for (const auto& act : rule.actions) {
+            if (act.kind == ActionKind::Unbind) {
+                if (singleUnbind != nullptr) return info;
+                singleUnbind = &act;
+            } else if (act.kind != ActionKind::SetSiteState &&
+                       act.kind != ActionKind::SetCompartment) {
+                return info;
+            }
+        }
+        if (singleUnbind == nullptr ||
+            singleUnbind->target_node >= nNodes ||
+            singleUnbind->partner_node >= nNodes ||
+            singleUnbind->target_node == singleUnbind->partner_node) {
+            return info;
+        }
+        const PatternNodeId u = singleUnbind->target_node;
+        const PatternNodeId v = singleUnbind->partner_node;
+        const std::uint16_t su = static_cast<std::uint16_t>(singleUnbind->site);
+        const std::uint16_t sv = static_cast<std::uint16_t>(singleUnbind->partner_site);
+
+        // Compute connected components of surviving pattern bonds (excluding (u,su)-(v,sv)).
+        std::array<std::uint8_t, 16> uf{};
+        for (std::size_t i = 0; i < nNodes; ++i) uf[i] = static_cast<std::uint8_t>(i);
+        auto ufFind = [&](std::uint8_t x) {
+            while (uf[x] != x) { uf[x] = uf[uf[x]]; x = uf[x]; }
+            return x;
+        };
+        for (const auto& b : rule.pattern.bonds) {
+            if (b.first >= nNodes || b.second >= nNodes) continue;
+            const bool isUnbound =
+                (b.first == u && b.first_site == su && b.second == v && b.second_site == sv) ||
+                (b.first == v && b.first_site == sv && b.second == u && b.second_site == su);
+            if (isUnbound) continue;
+            const std::uint8_t ra = ufFind(static_cast<std::uint8_t>(b.first));
+            const std::uint8_t rb = ufFind(static_cast<std::uint8_t>(b.second));
+            if (ra != rb) uf[rb] = ra;
+        }
+        for (std::size_t i = 0; i < nNodes; ++i) info.comp[i] = ufFind(static_cast<std::uint8_t>(i));
+        const std::uint8_t cU = info.comp[u];
+        const std::uint8_t cV = info.comp[v];
+        if (cU == cV) return info;
+
+        bool sawCross = false;
+        bool wantDiff = true;
+        for (const auto& pmc : rule.product_molecularity) {
+            if (pmc.left >= nNodes || pmc.right >= nNodes) return info;
+            const std::uint8_t cL = info.comp[pmc.left];
+            const std::uint8_t cR = info.comp[pmc.right];
+            if (cL == cR) {
+                if (pmc.kind == MolecularityKind::SameComplex) continue;
+                return info; // DifferentComplex within a surviving bonded component: let general check reject
+            }
+            const bool isCrossUV = (cL == cU && cR == cV) || (cL == cV && cR == cU);
+            if (!isCrossUV) return info;
+            if (pmc.kind != MolecularityKind::DifferentComplex &&
+                pmc.kind != MolecularityKind::SameComplex) {
+                return info;
+            }
+            const bool thisDiff = (pmc.kind == MolecularityKind::DifferentComplex);
+            if (!sawCross) {
+                sawCross = true;
+                wantDiff = thisDiff;
+            } else if (wantDiff != thisDiff) {
+                return info; // contradictory cross-component constraints
+            }
+        }
+        info.applicable = true;
+        info.alwaysSatisfied = !sawCross;
+        info.wantDifferent = wantDiff;
+        info.u = u;
+        info.v = v;
+        info.su = su;
+        info.sv = sv;
+        info.compU = cU;
+        info.compV = cV;
+        return info;
+    };
+
     // Verify post-transformation product molecularity ('+' vs '.') locally in O(|complex|).
     auto satisfiesProductMolecularity = [&](const ExpandedRuleIR& rule,
                                             const Embedding& match,
@@ -6637,39 +6737,20 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
             if (it == nodeRemap->end() || it->second >= match.particles().size()) return std::nullopt;
             return it->second;
         };
-        // Fast path for single-bond Unbind with a single DifferentComplex or SameComplex constraint
-        // (avoids per-match adjacency-list/hash-map allocations on unbinding rules).
-        if (rule.product_molecularity.size() == 1 &&
-            (rule.product_molecularity.front().kind == MolecularityKind::DifferentComplex ||
-             rule.product_molecularity.front().kind == MolecularityKind::SameComplex)) {
-            const ActionIR* singleUnbind = nullptr;
-            bool onlyUnbindAndState = true;
-            for (const auto& act : rule.actions) {
-                if (act.kind == ActionKind::Unbind) {
-                    if (singleUnbind != nullptr) { onlyUnbindAndState = false; break; }
-                    singleUnbind = &act;
-                } else if (act.kind != ActionKind::SetSiteState &&
-                           act.kind != ActionKind::SetCompartment) {
-                    onlyUnbindAndState = false;
-                    break;
-                }
-            }
-            const auto& pmc = rule.product_molecularity.front();
-            if (onlyUnbindAndState && singleUnbind != nullptr &&
-                ((singleUnbind->target_node == pmc.left && singleUnbind->partner_node == pmc.right) ||
-                 (singleUnbind->target_node == pmc.right && singleUnbind->partner_node == pmc.left))) {
-                const bool wantDifferent = (pmc.kind == MolecularityKind::DifferentComplex);
-                if (!modelCanFormCycle) return wantDifferent;
-                const auto mi1 = mappedMatchIdx(singleUnbind->target_node);
-                const auto mi2 = mappedMatchIdx(singleUnbind->partner_node);
-                if (mi1 && mi2) {
-                    const auto p1 = match.particle(*mi1);
-                    const auto p2 = match.particle(*mi2);
-                    const auto s1 = match.mappedSite(*mi1, singleUnbind->site);
-                    const auto s2 = match.mappedSite(*mi2, singleUnbind->partner_site);
-                    const bool stillConn = state.stillConnectedWithoutBond(p1, s1, p2, s2);
-                    return wantDifferent ? !stillConn : stillConn;
-                }
+        // Fast path for single-bond Unbind whose product_molecularity reduces to a
+        // single connectivity check across the unbound bond (including multi-node complexes).
+        if (const auto info = analyzeSingleUnbindProductMolecularity(rule); info.applicable) {
+            if (info.alwaysSatisfied) return true;
+            if (!modelCanFormCycle) return info.wantDifferent;
+            const auto mi1 = mappedMatchIdx(info.u);
+            const auto mi2 = mappedMatchIdx(info.v);
+            if (mi1 && mi2) {
+                const auto p1 = match.particle(*mi1);
+                const auto p2 = match.particle(*mi2);
+                const auto s1 = match.mappedSite(*mi1, info.su);
+                const auto s2 = match.mappedSite(*mi2, info.sv);
+                const bool stillConn = state.stillConnectedWithoutBond(p1, s1, p2, s2);
+                return info.wantDifferent ? !stillConn : stillConn;
             }
         }
         auto isPopNode = [&](PatternNodeId node) -> bool {
@@ -8019,64 +8100,59 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
             markNodeSite(act.partner_node, act.partner_site);
         }
     }
-    auto isNodeDegreeOneAtSite = [&](const PatternIR::Node& node, std::uint32_t boundSite) -> bool {
-        const TypeId t = node.molecule_type;
-        if (t >= siteCanBeBound.size()) return false;
-        const auto& mt = model.molecule_types[t];
-        for (std::size_t i = 0; i < mt.sites.size(); ++i) {
-            for (std::size_t j = i + 1; j < mt.sites.size(); ++j) {
-                if (mt.sites[i].name == mt.sites[j].name &&
-                    (siteCanBeBound[t][i] || siteCanBeBound[t][j])) {
-                    return false;
+    auto isComponentExternalDegreeZero = [&](const ExpandedRuleIR& rule,
+                                             const SingleUnbindProdMolInfo& info,
+                                             std::uint8_t targetComp) -> bool {
+        const std::size_t nNodes = rule.pattern.nodes.size();
+        for (std::size_t w = 0; w < nNodes; ++w) {
+            if (info.comp[w] != targetComp) continue;
+            const auto& node = rule.pattern.nodes[w];
+            const TypeId t = node.molecule_type;
+            if (t >= siteCanBeBound.size()) return false;
+            const auto& mt = model.molecule_types[t];
+            for (std::size_t i = 0; i < mt.sites.size(); ++i) {
+                for (std::size_t j = i + 1; j < mt.sites.size(); ++j) {
+                    if (mt.sites[i].name == mt.sites[j].name &&
+                        (siteCanBeBound[t][i] || siteCanBeBound[t][j])) {
+                        return false;
+                    }
                 }
             }
-        }
-        for (std::size_t s = 0; s < mt.sites.size(); ++s) {
-            if (s == boundSite) continue;
-            if (!siteCanBeBound[t][s]) continue;
-            bool constrainedFree = false;
-            for (const auto& c : node.constraints) {
-                if (c.site == s && c.kind == PatternIR::SiteConstraintKind::Free) {
-                    constrainedFree = true;
-                    break;
+            for (std::size_t s = 0; s < mt.sites.size(); ++s) {
+                if (!siteCanBeBound[t][s]) continue;
+                if ((w == info.u && s == info.su) || (w == info.v && s == info.sv)) continue;
+                bool accounted = false;
+                for (const auto& c : node.constraints) {
+                    if (c.site == s && c.kind == PatternIR::SiteConstraintKind::Free) {
+                        accounted = true;
+                        break;
+                    }
                 }
+                if (!accounted) {
+                    for (const auto& b : rule.pattern.bonds) {
+                        if ((b.first == w && b.first_site == s && b.second < nNodes &&
+                             info.comp[b.second] == targetComp) ||
+                            (b.second == w && b.second_site == s && b.first < nNodes &&
+                             info.comp[b.first] == targetComp)) {
+                            accounted = true;
+                            break;
+                        }
+                    }
+                }
+                if (!accounted) return false;
             }
-            if (!constrainedFree) return false;
         }
         return true;
     };
     auto singleUnbindProdMolGuaranteed = [&](const ExpandedRuleIR& rule) -> bool {
         if (rule.product_molecularity.empty()) return true;
-        if (rule.product_molecularity.size() != 1 ||
-            rule.product_molecularity.front().kind != MolecularityKind::DifferentComplex) {
-            return false;
-        }
-        const ActionIR* singleUnbind = nullptr;
-        for (const auto& act : rule.actions) {
-            if (act.kind == ActionKind::Unbind) {
-                if (singleUnbind != nullptr) return false;
-                singleUnbind = &act;
-            } else if (act.kind != ActionKind::SetSiteState &&
-                       act.kind != ActionKind::SetCompartment) {
-                return false;
-            }
-        }
-        if (singleUnbind == nullptr) return false;
-        const auto& pmc = rule.product_molecularity.front();
-        if (!((singleUnbind->target_node == pmc.left && singleUnbind->partner_node == pmc.right) ||
-              (singleUnbind->target_node == pmc.right && singleUnbind->partner_node == pmc.left))) {
-            return false;
-        }
+        const auto info = analyzeSingleUnbindProductMolecularity(rule);
+        if (!info.applicable) return false;
+        if (info.alwaysSatisfied) return true;
+        if (!info.wantDifferent) return false;
         if (!modelCanFormCycle) return true;
-        if (singleUnbind->target_node < rule.pattern.nodes.size() &&
-            isNodeDegreeOneAtSite(rule.pattern.nodes[singleUnbind->target_node], singleUnbind->site)) {
-            return true;
-        }
-        if (singleUnbind->partner_node < rule.pattern.nodes.size() &&
-            isNodeDegreeOneAtSite(rule.pattern.nodes[singleUnbind->partner_node], singleUnbind->partner_site)) {
-            return true;
-        }
-        return false;
+        return isComponentExternalDegreeZero(rule, info, info.compU) ||
+               isComponentExternalDegreeZero(rule, info, info.compV);
     };
 
     struct RuleIncPlan {
@@ -11427,34 +11503,17 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                         PatternNodeId ubN1 = 0, ubN2 = 0;
                         std::uint16_t ubS1 = 0, ubS2 = 0;
                         bool prodMolOk = rule.product_molecularity.empty();
-                        if (!prodMolOk && rule.product_molecularity.size() == 1 &&
-                            (rule.product_molecularity.front().kind == MolecularityKind::DifferentComplex ||
-                             rule.product_molecularity.front().kind == MolecularityKind::SameComplex)) {
-                            const ActionIR* su = nullptr;
-                            bool onlyUS = true;
-                            for (const auto& act : rule.actions) {
-                                if (act.kind == ActionKind::Unbind) {
-                                    if (su != nullptr) { onlyUS = false; break; }
-                                    su = &act;
-                                } else if (act.kind != ActionKind::SetSiteState &&
-                                           act.kind != ActionKind::SetCompartment) {
-                                    onlyUS = false;
-                                    break;
-                                }
-                            }
-                            const auto& pmc = rule.product_molecularity.front();
-                            if (onlyUS && su != nullptr &&
-                                su->target_node < rule.pattern.nodes.size() &&
-                                su->partner_node < rule.pattern.nodes.size() &&
-                                ((su->target_node == pmc.left && su->partner_node == pmc.right) ||
-                                 (su->target_node == pmc.right && su->partner_node == pmc.left))) {
+                        if (!prodMolOk) {
+                            if (const auto info = analyzeSingleUnbindProductMolecularity(rule); info.applicable) {
                                 prodMolOk = true;
-                                singleUnbindCheck = true;
-                                wantDifferent = (pmc.kind == MolecularityKind::DifferentComplex);
-                                ubN1 = su->target_node;
-                                ubN2 = su->partner_node;
-                                ubS1 = static_cast<std::uint16_t>(su->site);
-                                ubS2 = static_cast<std::uint16_t>(su->partner_site);
+                                if (!info.alwaysSatisfied) {
+                                    singleUnbindCheck = true;
+                                    wantDifferent = info.wantDifferent;
+                                    ubN1 = info.u;
+                                    ubN2 = info.v;
+                                    ubS1 = info.su;
+                                    ubS2 = info.sv;
+                                }
                             }
                         }
                         if (prodMolOk && !(hasLocalFuncs && rule.total_rate)) {
