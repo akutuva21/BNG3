@@ -3622,20 +3622,9 @@ double withinPatternSymmetryFactor(
         reactantToProduct[reactRef] = prodRef;
     }
 
-    // Precompute product-filter signatures per product pattern index so
-    // asymmetric product filters prevent swapping molecules mapped to
-    // differently filtered product patterns.
-    std::map<std::size_t, std::vector<std::tuple<bool, std::size_t, std::string>>> prodFilterSigs;
-    for (const auto& f : direction.filters) {
-        if (!f.products) continue;
-        std::string patKey;
-        for (const auto& sp : f.sourcePatterns) {
-            patKey += sp;
-            patKey.push_back(';');
-        }
-        prodFilterSigs[f.patternIndex].emplace_back(f.include, f.patternIndex, std::move(patKey));
-    }
-    for (auto& [_, sig] : prodFilterSigs) std::sort(sig.begin(), sig.end());
+    // Product filters (include_products / exclude_products) filter individual
+    // matched embeddings dynamically without altering reaction-center symmetry
+    // (matching BNG2.pl, NetworkGenerator, and NFnext).
 
     const auto isWholeSpeciesDeleted = [&](std::size_t patIdx) {
         if (direction.productPatterns.empty() && direction.mutations.empty()) {
@@ -3659,11 +3648,10 @@ double withinPatternSymmetryFactor(
         struct SitePos { std::size_t mol = 0; std::size_t site = 0; };
         using EdgeTarget = std::pair<std::size_t, std::size_t>;
 
-        // Per-molecule invariants: deletion, move destination, local scope tags, product filters.
+        // Per-molecule invariants: deletion, move destination, local scope tags.
         std::vector<bool> molDeleted(nMols, false);
         std::vector<std::string> molMoveDest(nMols);
         std::vector<std::vector<std::string>> molScopes(nMols);
-        std::vector<std::vector<std::tuple<bool, std::size_t, std::string>>> molProdFilters(nMols);
         bool patternHasActivity = false;
 
         for (std::size_t m = 0; m < nMols; ++m) {
@@ -3679,10 +3667,6 @@ double withinPatternSymmetryFactor(
                         molMoveDest[m] = dst;
                         patternHasActivity = true;
                     }
-                }
-                const auto pfit = prodFilterSigs.find(pit->second.patternIndex);
-                if (pfit != prodFilterSigs.end()) {
-                    molProdFilters[m] = pfit->second;
                 }
             }
         }
@@ -3830,8 +3814,7 @@ double withinPatternSymmetryFactor(
                    mu.sites.size() == mv.sites.size() &&
                    molDeleted[u] == molDeleted[v] &&
                    molMoveDest[u] == molMoveDest[v] &&
-                   molScopes[u] == molScopes[v] &&
-                   molProdFilters[u] == molProdFilters[v];
+                   molScopes[u] == molScopes[v];
         };
         auto siteEdit = [&](std::size_t m, std::size_t s) -> std::string {
             auto it = stateEdits.find({m, s});

@@ -4904,8 +4904,8 @@ bool addSpeciesFromAstWithOverrides(
         }
 
         if (seed.isConstant()) {
-            if (molecules.size() != 1 || foundPopulation) {
-                std::cerr << "[nfsim/ast] fixed seed species must be one particle molecule\n";
+            if (molecules.size() != 1) {
+                std::cerr << "[nfsim/ast] fixed seed species must be one molecule\n";
                 return false;
             }
             auto* moleculeType = s->getMoleculeTypeByName(molecules.front().name);

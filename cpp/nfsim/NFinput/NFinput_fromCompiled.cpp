@@ -1931,7 +1931,7 @@ bool addSpeciesFromCompiledWithOverrides(
 
         if (population && !generated.front().front()->setPopulation(count)) return false;
         if (seed.constant) {
-            if (molecules.size() != 1 || population || !bonds.empty()) {
+            if (molecules.size() != 1 || !bonds.empty()) {
                 if (verbose && !bonds.empty()) {
                     std::cerr << "[nfsim/compiled] fixed seed species with bonds is not supported\n";
                 }
