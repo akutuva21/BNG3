@@ -216,3 +216,73 @@ end model
     assert math.isclose(
         float(np.mean(ab_vals)), ode_ab, rel_tol=0.08
     ), f"HPP nfcore AB={np.mean(ab_vals):.2f} != ODE {ode_ab:.2f}"
+
+
+# ---------------------------------------------------------------------------
+# RT-2026-12-23-02: Product filters on symmetric within-pattern rules in NFcore/RM
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("label", "modifier"),
+    [
+        ("exclude_p1_monomer", "exclude_products(1,A(b,b))"),
+        ("include_p1_monomer", "include_products(1,A(b,b))"),
+        (
+            "symmetric_exclude_absent",
+            "exclude_products(1,X()) exclude_products(2,X())",
+        ),
+    ],
+)
+@pytest.mark.parametrize("method", ["nfcore", "rm"])
+def test_within_pattern_symmetry_preserved_with_product_filters_in_nfcore_and_rm(
+    tmp_path: Path, label: str, modifier: str, method: str
+) -> None:
+    """Product filters filter matched embeddings without removing reaction-center symmetry."""
+    body = f"""begin model
+begin parameters
+  k 0.5
+end parameters
+begin molecule types
+  A(b,b)
+  X()
+end molecule types
+begin seed species
+  A(b!1,b).A(b!1,b!2).A(b!2,b) 200
+end seed species
+begin observables
+  Molecules Mon A(b,b)
+  Molecules Dim A(b!1,b).A(b!1,b)
+  Molecules Tri A(b!1,b).A(b!1,b!2).A(b!2,b)
+end observables
+begin reaction rules
+  A(b!1).A(b!1) -> A(b) + A(b) k {modifier}
+end reaction rules
+end model
+"""
+    model = cpp.parse_string(body)
+    net = cpp.generate_network(model)
+    ode = cpp.simulate_ode(model, net, t_end=1.5, n_steps=3)
+    ode_tri = float(ode["observables"]["Tri"][-1])
+    ode_mon = float(ode["observables"]["Mon"][-1])
+
+    tri_vals = []
+    mon_vals = []
+    for seed in range(1, 25):
+        action = (
+            f'simulate({{method=>"{method}",t_end=>1.5,n_steps=>3,seed=>{seed}}})\n'
+        )
+        obs = _run_action_gdat(
+            tmp_path, f"sym_pf_{label}_{method}_{seed}", body + action
+        )
+        tri_vals.append(float(obs["Tri"][-1]))
+        mon_vals.append(float(obs["Mon"][-1]))
+
+    mean_tri = float(np.mean(tri_vals))
+    mean_mon = float(np.mean(mon_vals))
+    assert math.isclose(
+        mean_tri, ode_tri, rel_tol=0.08
+    ), f"{label} ({method}): Tri={mean_tri:.2f} != ODE {ode_tri:.2f}"
+    assert math.isclose(
+        mean_mon, ode_mon, rel_tol=0.08
+    ), f"{label} ({method}): Mon={mean_mon:.2f} != ODE {ode_mon:.2f}"
