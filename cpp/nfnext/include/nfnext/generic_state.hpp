@@ -27,6 +27,8 @@ public:
     void reserve(std::size_t expected_particles);
     void reserveType(TypeId type, std::size_t expected_count);
     ParticleId create(TypeId type, CompartmentId comp = 0);
+    void createMonomerBatch(TypeId type, CompartmentId comp, std::size_t count,
+                            const std::vector<std::pair<std::uint16_t, std::int32_t>>& site_states);
     void destroy(ParticleId id);
     bool alive(ParticleId id) const noexcept {
         return id.index < alive_.size() && alive_[id.index] != 0 && generations_[id.index] == id.generation;
@@ -41,7 +43,9 @@ public:
     void setSiteStateUnchecked(ParticleId id, std::uint16_t site, std::int32_t state) {
         site_states_[static_cast<std::size_t>(id.index) * stride_ + site] = state;
         if (complex_epoch_tracking_) {
-            complex_epochs_[complex_id_[id.index]].mut = ++state_mut_epoch_;
+            const std::uint32_t cid = complex_id_[id.index];
+            complex_epochs_[cid].mut = ++state_mut_epoch_;
+            markComplexMutDirty(cid);
         }
         markSlotDirty(id.index, siteDirtyBit(site));
     }
@@ -96,9 +100,11 @@ public:
         if (!complex_tracking_) ensureComplexTracking();
         return complex_id_[slot];
     }
+    static constexpr std::uint32_t kNoSlot = 0xFFFFFFFFu;
     std::uint32_t complexHead(std::uint32_t cid) const noexcept { return complex_head_[cid]; }
     std::uint32_t complexNext(std::uint32_t slot) const noexcept { return complex_next_[slot]; }
     std::uint32_t complexSize(std::uint32_t cid) const noexcept { return complex_size_[cid]; }
+    std::size_t complexIdCapacity() const noexcept { return complex_head_.size(); }
     struct ComplexEpochs {
         std::uint32_t topo{1};
         std::uint32_t mut{1};
@@ -109,9 +115,25 @@ public:
             if (!complex_epoch_tracking_) {
                 complex_epochs_.assign(complex_head_.size(), ComplexEpochs{bond_topology_epoch_, state_mut_epoch_});
                 complex_epoch_tracking_ = true;
+                clearDirtyComplexEpochs();
             }
         } else {
             complex_epoch_tracking_ = false;
+        }
+    }
+    bool complexEpochTrackingEnabled() const noexcept { return complex_epoch_tracking_; }
+    const std::vector<std::uint32_t>& dirtyMutComplexIds() const noexcept { return dirty_mut_cids_; }
+    const std::vector<std::uint32_t>& dirtyTopoComplexIds() const noexcept { return dirty_topo_cids_; }
+    void clearDirtyComplexEpochs() const noexcept {
+        dirty_mut_cids_.clear();
+        if (++dirty_mut_epoch_ == 0) {
+            std::fill(dirty_mut_stamp_.begin(), dirty_mut_stamp_.end(), 0);
+            dirty_mut_epoch_ = 1;
+        }
+        dirty_topo_cids_.clear();
+        if (++dirty_topo_epoch_ == 0) {
+            std::fill(dirty_topo_stamp_.begin(), dirty_topo_stamp_.end(), 0);
+            dirty_topo_epoch_ = 1;
         }
     }
     std::uint32_t bondTopologyEpoch() const noexcept { return bond_topology_epoch_; }
@@ -155,6 +177,7 @@ public:
                                            PredicateKind kind, std::int32_t value) const;
 
     std::size_t liveCount() const noexcept { return live_count_; }
+    bool hasNoBonds() const noexcept { return total_bound_sites_ == 0; }
     std::size_t capacity() const noexcept { return types_.size(); }
     std::uint16_t stride() const noexcept { return stride_; }
     const ModelIR& model() const noexcept { return *model_; }
@@ -202,6 +225,21 @@ private:
             dirty_mask_[slot] |= mask;
         }
     }
+    void markComplexMutDirty(std::uint32_t cid) const {
+        if (cid >= dirty_mut_stamp_.size()) dirty_mut_stamp_.resize(static_cast<std::size_t>(cid) + 1, 0);
+        if (dirty_mut_stamp_[cid] != dirty_mut_epoch_) {
+            dirty_mut_stamp_[cid] = dirty_mut_epoch_;
+            dirty_mut_cids_.push_back(cid);
+        }
+    }
+    void markComplexTopoDirty(std::uint32_t cid) const {
+        if (cid >= dirty_topo_stamp_.size()) dirty_topo_stamp_.resize(static_cast<std::size_t>(cid) + 1, 0);
+        if (dirty_topo_stamp_[cid] != dirty_topo_epoch_) {
+            dirty_topo_stamp_[cid] = dirty_topo_epoch_;
+            dirty_topo_cids_.push_back(cid);
+        }
+        markComplexMutDirty(cid);
+    }
     void markComplexMoved(std::uint32_t slot) const {
         if (!complex_move_tracking_) return;
         if (slot >= complex_move_stamp_.size()) {
@@ -218,7 +256,6 @@ private:
     std::uint16_t typeSiteCount(TypeId type) const;
     std::uint32_t nextBfsEpoch() const;
 
-    static constexpr std::uint32_t kNoSlot = 0xFFFFFFFFu;
     void ensureComplexTracking() const;
     std::uint32_t allocComplexId() const;
     void freeComplexId(std::uint32_t cid) const;
@@ -255,6 +292,12 @@ private:
     mutable std::vector<std::uint32_t> complex_size_;
     mutable bool complex_epoch_tracking_{false};
     mutable std::vector<ComplexEpochs> complex_epochs_;
+    mutable std::vector<std::uint32_t> dirty_mut_cids_;
+    mutable std::vector<std::uint32_t> dirty_mut_stamp_;
+    mutable std::uint32_t dirty_mut_epoch_{1};
+    mutable std::vector<std::uint32_t> dirty_topo_cids_;
+    mutable std::vector<std::uint32_t> dirty_topo_stamp_;
+    mutable std::uint32_t dirty_topo_epoch_{1};
     mutable std::vector<std::uint32_t> free_cids_;
     mutable std::uint32_t bond_topology_epoch_{1};
     mutable std::uint32_t state_mut_epoch_{1};

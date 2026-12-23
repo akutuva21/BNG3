@@ -4,7 +4,9 @@
 #include <cctype>
 #include <charconv>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -93,11 +95,11 @@ std::string reactionSignature(
     return out;
 }
 
-inline std::size_t hashFastRxn(
+inline std::uint64_t hashFastRxn(
     std::size_t r0, std::size_t r1,
     std::size_t p0, std::size_t p1,
     std::uint8_t nR, std::uint8_t nP, std::uint8_t flags,
-    std::string_view rateLaw) noexcept {
+    std::uint64_t rateLawHash) noexcept {
     std::uint64_t h = 14695981039346656037ULL;
     auto mix = [&](std::uint64_t v) {
         h ^= v;
@@ -110,31 +112,100 @@ inline std::size_t hashFastRxn(
     mix((static_cast<std::uint64_t>(nR) << 16) |
         (static_cast<std::uint64_t>(nP) << 8) |
         static_cast<std::uint64_t>(flags));
-    for (unsigned char c : rateLaw) {
-        h ^= c;
-        h *= 1099511628211ULL;
-    }
+    mix(rateLawHash);
     h ^= (h >> 33);
     h *= 0xff51afd7ed558ccdULL;
     h ^= (h >> 33);
-    return static_cast<std::size_t>(h);
+    return h;
+}
+
+std::string buildCompiledRxnLabel(
+    std::string_view ruleLabel,
+    const std::array<std::size_t, 2>& sortedR,
+    std::uint8_t nR,
+    const std::array<std::size_t, 2>& products,
+    std::uint8_t nP) {
+    char stackLabel[128];
+    if (ruleLabel.size() + 64 <= sizeof(stackLabel)) {
+        char* out = stackLabel;
+        if (!ruleLabel.empty()) {
+            std::memcpy(out, ruleLabel.data(), ruleLabel.size());
+            out += ruleLabel.size();
+        }
+        *out++ = '|';
+        for (std::uint8_t i = 0; i < nR; ++i) {
+            if (i != 0) *out++ = ',';
+            auto [ptr, ec] = std::to_chars(out, stackLabel + sizeof(stackLabel), sortedR[i]);
+            if (ec == std::errc()) out = ptr;
+        }
+        *out++ = '-';
+        *out++ = '>';
+        for (std::uint8_t i = 0; i < nP; ++i) {
+            if (i != 0) *out++ = ',';
+            auto [ptr, ec] = std::to_chars(out, stackLabel + sizeof(stackLabel), products[i]);
+            if (ec == std::errc()) out = ptr;
+        }
+        return std::string(stackLabel, static_cast<std::size_t>(out - stackLabel));
+    }
+    std::string rxnLabel;
+    rxnLabel.reserve(ruleLabel.size() + 24);
+    rxnLabel.append(ruleLabel.data(), ruleLabel.size());
+    rxnLabel.push_back('|');
+    for (std::uint8_t i = 0; i < nR; ++i) {
+        if (i != 0) rxnLabel.push_back(',');
+        appendSizeT(rxnLabel, sortedR[i]);
+    }
+    rxnLabel += "->";
+    for (std::uint8_t i = 0; i < nP; ++i) {
+        if (i != 0) rxnLabel.push_back(',');
+        appendSizeT(rxnLabel, products[i]);
+    }
+    return rxnLabel;
 }
 
 } // namespace
 
-void RxnList::growFastTable() {
-    const std::size_t newCap = fastTable_.empty() ? 64 : (fastTable_.size() * 2);
+std::uint64_t RxnList::hashRateLaw(std::string_view rateLaw) noexcept {
+    std::uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : rateLaw) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+void RxnList::growFastTable(std::size_t minCap) {
+    std::size_t newCap = fastTable_.empty() ? 64 : (fastTable_.size() * 2);
+    while (newCap < minCap) {
+        newCap *= 2;
+    }
     std::vector<FastSlot> next(newCap);
     const std::size_t mask = newCap - 1;
-    for (auto& old : fastTable_) {
+    for (const auto& old : fastTable_) {
         if (!old.occupied) continue;
-        std::size_t pos = old.hash & mask;
+        std::size_t pos = static_cast<std::size_t>(old.hash) & mask;
         while (next[pos].occupied) {
             pos = (pos + 1) & mask;
         }
-        next[pos] = std::move(old);
+        next[pos] = old;
     }
     fastTable_.swap(next);
+}
+
+void RxnList::reserve(std::size_t expectedTotal) {
+    if (expectedTotal > reactions_.capacity()) {
+        std::size_t newCap = std::max<std::size_t>(64, reactions_.capacity());
+        while (newCap < expectedTotal) {
+            newCap *= 2;
+        }
+        reactions_.reserve(newCap);
+    }
+    if (expectedTotal > 0) {
+        const std::size_t neededSlots = (expectedTotal * 10) / 7 + 2;
+        if (fastTable_.size() < neededSlots) {
+            growFastTable(neededSlots);
+        }
+    }
 }
 
 bool RxnList::add(Rxn reaction) {
@@ -193,57 +264,64 @@ bool RxnList::add(Rxn reaction) {
         return false;
     }
 
-    // Fast path: <=2 reactants, <=2 products, no delay expression, and no
+    // Fast path: <=2 reactants, <=2 products, 32-bit indices, no delay expression, and no
     // origin-rule boundary (strictly disjoint from the general string-signature table).
+    constexpr std::size_t kMaxU32 = std::numeric_limits<std::uint32_t>::max();
     if (nR <= 2 && nP <= 2 && !reaction.getDelayExpression().has_value() &&
-        !keepOriginRuleInSignature(reaction)) {
+        !keepOriginRuleInSignature(reaction) && reactions_.size() <= kMaxU32) {
         const std::size_t r0 = (nR >= 1) ? rPtr[0] : 0;
         const std::size_t r1 = (nR == 2) ? rPtr[1] : 0;
         const std::size_t p0 = (nP >= 1) ? pPtr[0] : 0;
         const std::size_t p1 = (nP == 2) ? pPtr[1] : 0;
-        const std::uint8_t flags =
-            (reaction.isTotalRate() ? 1u : 0u) |
-            (reaction.isAbsoluteFlux() ? 2u : 0u);
-        const std::string& rateLaw = reaction.getRateLaw();
-        const std::size_t h = hashFastRxn(r0, r1, p0, p1,
-                                          static_cast<std::uint8_t>(nR),
-                                          static_cast<std::uint8_t>(nP),
-                                          flags, rateLaw);
+        if (r0 <= kMaxU32 && r1 <= kMaxU32 && p0 <= kMaxU32 && p1 <= kMaxU32) {
+            const std::uint8_t flags =
+                (reaction.isTotalRate() ? 1u : 0u) |
+                (reaction.isAbsoluteFlux() ? 2u : 0u);
+            const std::string& rateLaw = reaction.getRateLaw();
+            const std::uint64_t h = hashFastRxn(
+                r0, r1, p0, p1,
+                static_cast<std::uint8_t>(nR),
+                static_cast<std::uint8_t>(nP),
+                flags, hashRateLaw(rateLaw));
 
-        if (fastTable_.empty() || (fastCount_ + 1) * 10 >= fastTable_.size() * 7) {
-            growFastTable();
-        }
-        const std::size_t mask = fastTable_.size() - 1;
-        std::size_t pos = h & mask;
-        while (fastTable_[pos].occupied) {
-            const auto& slot = fastTable_[pos];
-            if (slot.hash == h &&
-                slot.nR == nR && slot.nP == nP && slot.flags == flags &&
-                slot.r0 == r0 && slot.r1 == r1 &&
-                slot.p0 == p0 && slot.p1 == p1 &&
-                slot.rateLaw == rateLaw) {
-                reactions_[slot.rxnIdx].addFactor(reaction.getFactor());
-                reactions_[slot.rxnIdx].addOriginRuleName(reaction.getOriginRuleName());
-                return false;
+            if (fastTable_.empty() || (fastCount_ + 1) * 10 >= fastTable_.size() * 7) {
+                growFastTable();
             }
-            pos = (pos + 1) & mask;
-        }
+            const std::size_t mask = fastTable_.size() - 1;
+            std::size_t pos = static_cast<std::size_t>(h) & mask;
+            const auto ur0 = static_cast<std::uint32_t>(r0);
+            const auto ur1 = static_cast<std::uint32_t>(r1);
+            const auto up0 = static_cast<std::uint32_t>(p0);
+            const auto up1 = static_cast<std::uint32_t>(p1);
+            while (fastTable_[pos].occupied) {
+                const auto& slot = fastTable_[pos];
+                if (slot.hash == h &&
+                    slot.nR == nR && slot.nP == nP && slot.flags == flags &&
+                    slot.r0 == ur0 && slot.r1 == ur1 &&
+                    slot.p0 == up0 && slot.p1 == up1 &&
+                    reactions_[slot.rxnIdx].getRateLaw() == rateLaw) {
+                    reactions_[slot.rxnIdx].addFactor(reaction.getFactor());
+                    reactions_[slot.rxnIdx].addOriginRuleName(reaction.getOriginRuleName());
+                    return false;
+                }
+                pos = (pos + 1) & mask;
+            }
 
-        auto& dst = fastTable_[pos];
-        dst.r0 = r0;
-        dst.r1 = r1;
-        dst.p0 = p0;
-        dst.p1 = p1;
-        dst.hash = h;
-        dst.rxnIdx = reactions_.size();
-        dst.nR = static_cast<std::uint8_t>(nR);
-        dst.nP = static_cast<std::uint8_t>(nP);
-        dst.flags = flags;
-        dst.occupied = true;
-        dst.rateLaw = rateLaw;
-        ++fastCount_;
-        reactions_.push_back(std::move(reaction));
-        return true;
+            auto& dst = fastTable_[pos];
+            dst.hash = h;
+            dst.r0 = ur0;
+            dst.r1 = ur1;
+            dst.p0 = up0;
+            dst.p1 = up1;
+            dst.rxnIdx = static_cast<std::uint32_t>(reactions_.size());
+            dst.nR = static_cast<std::uint8_t>(nR);
+            dst.nP = static_cast<std::uint8_t>(nP);
+            dst.flags = flags;
+            dst.occupied = 1;
+            ++fastCount_;
+            reactions_.push_back(std::move(reaction));
+            return true;
+        }
     }
 
     const auto signature = reactionSignature(reaction, rPtr, nR, pPtr, nP);
@@ -263,6 +341,108 @@ bool RxnList::add(Rxn reaction) {
     indexBySignature_[signature] = reactions_.size();
     reactions_.push_back(std::move(reaction));
     return true;
+}
+
+bool RxnList::addCompiled(
+    const std::array<std::size_t, 2>& reactants,
+    std::uint8_t nR,
+    const std::array<std::size_t, 2>& products,
+    std::uint8_t nP,
+    std::string_view ruleLabel,
+    const std::string& rateLaw,
+    std::uint64_t rateLawHash,
+    double factor,
+    const std::string& originRuleName,
+    const std::shared_ptr<const std::optional<Expression>>& sharedRateExpression,
+    bool totalRate) {
+    std::array<std::size_t, 2> sortedR = reactants;
+    if (nR == 2 && sortedR[0] > sortedR[1]) {
+        std::swap(sortedR[0], sortedR[1]);
+    }
+    std::array<std::size_t, 2> sortedP = products;
+    if (nP == 2 && sortedP[0] > sortedP[1]) {
+        std::swap(sortedP[0], sortedP[1]);
+    }
+    const std::size_t r0 = (nR >= 1) ? sortedR[0] : 0;
+    const std::size_t r1 = (nR == 2) ? sortedR[1] : 0;
+    const std::size_t p0 = (nP >= 1) ? sortedP[0] : 0;
+    const std::size_t p1 = (nP == 2) ? sortedP[1] : 0;
+    if (nR > 0 && nR == nP && r0 == p0 && (nR == 1 || r1 == p1)) {
+        return false;
+    }
+
+    constexpr std::size_t kMaxU32 = std::numeric_limits<std::uint32_t>::max();
+    if (nR <= 2 && nP <= 2 && reactions_.size() <= kMaxU32 &&
+        r0 <= kMaxU32 && r1 <= kMaxU32 && p0 <= kMaxU32 && p1 <= kMaxU32) {
+        const std::uint8_t flags = totalRate ? 1u : 0u;
+        const std::uint64_t h = hashFastRxn(r0, r1, p0, p1, nR, nP, flags, rateLawHash);
+        if (fastTable_.empty() || (fastCount_ + 1) * 10 >= fastTable_.size() * 7) {
+            growFastTable();
+        }
+        const std::size_t mask = fastTable_.size() - 1;
+        std::size_t pos = static_cast<std::size_t>(h) & mask;
+        const auto ur0 = static_cast<std::uint32_t>(r0);
+        const auto ur1 = static_cast<std::uint32_t>(r1);
+        const auto up0 = static_cast<std::uint32_t>(p0);
+        const auto up1 = static_cast<std::uint32_t>(p1);
+        while (fastTable_[pos].occupied) {
+            const auto& slot = fastTable_[pos];
+            if (slot.hash == h &&
+                slot.nR == nR && slot.nP == nP && slot.flags == flags &&
+                slot.r0 == ur0 && slot.r1 == ur1 &&
+                slot.p0 == up0 && slot.p1 == up1 &&
+                reactions_[slot.rxnIdx].getRateLaw() == rateLaw) {
+                reactions_[slot.rxnIdx].addFactor(factor);
+                reactions_[slot.rxnIdx].addOriginRuleName(originRuleName);
+                return false;
+            }
+            pos = (pos + 1) & mask;
+        }
+
+        auto& dst = fastTable_[pos];
+        dst.hash = h;
+        dst.r0 = ur0;
+        dst.r1 = ur1;
+        dst.p0 = up0;
+        dst.p1 = up1;
+        dst.rxnIdx = static_cast<std::uint32_t>(reactions_.size());
+        dst.nR = nR;
+        dst.nP = nP;
+        dst.flags = flags;
+        dst.occupied = 1;
+        ++fastCount_;
+
+        std::vector<std::size_t> rVec(reactants.begin(), reactants.begin() + nR);
+        std::vector<std::size_t> pVec(products.begin(), products.begin() + nP);
+        reactions_.emplace_back(
+            buildCompiledRxnLabel(ruleLabel, sortedR, nR, products, nP),
+            std::move(rVec),
+            std::move(pVec),
+            rateLaw,
+            factor,
+            originRuleName,
+            sharedRateExpression,
+            std::nullopt,
+            false,
+            false,
+            totalRate);
+        return true;
+    }
+
+    std::vector<std::size_t> rVec(reactants.begin(), reactants.begin() + nR);
+    std::vector<std::size_t> pVec(products.begin(), products.begin() + nP);
+    return add(Rxn(
+        buildCompiledRxnLabel(ruleLabel, sortedR, nR, products, nP),
+        std::move(rVec),
+        std::move(pVec),
+        rateLaw,
+        factor,
+        originRuleName,
+        sharedRateExpression,
+        std::nullopt,
+        false,
+        false,
+        totalRate));
 }
 
 bool RxnList::containsLabel(const std::string& label) const {

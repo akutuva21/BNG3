@@ -293,6 +293,7 @@ struct CompactSpecies {
     std::int16_t outerCompId = -1;
     bool valid = false;
     bool hasPolyvalent = false;
+    bool hasCanonKey = false;
     std::uint64_t molTypeMask = 0;
     std::vector<CompactMol> mols;
     std::vector<CompactSite> sites;
@@ -303,6 +304,7 @@ struct CompactSpecies {
         outerCompId = -1;
         valid = false;
         hasPolyvalent = false;
+        hasCanonKey = false;
         molTypeMask = 0;
         mols.clear();
         sites.clear();
@@ -482,12 +484,22 @@ struct CompactSpecies {
     BNGcore::PatternGraph materializeGraph(const CompiledModelSchema& schema,
                                            std::string& outOuterComp) const {
         BNGcore::PatternGraph graph;
-        std::vector<BNGcore::Node*> siteNodes(sites.size(), nullptr);
+        graph.reserve_nodes(mols.size() + sites.size() * 2 + bonds.size());
+        std::array<BNGcore::Node*, 64> siteNodesStack{};
+        std::vector<BNGcore::Node*> siteNodesHeap;
+        BNGcore::Node** siteNodes = siteNodesStack.data();
+        if (sites.size() > siteNodesStack.size()) {
+            siteNodesHeap.assign(sites.size(), nullptr);
+            siteNodes = siteNodesHeap.data();
+        }
 
         for (std::size_t mIdx = 0; mIdx < mols.size(); ++mIdx) {
             const auto& m = mols[mIdx];
             const auto& mtMeta = schema.molTypes[m.typeId];
             auto* mNode = new BNGcore::Node(*mtMeta.entityType);
+            if (m.siteCount > 2) {
+                mNode->reserve_edges(0, m.siteCount);
+            }
             graph.add_node(mNode);
             if (m.compId >= 0) {
                 mNode->set_compartment(schema.compNames[static_cast<std::size_t>(m.compId)]);
@@ -752,11 +764,34 @@ struct CanonScratch {
     std::vector<std::pair<std::uint64_t, std::uint16_t>> hashSigs;
     std::vector<std::uint64_t> edgeBuf;
     std::vector<std::uint16_t> uniqColors;
+    std::vector<std::uint16_t> searchColors;
     std::vector<std::uint32_t> bestWords;
     std::vector<std::uint32_t> candWords;
 };
 
 namespace detail {
+
+template <typename T>
+inline void sortSmall(T* data, std::size_t n) noexcept {
+    if (n <= 1) return;
+    if (n == 2) {
+        if (data[1] < data[0]) std::swap(data[0], data[1]);
+        return;
+    }
+    if (n <= 24) {
+        for (std::size_t i = 1; i < n; ++i) {
+            T v = data[i];
+            std::size_t j = i;
+            while (j > 0 && v < data[j - 1]) {
+                data[j] = data[j - 1];
+                --j;
+            }
+            data[j] = v;
+        }
+        return;
+    }
+    std::sort(data, data + n);
+}
 
 inline std::uint64_t mix64(std::uint64_t x) noexcept {
     x ^= x >> 30;
@@ -789,34 +824,57 @@ inline void emitDiscreteCanonKey(const CompactSpecies& sp,
                                  CanonScratch& sc,
                                  std::vector<std::uint32_t>& outWords) {
     const std::size_t M = sp.mols.size();
-    sc.molByRank.resize(M);
+    std::array<std::uint16_t, 64> molByRankStack{};
+    std::uint16_t* molByRank = molByRankStack.data();
+    if (M > molByRankStack.size()) {
+        sc.molByRank.resize(M);
+        molByRank = sc.molByRank.data();
+    }
     for (std::size_t m = 0; m < M; ++m) {
-        sc.molByRank[rankByMol[m]] = static_cast<std::uint16_t>(m);
+        molByRank[rankByMol[m]] = static_cast<std::uint16_t>(m);
     }
 
+    const std::size_t nBonds = sp.bonds.size();
     outWords.clear();
-    outWords.reserve(4 + M * 6 + sp.bonds.size() * 4);
+    const std::size_t needed = 3 + M * 2 + sp.sites.size() + nBonds * 4;
+    if (outWords.capacity() < needed) {
+        outWords.reserve(needed);
+    }
     outWords.push_back(static_cast<std::uint32_t>(sp.outerCompId + 1));
     outWords.push_back(static_cast<std::uint32_t>(M));
-    outWords.push_back(static_cast<std::uint32_t>(sp.bonds.size()));
+    outWords.push_back(static_cast<std::uint32_t>(nBonds));
 
     for (std::size_t r = 0; r < M; ++r) {
-        const auto& m = sp.mols[sc.molByRank[r]];
+        const auto& m = sp.mols[molByRank[r]];
         outWords.push_back((static_cast<std::uint32_t>(m.typeId) << 16) |
                            static_cast<std::uint32_t>(static_cast<std::uint16_t>(m.compId + 1)));
         outWords.push_back(m.siteCount);
         const std::size_t sStart = outWords.size();
+        bool sorted = true;
+        std::uint32_t prev = 0;
         for (std::uint16_t k = 0; k < m.siteCount; ++k) {
             const auto& s = sp.sites[m.siteBegin + k];
-            outWords.push_back(packSiteTriple(s.compNameId, s.stateId, s.bondCount));
+            const std::uint32_t t = packSiteTriple(s.compNameId, s.stateId, s.bondCount);
+            if (k > 0 && t < prev) sorted = false;
+            prev = t;
+            outWords.push_back(t);
         }
-        if (m.siteCount > 1) {
-            std::sort(outWords.begin() + static_cast<std::ptrdiff_t>(sStart), outWords.end());
+        if (!sorted) {
+            sortSmall(outWords.data() + sStart, m.siteCount);
         }
     }
 
-    sc.canonBonds.clear();
-    for (const auto& b : sp.bonds) {
+    if (nBonds == 0) return;
+
+    std::array<std::pair<std::uint64_t, std::uint64_t>, 32> bondStack;
+    std::pair<std::uint64_t, std::uint64_t>* bondBuf = bondStack.data();
+    if (nBonds > bondStack.size()) {
+        sc.canonBonds.resize(nBonds);
+        bondBuf = sc.canonBonds.data();
+    }
+    bool bondsSorted = true;
+    for (std::size_t bi = 0; bi < nBonds; ++bi) {
+        const auto& b = sp.bonds[bi];
         const auto& sa = sp.sites[b.siteA];
         const auto& sb = sp.sites[b.siteB];
         const std::uint64_t ea =
@@ -825,13 +883,16 @@ inline void emitDiscreteCanonKey(const CompactSpecies& sp,
         const std::uint64_t eb =
             (static_cast<std::uint64_t>(rankByMol[sb.molIdx]) << 32) |
             packSiteTriple(sb.compNameId, sb.stateId, sb.bondCount);
-        if (ea <= eb) sc.canonBonds.emplace_back(ea, eb);
-        else sc.canonBonds.emplace_back(eb, ea);
+        const std::pair<std::uint64_t, std::uint64_t> entry =
+            (ea <= eb) ? std::make_pair(ea, eb) : std::make_pair(eb, ea);
+        if (bi > 0 && entry < bondBuf[bi - 1]) bondsSorted = false;
+        bondBuf[bi] = entry;
     }
-    if (sc.canonBonds.size() > 1) {
-        std::sort(sc.canonBonds.begin(), sc.canonBonds.end());
+    if (!bondsSorted) {
+        sortSmall(bondBuf, nBonds);
     }
-    for (const auto& [ea, eb] : sc.canonBonds) {
+    for (std::size_t bi = 0; bi < nBonds; ++bi) {
+        const auto& [ea, eb] = bondBuf[bi];
         outWords.push_back(static_cast<std::uint32_t>(ea >> 32));
         outWords.push_back(static_cast<std::uint32_t>(ea & 0xFFFFFFFFULL));
         outWords.push_back(static_cast<std::uint32_t>(eb >> 32));
@@ -843,7 +904,7 @@ inline void emitDiscreteCanonKey(const CompactSpecies& sp,
 // Note: hash collisions in WL-1 can only keep two vertices in the same color cell (never
 // produce a false isomorphism because emitDiscreteCanonKey writes exact structural tuples).
 inline std::size_t refineWL1(const CompactSpecies& sp,
-                             std::vector<std::uint16_t>& color,
+                             std::uint16_t* color,
                              CanonScratch& sc) {
     const std::size_t M = sp.mols.size();
     std::uint16_t maxCol = 0;
@@ -853,11 +914,25 @@ inline std::size_t refineWL1(const CompactSpecies& sp,
     std::size_t prevDistinct = static_cast<std::size_t>(maxCol) + 1;
     if (prevDistinct == M) return M;
 
-    sc.hashSigs.resize(M);
+    std::array<std::pair<std::uint64_t, std::uint16_t>, 32> sigStack;
+    std::pair<std::uint64_t, std::uint16_t>* sigBuf = sigStack.data();
+    if (M > sigStack.size()) {
+        sc.hashSigs.resize(M);
+        sigBuf = sc.hashSigs.data();
+    }
+
+    std::array<std::uint64_t, 16> edgeStack;
     for (std::size_t round = 0; round < M; ++round) {
         for (std::size_t mIdx = 0; mIdx < M; ++mIdx) {
-            sc.edgeBuf.clear();
             const auto& m = sp.mols[mIdx];
+            std::uint64_t* eBuf = edgeStack.data();
+            if (m.siteCount > edgeStack.size()) {
+                sc.edgeBuf.resize(m.siteCount);
+                eBuf = sc.edgeBuf.data();
+            }
+            std::size_t eCnt = 0;
+            bool eSorted = true;
+            std::uint64_t ePrev = 0;
             for (std::uint16_t k = 0; k < m.siteCount; ++k) {
                 const auto& s = sp.sites[m.siteBegin + k];
                 if (s.bondPartner < 0) continue;
@@ -868,21 +943,25 @@ inline std::size_t refineWL1(const CompactSpecies& sp,
                     (static_cast<std::uint64_t>(static_cast<std::uint16_t>(s.stateId + 1)) << 20) |
                     (static_cast<std::uint64_t>(ps.compNameId) << 10) |
                     static_cast<std::uint64_t>(static_cast<std::uint16_t>(ps.stateId + 1));
-                sc.edgeBuf.push_back(edgeSig);
+                if (eCnt > 0 && edgeSig < ePrev) eSorted = false;
+                ePrev = edgeSig;
+                eBuf[eCnt++] = edgeSig;
             }
-            if (sc.edgeBuf.size() > 1) std::sort(sc.edgeBuf.begin(), sc.edgeBuf.end());
+            if (!eSorted) {
+                sortSmall(eBuf, eCnt);
+            }
             std::uint64_t h = mix64(static_cast<std::uint64_t>(color[mIdx]) ^ 0x9e3779b97f4a7c15ULL);
-            for (std::uint64_t e : sc.edgeBuf) {
-                h = mix64(h ^ mix64(e));
+            for (std::size_t ei = 0; ei < eCnt; ++ei) {
+                h = mix64(h ^ mix64(eBuf[ei]));
             }
-            sc.hashSigs[mIdx] = {h, static_cast<std::uint16_t>(mIdx)};
+            sigBuf[mIdx] = {h, static_cast<std::uint16_t>(mIdx)};
         }
-        std::sort(sc.hashSigs.begin(), sc.hashSigs.end());
+        sortSmall(sigBuf, M);
         std::uint16_t nextColor = 0;
-        color[sc.hashSigs[0].second] = 0;
+        color[sigBuf[0].second] = 0;
         for (std::size_t i = 1; i < M; ++i) {
-            if (sc.hashSigs[i].first != sc.hashSigs[i - 1].first) ++nextColor;
-            color[sc.hashSigs[i].second] = nextColor;
+            if (sigBuf[i].first != sigBuf[i - 1].first) ++nextColor;
+            color[sigBuf[i].second] = nextColor;
         }
         const std::size_t distinct = static_cast<std::size_t>(nextColor) + 1;
         if (distinct == M || distinct == prevDistinct) return distinct;
@@ -895,17 +974,29 @@ inline std::uint64_t hashMolIntrinsic(const CompactSpecies& sp,
                                       std::size_t mIdx,
                                       CanonScratch& sc) {
     const auto& m = sp.mols[mIdx];
-    sc.siteTriples.clear();
+    std::array<std::uint32_t, 16> stackTriples;
+    std::uint32_t* triples = stackTriples.data();
+    if (m.siteCount > stackTriples.size()) {
+        sc.siteTriples.resize(m.siteCount);
+        triples = sc.siteTriples.data();
+    }
+    bool sorted = true;
+    std::uint32_t prev = 0;
     for (std::uint16_t k = 0; k < m.siteCount; ++k) {
         const auto& s = sp.sites[m.siteBegin + k];
-        sc.siteTriples.push_back(packSiteTriple(s.compNameId, s.stateId, s.bondCount));
+        const std::uint32_t t = packSiteTriple(s.compNameId, s.stateId, s.bondCount);
+        if (k > 0 && t < prev) sorted = false;
+        prev = t;
+        triples[k] = t;
     }
-    if (sc.siteTriples.size() > 1) std::sort(sc.siteTriples.begin(), sc.siteTriples.end());
+    if (!sorted) {
+        sortSmall(triples, m.siteCount);
+    }
     std::uint64_t h = mix64((static_cast<std::uint64_t>(m.typeId) << 32) |
                             (static_cast<std::uint64_t>(static_cast<std::uint16_t>(m.compId + 1)) << 16) |
                             m.siteCount);
-    for (std::uint32_t t : sc.siteTriples) {
-        h = mix64(h ^ static_cast<std::uint64_t>(t));
+    for (std::uint16_t k = 0; k < m.siteCount; ++k) {
+        h = mix64(h ^ static_cast<std::uint64_t>(triples[k]));
     }
     return h;
 }
@@ -943,23 +1034,35 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
         return true;
     }
 
-    sc.hashSigs.resize(M);
+    std::array<std::pair<std::uint64_t, std::uint16_t>, 32> sigStack;
+    std::pair<std::uint64_t, std::uint16_t>* sigBuf = sigStack.data();
+    if (M > sigStack.size()) {
+        sc.hashSigs.resize(M);
+        sigBuf = sc.hashSigs.data();
+    }
     for (std::size_t mIdx = 0; mIdx < M; ++mIdx) {
-        sc.hashSigs[mIdx] = {hashMolIntrinsic(sp, mIdx, sc), static_cast<std::uint16_t>(mIdx)};
+        sigBuf[mIdx] = {hashMolIntrinsic(sp, mIdx, sc), static_cast<std::uint16_t>(mIdx)};
     }
-    std::sort(sc.hashSigs.begin(), sc.hashSigs.end());
+    sortSmall(sigBuf, M);
 
-    sc.color.assign(M, 0);
+    std::array<std::uint16_t, 512> searchStack;
+    const std::size_t totalColorSlots = (M + 1) * M;
+    std::uint16_t* searchBuf = searchStack.data();
+    if (totalColorSlots > searchStack.size()) {
+        sc.searchColors.resize(totalColorSlots);
+        searchBuf = sc.searchColors.data();
+    }
+    std::uint16_t* rootColor = searchBuf;
     std::uint16_t nextColor = 0;
-    sc.color[sc.hashSigs[0].second] = 0;
+    rootColor[sigBuf[0].second] = 0;
     for (std::size_t i = 1; i < M; ++i) {
-        if (sc.hashSigs[i].first != sc.hashSigs[i - 1].first) ++nextColor;
-        sc.color[sc.hashSigs[i].second] = nextColor;
+        if (sigBuf[i].first != sigBuf[i - 1].first) ++nextColor;
+        rootColor[sigBuf[i].second] = nextColor;
     }
 
-    const std::size_t distinct = refineWL1(sp, sc.color, sc);
+    const std::size_t distinct = refineWL1(sp, rootColor, sc);
     if (distinct == M) {
-        emitDiscreteCanonKey(sp, sc.color.data(), sc, out.words);
+        emitDiscreteCanonKey(sp, rootColor, sc, out.words);
         out.hash = hashCanonWords(out.words);
         return true;
     }
@@ -971,17 +1074,17 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
     std::size_t leaves = 0;
     sc.bestWords.clear();
 
-    auto search = [&](auto&& self, const std::vector<std::uint16_t>& curColor,
-                      std::size_t curDistinct) -> void {
+    auto search = [&](auto&& self, std::size_t depth, std::size_t curDistinct) -> void {
         if (budgetExceeded) return;
+        const std::uint16_t* curColor = searchBuf + depth * M;
         if (curDistinct == M) {
             if (++leaves > maxSymmetryLeaves) {
                 budgetExceeded = true;
                 return;
             }
-            emitDiscreteCanonKey(sp, curColor.data(), sc, sc.candWords);
+            emitDiscreteCanonKey(sp, curColor, sc, sc.candWords);
             if (!hasBest || sc.candWords < sc.bestWords) {
-                sc.bestWords = sc.candWords;
+                sc.bestWords.swap(sc.candWords);
                 hasBest = true;
             }
             return;
@@ -993,7 +1096,7 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
             cntHeap.assign(curDistinct, 0);
             counts = cntHeap.data();
         }
-        for (std::uint16_t c : curColor) ++counts[c];
+        for (std::size_t u = 0; u < M; ++u) ++counts[curColor[u]];
         std::uint16_t targetColor = 0;
         std::uint16_t minCellSize = static_cast<std::uint16_t>(M + 1);
         for (std::uint16_t c = 0; c < static_cast<std::uint16_t>(curDistinct); ++c) {
@@ -1002,26 +1105,28 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
                 targetColor = c;
             }
         }
+        std::uint16_t* next = searchBuf + (depth + 1) * M;
         for (std::size_t v = 0; v < M; ++v) {
             if (curColor[v] != targetColor) continue;
-            std::vector<std::uint16_t> next = curColor;
             for (std::size_t u = 0; u < M; ++u) {
-                if (next[u] > targetColor) ++next[u];
-            }
-            for (std::size_t u = 0; u < M; ++u) {
-                if (u != v && curColor[u] == targetColor) {
+                const std::uint16_t cu = curColor[u];
+                if (cu > targetColor) {
+                    next[u] = static_cast<std::uint16_t>(cu + 1);
+                } else if (cu == targetColor && u != v) {
                     next[u] = static_cast<std::uint16_t>(targetColor + 1);
+                } else {
+                    next[u] = cu;
                 }
             }
             const std::size_t nextDistinct = refineWL1(sp, next, sc);
-            self(self, next, nextDistinct);
+            self(self, depth + 1, nextDistinct);
             if (budgetExceeded) return;
         }
     };
 
-    search(search, sc.color, distinct);
+    search(search, 0, distinct);
     if (budgetExceeded || !hasBest) return false;
-    out.words = sc.bestWords;
+    out.words.swap(sc.bestWords);
     out.hash = hashCanonWords(out.words);
     return true;
 }
@@ -1132,9 +1237,14 @@ public:
                 const auto& sp = speciesList.get(i);
                 if (species_[i].ingest(sp.getSpeciesGraph().getGraph(),
                                        sp.getCompartment(), schema_)) {
+                    ++validCompactCount_;
                     if (detail::computeExactCanonKey(species_[i], syncKey_, canonScratch_,
                                                      maxSymmetryLeaves_)) {
                         byCanonKey_.emplace(syncKey_, i);
+                        if (!species_[i].hasCanonKey) {
+                            species_[i].hasCanonKey = true;
+                            ++canonIndexedCount_;
+                        }
                     }
                 }
             }
@@ -1149,6 +1259,15 @@ public:
         return byCanonKey_.find(key);
     }
 
+    // True iff every species in [0, speciesListSize) has been ingested as a valid
+    // CompactSpecies and had computeExactCanonKey attempted with maxSymmetryLeaves_.
+    // Because computeExactCanonKey's success/failure and output are strictly
+    // isomorphism-invariant, any candidate with hasCanonKey == true that misses
+    // byCanonKey_ is guaranteed unique when allSpeciesCompactValid() holds.
+    bool allSpeciesCompactValid(std::size_t speciesListSize) const noexcept {
+        return synced_ == speciesListSize && validCompactCount_ == speciesListSize;
+    }
+
     void registerSpecies(std::size_t idx,
                          const CompactSpecies& cs,
                          const CanonKey& key,
@@ -1159,9 +1278,15 @@ public:
         }
         if (!species_[idx].valid) {
             species_[idx] = cs;
+            species_[idx].hasCanonKey = false;
+            ++validCompactCount_;
         }
         if (hasKey) {
             byCanonKey_.emplace(key, idx);
+            if (!species_[idx].hasCanonKey) {
+                species_[idx].hasCanonKey = true;
+                ++canonIndexedCount_;
+            }
         }
         // Keep posting lists strictly ordered by idx by only appending when synced_ advances.
         while (synced_ < species_.size() && species_[synced_].valid) {
@@ -1225,6 +1350,8 @@ private:
     CanonScratch canonScratch_;
     CanonKey syncKey_;
     std::size_t synced_ = 0;
+    std::size_t validCompactCount_ = 0;
+    std::size_t canonIndexedCount_ = 0;
 };
 
 } // namespace bng::engine

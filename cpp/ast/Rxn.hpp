@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -18,6 +19,21 @@ public:
         double factor = 1.0,
         std::string originRuleName = {},
         std::optional<Expression> rateExpression = std::nullopt,
+        std::optional<Expression> delayExpression = std::nullopt,
+        bool nonConsuming = false,
+        bool absoluteFlux = false,
+        bool totalRate = false);
+
+    // Overload taking a pre-allocated shared rateExpression so rules generating
+    // many reactions avoid deep-copying the AST expression tree per reaction.
+    Rxn(
+        std::string label,
+        std::vector<std::size_t> reactants,
+        std::vector<std::size_t> products,
+        std::string rateLaw,
+        double factor,
+        std::string originRuleName,
+        std::shared_ptr<const std::optional<Expression>> sharedRateExpression,
         std::optional<Expression> delayExpression = std::nullopt,
         bool nonConsuming = false,
         bool absoluteFlux = false,
@@ -51,8 +67,8 @@ private:
     std::string rateLaw_;
     double factor_;
     std::string originRuleName_;
-    std::vector<std::string> originRuleNames_;
-    std::optional<Expression> rateExpression_;
+    mutable std::vector<std::string> originRuleNames_;
+    std::shared_ptr<const std::optional<Expression>> rateExpression_;
     std::optional<Expression> delayExpression_;
     bool nonConsuming_;
     bool absoluteFlux_;

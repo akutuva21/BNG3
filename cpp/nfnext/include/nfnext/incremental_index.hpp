@@ -332,6 +332,7 @@ public:
         std::vector<std::uint32_t> entry_slot;
         std::vector<std::uint32_t> entry_prev;
         std::vector<std::uint32_t> entry_next;
+        std::uint64_t version{0};
 
         std::size_t size() const noexcept { return entry_slot.size(); }
         bool empty() const noexcept { return entry_slot.empty(); }
@@ -375,6 +376,7 @@ public:
             entry_next.pop_back();
             flat_particles.resize(entry_slot.size() * n_nodes);
             if (use_site_maps) flat_site_maps.resize(entry_slot.size() * total_smap_len);
+            ++version;
         }
 
         void removeAllForSlot(std::uint32_t slot) {
@@ -397,6 +399,7 @@ public:
             if (use_site_maps) {
                 flat_site_maps.insert(flat_site_maps.end(), smaps, smaps + total_smap_len);
             }
+            ++version;
         }
 
         Embedding buildEmbeddingAt(std::size_t pick) const {
@@ -963,14 +966,20 @@ public:
                         }
                     } else {
                         lst.dup_pool.ensureSlotCapacity(cap);
-                        lst.dup_pool.particles.reserve(slots.size());
-                        lst.dup_pool.entry_slot.reserve(slots.size());
-                        lst.dup_pool.entry_prev.reserve(slots.size());
-                        lst.dup_pool.entry_next.reserve(slots.size());
+                        std::size_t estEntries = slots.size();
+                        if (lst.dup_pool.single_mentioned_site != 0xFFFFu && lst.single_site_relevant) {
+                            const std::size_t mult =
+                                lst.spec.same_name_sites[lst.dup_pool.single_mentioned_site].size();
+                            if (mult > 1) estEntries = slots.size() * mult;
+                        }
+                        lst.dup_pool.particles.reserve(estEntries);
+                        lst.dup_pool.entry_slot.reserve(estEntries);
+                        lst.dup_pool.entry_prev.reserve(estEntries);
+                        lst.dup_pool.entry_next.reserve(estEntries);
                         if (lst.dup_pool.site_map_stride > 0) {
-                            lst.dup_pool.flat_site_maps.reserve(slots.size() * lst.dup_pool.site_map_stride);
+                            lst.dup_pool.flat_site_maps.reserve(estEntries * lst.dup_pool.site_map_stride);
                         } else if (lst.dup_pool.single_mentioned_site != 0xFFFFu) {
-                            lst.dup_pool.concrete_sites.reserve(slots.size());
+                            lst.dup_pool.concrete_sites.reserve(estEntries);
                         }
                         if (lst.track_bound) {
                             lst.dup_bound.ensureSlotCapacity(cap);
@@ -978,6 +987,7 @@ public:
                     }
                 }
             }
+            const bool noBonds = state.hasNoBonds();
             for (const std::uint32_t slot : slots) {
                 slot_type_[slot] = t;
                 if (hasSingle) {
@@ -985,7 +995,7 @@ public:
                         syncSingleSlot(single_lists_[listId], slot, state, true);
                     }
                 }
-                if (hasComplexPairs && state.anySiteBoundAtSlot(slot)) {
+                if (!noBonds && hasComplexPairs && state.anySiteBoundAtSlot(slot)) {
                     const std::uint32_t cid = state.complexIdAtSlot(slot);
                     slot_cid_[slot] = cid;
                     if (t < complex_lists_by_type_.size()) {
@@ -1000,7 +1010,7 @@ public:
                         }
                     }
                 }
-                if ((hasBondA || hasConn) && state.anySiteBoundAtSlot(slot)) {
+                if (!noBonds && (hasBondA || hasConn) && state.anySiteBoundAtSlot(slot)) {
                     if (hasBondA) {
                         for (const auto blId : bond_a_by_type_[t]) {
                             auto& bl = bond_lists_[blId];
