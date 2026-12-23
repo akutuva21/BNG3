@@ -48,6 +48,7 @@ namespace {
 
 static constexpr const char* kModuleName = "bng3_finite";
 
+using bng::host::HandleMap;
 using bng::host::HostBuffer;
 using bng::host::HostResponse;
 using bng::host::JsonParser;
@@ -55,6 +56,7 @@ using bng::host::JsonValue;
 using bng::host::JsonWriter;
 using bng::host::ResponseStore;
 using bng::host::getField;
+using bng::host::getMutableStringPtr;
 using bng::host::getOptionalBool;
 using bng::host::getOptionalNumber;
 using bng::host::getOptionalString;
@@ -99,12 +101,12 @@ struct HostedSession {
 struct HostContext {
     uint32_t nextHandleId = 1;
     ResponseStore responses;
-    std::unordered_map<uint32_t, std::unique_ptr<HostedSession>> sessions;
+    HandleMap<HostedSession> sessions;
 };
 
 struct ContextRegistry {
     uint32_t nextCtxId = 1;
-    std::unordered_map<uint32_t, std::unique_ptr<HostContext>> contexts;
+    HandleMap<HostContext> contexts;
 };
 
 ContextRegistry& registry() {
@@ -114,9 +116,7 @@ ContextRegistry& registry() {
 
 HostContext* findContext(uint32_t ctx) {
     if (ctx == 0) return nullptr;
-    auto& m = registry().contexts;
-    auto it = m.find(ctx);
-    return it == m.end() ? nullptr : it->second.get();
+    return registry().contexts.find(ctx);
 }
 
 uint32_t allocateHandle(HostContext& ctx) {
@@ -133,7 +133,7 @@ uint32_t storeResponse(HostContext& ctx, HostResponse resp) {
 
 uint32_t storeSession(HostContext& ctx, std::unique_ptr<HostedSession> sess) {
     uint32_t handle = allocateHandle(ctx);
-    ctx.sessions.emplace(handle, std::move(sess));
+    ctx.sessions.insert(handle, std::move(sess));
     return handle;
 }
 
@@ -149,13 +149,13 @@ HostedSession* findSession(HostContext& ctx, const JsonValue& req,
         return nullptr;
     }
     const uint32_t handle = static_cast<uint32_t>(handleNum);
-    auto it = ctx.sessions.find(handle);
-    if (it == ctx.sessions.end()) {
+    HostedSession* sess = ctx.sessions.find(handle);
+    if (!sess) {
         errCode = "INVALID_SESSION_HANDLE";
         errMsg = "Session handle is unknown or already released";
         return nullptr;
     }
-    return it->second.get();
+    return sess;
 }
 
 // ---------------------------------------------------------------------------
@@ -307,7 +307,7 @@ std::string buildErrorJson(const std::string& op,
         << "\"provenance\":";
     appendProvenanceJson(oss, prov);
     oss << "}";
-    return oss.str();
+    return oss.takeString();
 }
 
 void appendStringArrayJson(JsonWriter& oss, const std::vector<std::string>& items) {
@@ -454,18 +454,21 @@ BNG_HOST_NOINLINE HostResponse handleHello() {
     return makeStaticJsonResponse(cachedHello);
 }
 
-BNG_HOST_NOINLINE HostResponse handleSessionOpen(HostContext& ctx, const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSessionOpen(HostContext& ctx, JsonValue& req) {
     Provenance prov;
 
-    std::string bnglSource;
-    if (!getOptionalString(req, "bngl_source", bnglSource) || bnglSource.empty()) {
+    std::string* bnglSourcePtr = getMutableStringPtr(req, "bngl_source");
+    if (!bnglSourcePtr || bnglSourcePtr->empty()) {
         return makeJsonResponse(buildErrorJson(
             "session_open", "failed", "transport", "MISSING_SOURCE",
             "Request field 'bngl_source' must be a non-empty BNGL string", prov));
     }
+    std::string& bnglSource = *bnglSourcePtr;
 
     std::string sourceName = "inline.bngl";
-    getOptionalString(req, "source_name", sourceName);
+    if (std::string* sourceNamePtr = getMutableStringPtr(req, "source_name")) {
+        sourceName = std::move(*sourceNamePtr);
+    }
 
     std::map<std::string, double> paramOverrides;
     std::map<std::string, double> speciesOverrides;
@@ -617,8 +620,8 @@ BNG_HOST_NOINLINE HostResponse handleSessionValidate(HostContext& ctx, const Jso
         }
         modelPtr = sess->model.get();
     } else {
-        std::string bnglSource;
-        if (!getOptionalString(req, "bngl_source", bnglSource) || bnglSource.empty()) {
+        const std::string* bnglSourcePtr = getOptionalStringPtr(req, "bngl_source");
+        if (!bnglSourcePtr || bnglSourcePtr->empty()) {
             return makeJsonResponse(buildErrorJson(
                 "session_validate", "failed", "transport", "MISSING_SOURCE",
                 "session_validate requires 'session_handle' or 'bngl_source'", prov));
@@ -626,7 +629,7 @@ BNG_HOST_NOINLINE HostResponse handleSessionValidate(HostContext& ctx, const Jso
         std::string sourceName = "inline.bngl";
         getOptionalString(req, "source_name", sourceName);
         try {
-            ownedModel = bng::parser::parseModelSource(bnglSource, sourceName);
+            ownedModel = bng::parser::parseModelSource(*bnglSourcePtr, sourceName);
         } catch (const std::exception& ex) {
             return makeJsonResponse(buildErrorJson(
                 "session_validate", "failed", "parse", "PARSE_ERROR", ex.what(), prov));
@@ -2113,7 +2116,7 @@ BNG_HOST_EXPORT uint32_t bng_host_open(void) {
     auto& reg = registry();
     uint32_t id = reg.nextCtxId++;
     if (id == 0) id = reg.nextCtxId++;
-    reg.contexts.emplace(id, std::make_unique<HostContext>());
+    reg.contexts.insert(id, std::make_unique<HostContext>());
     return id;
 }
 
@@ -2234,7 +2237,7 @@ BNG_HOST_EXPORT int32_t bng_host_release(uint32_t ctx, uint32_t handle) {
     HostContext* context = findContext(ctx);
     if (!context) return BNG_HOST_ERR_INVALID_CTX;
     if (context->responses.erase(handle)) return BNG_HOST_OK;
-    if (context->sessions.erase(handle) > 0) return BNG_HOST_OK;
+    if (context->sessions.erase(handle)) return BNG_HOST_OK;
     return BNG_HOST_ERR_INVALID_HANDLE;
 }
 

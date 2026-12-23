@@ -43,6 +43,7 @@ namespace {
 
 static constexpr const char* kModuleName = "bng3_nf";
 
+using bng::host::HandleMap;
 using bng::host::HostBuffer;
 using bng::host::HostResponse;
 using bng::host::JsonParser;
@@ -74,7 +75,7 @@ struct HostContext {
 
 struct ContextRegistry {
     uint32_t nextCtxId = 1;
-    std::unordered_map<uint32_t, std::unique_ptr<HostContext>> contexts;
+    HandleMap<HostContext> contexts;
 };
 
 ContextRegistry& registry() {
@@ -84,9 +85,7 @@ ContextRegistry& registry() {
 
 HostContext* findContext(uint32_t ctx) {
     if (ctx == 0) return nullptr;
-    auto& m = registry().contexts;
-    auto it = m.find(ctx);
-    return it == m.end() ? nullptr : it->second.get();
+    return registry().contexts.find(ctx);
 }
 
 uint32_t storeResponse(HostContext& ctx, HostResponse resp) {
@@ -208,7 +207,7 @@ std::string buildErrorJson(const std::string& op,
         << "\"provenance\":";
     appendProvenanceJson(oss, prov);
     oss << "}";
-    return oss.str();
+    return oss.takeString();
 }
 
 // ---------------------------------------------------------------------------
@@ -956,7 +955,7 @@ BNG_HOST_EXPORT uint32_t bng_host_open(void) {
     auto& reg = registry();
     uint32_t id = reg.nextCtxId++;
     if (id == 0) id = reg.nextCtxId++;
-    reg.contexts.emplace(id, std::make_unique<HostContext>());
+    reg.contexts.insert(id, std::make_unique<HostContext>());
     return id;
 }
 
