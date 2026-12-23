@@ -2944,4 +2944,58 @@ end model
         CHECK(net.species.size() == 3);
         CHECK(net.reactions.size() == 2);
     }
+
+    SECTION("Symmetric dimer dissociation deduplicates two identical newly-discovered products") {
+        auto model = parseModel(R"(
+begin model
+begin parameters
+  koff 1.0
+end parameters
+begin molecule types
+  A(a)
+end molecule types
+begin seed species
+  A(a!1).A(a!1) 10
+end seed species
+begin reaction rules
+  A(a!1).A(a!1) -> A(a) + A(a) koff
+end reaction rules
+end model
+)");
+        REQUIRE(model != nullptr);
+        const auto net = engine::NetworkGenerator(*model).generateNative(10);
+        REQUIRE(net.species.size() == 2);
+        REQUIRE(net.reactions.size() == 1);
+        REQUIRE(net.reactions.all()[0].getProducts().size() == 2);
+        CHECK(net.reactions.all()[0].getProducts()[0] ==
+              net.reactions.all()[0].getProducts()[1]);
+    }
+
+    SECTION("Symmetric cyclic complex canonicalization preserves exact deduplication") {
+        // 4-molecule directed ring (l->r) with 2 states -> 6 distinct species under C4 symmetry
+        // and 6 reactions: 0->1 (x4), 1->2adj (x2), 1->2opp (x1), 2adj->3 (x2), 2opp->3 (x2), 3->4 (x1).
+        auto model = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+end parameters
+begin molecule types
+  R(l,r,s~0~1)
+end molecule types
+begin seed species
+  R(l!1,r!2,s~0).R(l!2,r!3,s~0).R(l!3,r!4,s~0).R(l!4,r!1,s~0) 1
+end seed species
+begin reaction rules
+  R(s~0) -> R(s~1) kf
+end reaction rules
+end model
+)");
+        REQUIRE(model != nullptr);
+        const auto net = engine::NetworkGenerator(*model).generateNative(10);
+        CHECK(net.species.size() == 6);
+        CHECK(net.reactions.size() == 6);
+        double totalFactor = 0.0;
+        for (const auto& rxn : net.reactions.all()) totalFactor += rxn.getFactor();
+        CHECK(totalFactor == Catch::Approx(12.0));
+    }
 }

@@ -6,8 +6,10 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -261,7 +263,21 @@ public:
         plan.pruneZeroRates_ = pruneZeroRates;
         plan.hasTotalRate_ = hasTotalRate;
         plan.rateExpression_ = astRate;
+        plan.sharedRateExpression_ =
+            std::make_shared<const std::optional<ast::Expression>>(plan.rateExpression_);
         plan.rateLawStr_ = astRate.toString();
+        plan.ratePreservesOriginRule_ =
+            (rk == compile::RateLawKind::ArrheniusEnergy) ||
+            (plan.rateLawStr_.find("|local:") != std::string::npos);
+        if (!plan.ratePreservesOriginRule_ &&
+            plan.rateExpression_.kind() == ast::ExpressionKind::Function) {
+            std::string fn = plan.rateExpression_.name();
+            std::transform(fn.begin(), fn.end(), fn.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (fn == "arrhenius" || fn == "functionproduct") {
+                plan.ratePreservesOriginRule_ = true;
+            }
+        }
         plan.nProductPatterns_ = nP;
         plan.numMolTypes_ = schema.molTypes.size();
 
@@ -636,7 +652,27 @@ public:
         }
 
         using RxnT = typename std::decay_t<decltype(reactions.all())>::value_type;
+        if (!pendingRxns_.empty()) {
+            reactions.reserve(reactions.size() + pendingRxns_.size());
+        }
         std::size_t created = 0;
+        const bool canUseAddCompiled = !hasLocalRates_ && !ratePreservesOriginRule_;
+        if (canUseAddCompiled) {
+            if (!rateLawHashReady_) {
+                rateLawHash_ = RxnListT::hashRateLaw(rateLawStr_);
+                rateLawHashReady_ = true;
+            }
+            for (const auto& pr : pendingRxns_) {
+                if (reactions.addCompiled(
+                        pr.r, pr.nR, pr.p, pr.nP,
+                        ruleLabel_, rateLawStr_, rateLawHash_,
+                        pr.factor, ruleName_, sharedRateExpression_, hasTotalRate_)) {
+                    ++created;
+                }
+            }
+            return created;
+        }
+        char stackLabel[128];
         for (auto& pr : pendingRxns_) {
             std::vector<std::size_t> rVec;
             rVec.reserve(pr.nR);
@@ -644,25 +680,47 @@ public:
             std::vector<std::size_t> pVec;
             pVec.reserve(pr.nP);
             for (std::uint8_t i = 0; i < pr.nP; ++i) pVec.push_back(pr.p[i]);
-            std::string rxnLabel;
-            rxnLabel.reserve(ruleLabel_.size() + 24);
-            rxnLabel += ruleLabel_;
-            rxnLabel.push_back('|');
             std::array<std::size_t, 2> sortedR = pr.r;
             if (pr.nR == 2 && sortedR[0] > sortedR[1]) {
                 std::swap(sortedR[0], sortedR[1]);
             }
-            char numBuf[24];
-            for (std::uint8_t i = 0; i < pr.nR; ++i) {
-                if (i != 0) rxnLabel.push_back(',');
-                auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), sortedR[i]);
-                if (ec == std::errc()) rxnLabel.append(numBuf, ptr);
-            }
-            rxnLabel += "->";
-            for (std::uint8_t i = 0; i < pr.nP; ++i) {
-                if (i != 0) rxnLabel.push_back(',');
-                auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), pr.p[i]);
-                if (ec == std::errc()) rxnLabel.append(numBuf, ptr);
+            std::string rxnLabel;
+            if (ruleLabel_.size() + 64 <= sizeof(stackLabel)) {
+                char* out = stackLabel;
+                if (!ruleLabel_.empty()) {
+                    std::memcpy(out, ruleLabel_.data(), ruleLabel_.size());
+                    out += ruleLabel_.size();
+                }
+                *out++ = '|';
+                for (std::uint8_t i = 0; i < pr.nR; ++i) {
+                    if (i != 0) *out++ = ',';
+                    auto [ptr, ec] = std::to_chars(out, stackLabel + sizeof(stackLabel), sortedR[i]);
+                    if (ec == std::errc()) out = ptr;
+                }
+                *out++ = '-';
+                *out++ = '>';
+                for (std::uint8_t i = 0; i < pr.nP; ++i) {
+                    if (i != 0) *out++ = ',';
+                    auto [ptr, ec] = std::to_chars(out, stackLabel + sizeof(stackLabel), pr.p[i]);
+                    if (ec == std::errc()) out = ptr;
+                }
+                rxnLabel.assign(stackLabel, static_cast<std::size_t>(out - stackLabel));
+            } else {
+                rxnLabel.reserve(ruleLabel_.size() + 24);
+                rxnLabel += ruleLabel_;
+                rxnLabel.push_back('|');
+                char numBuf[24];
+                for (std::uint8_t i = 0; i < pr.nR; ++i) {
+                    if (i != 0) rxnLabel.push_back(',');
+                    auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), sortedR[i]);
+                    if (ec == std::errc()) rxnLabel.append(numBuf, ptr);
+                }
+                rxnLabel += "->";
+                for (std::uint8_t i = 0; i < pr.nP; ++i) {
+                    if (i != 0) rxnLabel.push_back(',');
+                    auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), pr.p[i]);
+                    if (ec == std::errc()) rxnLabel.append(numBuf, ptr);
+                }
             }
             const std::string& rateStr =
                 (pr.localRateId == 0)
@@ -675,7 +733,7 @@ public:
                     rateStr,
                     pr.factor,
                     ruleName_,
-                    rateExpression_,
+                    sharedRateExpression_,
                     std::nullopt,
                     false,
                     false,
@@ -747,10 +805,70 @@ private:
         double factor = 0.0;
     };
 
+    struct FlatPendingRxnMap {
+        struct Slot {
+            PendingRxnKey key;
+            std::uint32_t value = 0;
+            std::uint32_t epoch = 0;
+        };
+
+        void clear() noexcept {
+            count_ = 0;
+            ++epoch_;
+            if (epoch_ == 0) {
+                for (auto& s : slots_) s.epoch = 0;
+                epoch_ = 1;
+            }
+        }
+
+        // Returns {index, inserted}.
+        std::pair<std::size_t, bool> emplace(const PendingRxnKey& key, std::size_t newVal) {
+            if (slots_.empty() || (count_ + 1) * 10 >= slots_.size() * 7) {
+                grow();
+            }
+            const std::size_t mask = slots_.size() - 1;
+            std::size_t pos = PendingRxnKeyHash{}(key) & mask;
+            while (slots_[pos].epoch == epoch_) {
+                if (slots_[pos].key == key) {
+                    return {static_cast<std::size_t>(slots_[pos].value), false};
+                }
+                pos = (pos + 1) & mask;
+            }
+            slots_[pos].key = key;
+            slots_[pos].value = static_cast<std::uint32_t>(newVal);
+            slots_[pos].epoch = epoch_;
+            ++count_;
+            return {newVal, true};
+        }
+
+    private:
+        void grow() {
+            const std::size_t newCap = slots_.empty() ? 64 : slots_.size() * 2;
+            std::vector<Slot> next(newCap);
+            const std::size_t mask = newCap - 1;
+            const std::uint32_t ep = epoch_;
+            for (const auto& s : slots_) {
+                if (s.epoch != ep) continue;
+                std::size_t pos = PendingRxnKeyHash{}(s.key) & mask;
+                while (next[pos].epoch == ep) pos = (pos + 1) & mask;
+                next[pos] = s;
+            }
+            slots_.swap(next);
+        }
+
+        std::vector<Slot> slots_;
+        std::size_t count_ = 0;
+        std::uint32_t epoch_ = 1;
+    };
+
     std::string ruleName_;
     std::string ruleLabel_;
     std::string rateLawStr_;
+    std::uint64_t rateLawHash_ = 0;
+    bool rateLawHashReady_ = false;
+    bool ratePreservesOriginRule_ = false;
     ast::Expression rateExpression_;
+    std::shared_ptr<const std::optional<ast::Expression>> sharedRateExpression_;
     bool pruneZeroRates_ = false;
     bool hasTotalRate_ = false;
     bool reactantsSymmetric_ = false;
@@ -783,7 +901,7 @@ private:
     std::vector<CompactSpecies> scratchComps_;
     std::array<CanonKey, 2> scratchCanonKeys_;
     std::vector<PendingRxn> pendingRxns_;
-    std::unordered_map<PendingRxnKey, std::size_t, PendingRxnKeyHash> pendingRxnMap_;
+    FlatPendingRxnMap pendingRxnMap_;
 
     static bool exprUsesFunctionProduct(const compile::ResolvedExpression& expression,
                                         const compile::CompiledModel& model,
@@ -1910,16 +2028,30 @@ private:
                 prodIdx[k] = *resolvedIdx[k];
                 continue;
             }
-            std::string exact;
-            const auto existing = speciesList.findExact(*materialized[k], exact);
-            std::size_t pIdx = 0;
-            if (existing.has_value()) {
-                pIdx = *existing;
-            } else {
-                if (!useCanonDedup) {
-                    materialized[k]->getSpeciesGraph().canonicalLabel();
+            // If k == 0 inserted a brand-new species above, a symmetric second
+            // product (e.g. A.A -> A + A) may match it in byCanonKey_ now.
+            if (k > 0 && useCanonDedup && hasCanonKey[k] && !resolvedIdx[0].has_value()) {
+                if (const auto hit = speciesIndex.findByCanonKey(scratchCanonKeys_[k]);
+                    hit.has_value()) {
+                    prodIdx[k] = *hit;
+                    continue;
                 }
-                pIdx = speciesList.addWithExactKey(std::move(*materialized[k]), std::move(exact)).first;
+            }
+            std::size_t pIdx = 0;
+            if (useCanonDedup && hasCanonKey[k] &&
+                speciesIndex.allSpeciesCompactValid(speciesList.size())) {
+                pIdx = speciesList.addKnownUnique(std::move(*materialized[k]));
+            } else {
+                std::string exact;
+                const auto existing = speciesList.findExact(*materialized[k], exact);
+                if (existing.has_value()) {
+                    pIdx = *existing;
+                } else {
+                    if (!useCanonDedup) {
+                        materialized[k]->getSpeciesGraph().canonicalLabel();
+                    }
+                    pIdx = speciesList.addWithExactKey(std::move(*materialized[k]), std::move(exact)).first;
+                }
             }
             if (useCanonDedup) {
                 speciesIndex.registerSpecies(pIdx, scratchComps_[k], scratchCanonKeys_[k],
@@ -1948,7 +2080,7 @@ private:
                            : combineBinaryLocalRateIds(embs[0]->localRateId, embs[1]->localRateId));
 
         PendingRxnKey key{sr0, sr1, sp0, sp1, rxnLocalRateId, nR, static_cast<std::uint8_t>(nProds)};
-        auto [it, inserted] = pendingRxnMap_.emplace(key, pendingRxns_.size());
+        auto [existingIdx, inserted] = pendingRxnMap_.emplace(key, pendingRxns_.size());
         if (inserted) {
             PendingRxn pr;
             pr.r = reactantIndices;
@@ -1959,7 +2091,7 @@ private:
             pr.factor = factor;
             pendingRxns_.push_back(pr);
         } else {
-            pendingRxns_[it->second].factor += factor;
+            pendingRxns_[existingIdx].factor += factor;
         }
     }
 

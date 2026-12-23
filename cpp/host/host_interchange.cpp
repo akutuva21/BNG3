@@ -64,17 +64,24 @@ namespace {
 
 static constexpr const char* kModuleName = "bng3_interchange";
 
+using bng::host::HandleMap;
 using bng::host::HostBuffer;
+using bng::host::HostResponse;
 using bng::host::JsonParser;
 using bng::host::JsonValue;
 using bng::host::JsonWriter;
+using bng::host::ResponseStore;
 using bng::host::getField;
 using bng::host::getOptionalBool;
 using bng::host::getOptionalFiniteNumber;
 using bng::host::getOptionalNumberArray;
 using bng::host::getOptionalString;
 using bng::host::getOptionalStringArray;
+using bng::host::getOptionalStringPtr;
+using bng::host::jsonDouble;
 using bng::host::jsonString;
+using bng::host::makeJsonResponse;
+using bng::host::makeStaticJsonResponse;
 
 std::map<std::string, double> parseNumericMap(const JsonValue* val) {
     std::map<std::string, double> out;
@@ -98,18 +105,14 @@ std::string lowercaseCopy(std::string s) {
 // Handle / Context bookkeeping
 // ---------------------------------------------------------------------------
 
-struct ResponseObject {
-    std::vector<HostBuffer> buffers;
-};
-
 struct HostContext {
     uint32_t nextHandle = 1;
-    std::unordered_map<uint32_t, std::unique_ptr<ResponseObject>> responses;
+    ResponseStore responses;
 };
 
 struct ContextRegistry {
     uint32_t nextCtx = 1;
-    std::unordered_map<uint32_t, std::unique_ptr<HostContext>> contexts;
+    HandleMap<HostContext> contexts;
 };
 
 ContextRegistry& registry() {
@@ -118,17 +121,17 @@ ContextRegistry& registry() {
 }
 
 HostContext* findContext(uint32_t ctx) {
-    auto it = registry().contexts.find(ctx);
-    return it == registry().contexts.end() ? nullptr : it->second.get();
+    if (ctx == 0) return nullptr;
+    return registry().contexts.find(ctx);
 }
 
-uint32_t storeResponse(HostContext& ctx, std::unique_ptr<ResponseObject> resp) {
+uint32_t storeResponse(HostContext& ctx, HostResponse resp) {
     uint32_t h = 0;
     do {
         h = ctx.nextHandle++;
         if (h == 0) h = ctx.nextHandle++;
-    } while (ctx.responses.find(h) != ctx.responses.end());
-    ctx.responses.emplace(h, std::move(resp));
+    } while (ctx.responses.contains(h));
+    ctx.responses.insert(h, std::move(resp));
     return h;
 }
 
@@ -197,19 +200,7 @@ std::string buildErrorJson(const std::string& op,
     oss << ",\"provenance\":";
     appendProvenanceJson(oss, prov);
     oss << "}";
-    return oss.str();
-}
-
-std::unique_ptr<ResponseObject> makeJsonResponse(std::string jsonStr) {
-    auto resp = std::make_unique<ResponseObject>();
-    resp->buffers.push_back(HostBuffer::fromString(std::move(jsonStr)));
-    return resp;
-}
-
-std::unique_ptr<ResponseObject> makeStaticJsonResponse(std::string_view jsonStr) {
-    auto resp = std::make_unique<ResponseObject>();
-    resp->buffers.push_back(HostBuffer::fromStatic(jsonStr));
-    return resp;
+    return oss.takeString();
 }
 
 // ---------------------------------------------------------------------------
@@ -379,7 +370,7 @@ std::string findFirstWarningMessage(const std::vector<bng::atomizer::SBMLImportW
 // Operation handlers
 // ---------------------------------------------------------------------------
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleHello() {
+BNG_HOST_NOINLINE HostResponse handleHello() {
     static const std::string cachedHello = []() {
         Provenance prov;
         JsonWriter oss(512);
@@ -416,16 +407,18 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleHello() {
     return makeStaticJsonResponse(cachedHello);
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSbmlToBngl(const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleSbmlToBngl(const JsonValue& req) {
     Provenance prov;
-    std::string sbmlXml;
-    if (!getOptionalString(req, "sbml_xml", sbmlXml) || sbmlXml.empty()) {
+    const std::string* sbmlXmlPtr = getOptionalStringPtr(req, "sbml_xml");
+    if (!sbmlXmlPtr || sbmlXmlPtr->empty()) {
         return makeJsonResponse(buildErrorJson(
             "sbml_to_bngl", "failed", "transport", "MISSING_SBML_XML",
             "sbml_to_bngl requires non-empty string 'sbml_xml'", prov));
     }
+    const std::string& sbmlXml = *sbmlXmlPtr;
 
-    bng::atomizer::AtomizerOptions atomOpts = bng::atomizer::default_atomizer_options();
+    bng::atomizer::AtomizerOptions atomOpts;
+    atomOpts.shared_naming_conventions = &bng::atomizer::default_naming_conventions_ref();
     atomOpts.quiet_mode = true;
     atomOpts.source_path = std::nullopt;
     std::string sourceName = "model.sbml";
@@ -525,21 +518,20 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleSbmlToBngl(const JsonVal
     appendProvenanceJson(oss, prov);
     oss << "}";
 
-    auto resp = std::make_unique<ResponseObject>();
-    resp->buffers.reserve(2);
-    resp->buffers.push_back(oss.takeHostBuffer());
-    resp->buffers.push_back(HostBuffer::fromString(std::move(bnglOut)));
+    HostResponse resp(oss.takeHostBuffer());
+    resp.pushBuffer(HostBuffer::fromString(std::move(bnglOut)));
     return resp;
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleBnglToExport(const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleBnglToExport(const JsonValue& req) {
     Provenance prov;
-    std::string bnglSource;
-    if (!getOptionalString(req, "bngl_source", bnglSource) || bnglSource.empty()) {
+    const std::string* bnglSourcePtr = getOptionalStringPtr(req, "bngl_source");
+    if (!bnglSourcePtr || bnglSourcePtr->empty()) {
         return makeJsonResponse(buildErrorJson(
             "bngl_to_export", "failed", "transport", "MISSING_BNGL_SOURCE",
             "bngl_to_export requires non-empty string 'bngl_source'", prov));
     }
+    const std::string& bnglSource = *bnglSourcePtr;
     std::string format;
     if (!getOptionalString(req, "format", format) || format.empty()) {
         return makeJsonResponse(buildErrorJson(
@@ -741,10 +733,8 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleBnglToExport(const JsonV
         appendProvenanceJson(oss, prov);
         oss << "}";
 
-        auto resp = std::make_unique<ResponseObject>();
-        resp->buffers.reserve(2);
-        resp->buffers.push_back(oss.takeHostBuffer());
-        resp->buffers.push_back(HostBuffer::fromString(std::move(text)));
+        HostResponse resp(oss.takeHostBuffer());
+        resp.pushBuffer(HostBuffer::fromString(std::move(text)));
         return resp;
     } catch (const std::exception& ex) {
         const std::string msg = ex.what();
@@ -757,7 +747,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleBnglToExport(const JsonV
     }
 }
 
-BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleAnalyze(const JsonValue& req) {
+BNG_HOST_NOINLINE HostResponse handleAnalyze(const JsonValue& req) {
     Provenance prov;
     std::string analysis;
     if (!getOptionalString(req, "analysis", analysis) || analysis.empty()) {
@@ -767,8 +757,8 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleAnalyze(const JsonValue&
     }
     analysis = lowercaseCopy(analysis);
 
-    std::string bnglSource;
-    const bool hasBngl = getOptionalString(req, "bngl_source", bnglSource) && !bnglSource.empty();
+    const std::string* bnglSourcePtr = getOptionalStringPtr(req, "bngl_source");
+    const bool hasBngl = bnglSourcePtr != nullptr && !bnglSourcePtr->empty();
     const JsonValue* optsObj = getField(req, "options");
     bng::actions::InMemoryExecutionOptions execOpts;
     execOpts.failClosedOnHostFs = true;
@@ -778,7 +768,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleAnalyze(const JsonValue&
             throw std::runtime_error(
                 "MISSING_BNGL_SOURCE: analysis '" + analysis + "' requires 'bngl_source'");
         }
-        return parseAndApplyOverrides(bnglSource, req, ensureNet, execOpts);
+        return parseAndApplyOverrides(*bnglSourcePtr, req, ensureNet, execOpts);
     };
 
     try {
@@ -1035,7 +1025,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleAnalyze(const JsonValue&
                 lnaOss << "], \"timePoints\": [";
                 for (std::size_t i = 0; i < tc.timePoints.size(); ++i) {
                     if (i > 0) lnaOss << ", ";
-                    lnaOss << bng::io::formatJsonDouble(tc.timePoints[i]);
+                    lnaOss << jsonDouble(tc.timePoints[i]);
                 }
                 const auto appendMat2D = [&](const char* key,
                                              const std::vector<std::vector<double>>& mat) {
@@ -1045,7 +1035,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleAnalyze(const JsonValue&
                         lnaOss << "[";
                         for (std::size_t c = 0; c < mat[r].size(); ++c) {
                             if (c > 0) lnaOss << ", ";
-                            lnaOss << bng::io::formatJsonDouble(mat[r][c]);
+                            lnaOss << jsonDouble(mat[r][c]);
                         }
                         lnaOss << "]";
                     }
@@ -1054,7 +1044,7 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleAnalyze(const JsonValue&
                 appendMat2D("variances", tc.variances);
                 appendMat2D("fano", tc.fano);
                 lnaOss << "]}";
-                resultJson = lnaOss.str();
+                resultJson = lnaOss.takeString();
             } else {
                 resultJson = bng::analysis::LnaAnalyzer::analyzeSteadyState(
                                  *pm.model, *pm.exec->state().network, opts)
@@ -1678,10 +1668,8 @@ BNG_HOST_NOINLINE std::unique_ptr<ResponseObject> handleAnalyze(const JsonValue&
         appendProvenanceJson(oss, prov);
         oss << "}";
 
-        auto resp = std::make_unique<ResponseObject>();
-        resp->buffers.reserve(2);
-        resp->buffers.push_back(oss.takeHostBuffer());
-        resp->buffers.push_back(HostBuffer::fromString(std::move(resultJson)));
+        HostResponse resp(oss.takeHostBuffer());
+        resp.pushBuffer(HostBuffer::fromString(std::move(resultJson)));
         return resp;
     } catch (const std::exception& ex) {
         const std::string msg = ex.what();
@@ -1713,8 +1701,8 @@ BNG_HOST_EXPORT uint32_t bng_host_open(void) {
     do {
         id = reg.nextCtx++;
         if (id == 0) id = reg.nextCtx++;
-    } while (reg.contexts.find(id) != reg.contexts.end());
-    reg.contexts.emplace(id, std::move(ctx));
+    } while (reg.contexts.contains(id));
+    reg.contexts.insert(id, std::move(ctx));
     return id;
 }
 
@@ -1743,16 +1731,17 @@ BNG_HOST_EXPORT int32_t bng_host_call(uint32_t ctx,
             return BNG_HOST_OK;
         }
 
-        std::string op;
-        if (!getOptionalString(parsed, "op", op) || op.empty()) {
+        const std::string* opPtr = getOptionalStringPtr(parsed, "op");
+        if (!opPtr || opPtr->empty()) {
             auto resp = makeJsonResponse(buildErrorJson(
                 "", "failed", "transport", "MISSING_OP",
                 "Request JSON must include non-empty string 'op'", baseProv));
             *out_resp_handle = storeResponse(*context, std::move(resp));
             return BNG_HOST_OK;
         }
+        const std::string& op = *opPtr;
 
-        std::unique_ptr<ResponseObject> resp;
+        HostResponse resp;
         if (op == "hello") {
             resp = handleHello();
         } else if (op == "sbml_to_bngl") {
@@ -1787,14 +1776,14 @@ BNG_HOST_EXPORT int32_t bng_host_buffer_size(uint32_t ctx,
     *out_bytes = 0;
     HostContext* context = findContext(ctx);
     if (!context) return BNG_HOST_ERR_INVALID_CTX;
-    auto it = context->responses.find(resp_handle);
-    if (it == context->responses.end()) return BNG_HOST_ERR_INVALID_HANDLE;
-    const auto& bufs = it->second->buffers;
-    if (buf_idx >= bufs.size()) return BNG_HOST_ERR_INVALID_BUFFER;
-    if (bufs[buf_idx].size() > std::numeric_limits<uint32_t>::max()) {
+    const HostResponse* resp = context->responses.find(resp_handle);
+    if (!resp) return BNG_HOST_ERR_INVALID_HANDLE;
+    if (buf_idx >= resp->bufferCount()) return BNG_HOST_ERR_INVALID_BUFFER;
+    const std::size_t sz = resp->bufferAt(buf_idx).size();
+    if (sz > std::numeric_limits<uint32_t>::max()) {
         return BNG_HOST_ERR_OUT_OF_RANGE;
     }
-    *out_bytes = static_cast<uint32_t>(bufs[buf_idx].size());
+    *out_bytes = static_cast<uint32_t>(sz);
     return BNG_HOST_OK;
 }
 
@@ -1806,11 +1795,10 @@ BNG_HOST_EXPORT int32_t bng_host_copy(uint32_t ctx,
                                       uint32_t n) {
     HostContext* context = findContext(ctx);
     if (!context) return BNG_HOST_ERR_INVALID_CTX;
-    auto it = context->responses.find(resp_handle);
-    if (it == context->responses.end()) return BNG_HOST_ERR_INVALID_HANDLE;
-    const auto& bufs = it->second->buffers;
-    if (buf_idx >= bufs.size()) return BNG_HOST_ERR_INVALID_BUFFER;
-    const auto& src = bufs[buf_idx];
+    const HostResponse* resp = context->responses.find(resp_handle);
+    if (!resp) return BNG_HOST_ERR_INVALID_HANDLE;
+    if (buf_idx >= resp->bufferCount()) return BNG_HOST_ERR_INVALID_BUFFER;
+    const auto& src = resp->bufferAt(buf_idx);
     const uint64_t end = static_cast<uint64_t>(offset) + static_cast<uint64_t>(n);
     if (end > src.size()) return BNG_HOST_ERR_OUT_OF_RANGE;
     if (n > 0) {
@@ -1823,7 +1811,7 @@ BNG_HOST_EXPORT int32_t bng_host_copy(uint32_t ctx,
 BNG_HOST_EXPORT int32_t bng_host_release(uint32_t ctx, uint32_t handle) {
     HostContext* context = findContext(ctx);
     if (!context) return BNG_HOST_ERR_INVALID_CTX;
-    if (context->responses.erase(handle) > 0) return BNG_HOST_OK;
+    if (context->responses.erase(handle)) return BNG_HOST_OK;
     return BNG_HOST_ERR_INVALID_HANDLE;
 }
 

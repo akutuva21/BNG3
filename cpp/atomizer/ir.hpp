@@ -535,6 +535,7 @@ struct AtomizerOptions {
     bool annotation = false;
     bool atomize = false;
     NamingConventions naming_conventions;
+    const NamingConventions* shared_naming_conventions = nullptr;
     bool quiet_mode = false;
     std::string log_level = "WARNING";
     std::string actions;
@@ -598,6 +599,7 @@ const std::set<std::string>& bngl_lexer_keywords();
 bool is_bngl_lexer_keyword(std::string_view token);
 std::string standardize_name(std::string_view value);
 bool is_ghost_empty_set(std::string_view species_id, const SBMLModel* model = nullptr);
+const NamingConventions& default_naming_conventions_ref();
 NamingConventions default_naming_conventions();
 AtomizerOptions default_atomizer_options();
 AtomizeSpeciesOptions default_atomize_species_options();

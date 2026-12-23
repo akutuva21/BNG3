@@ -196,6 +196,8 @@ struct RuntimeObservable {
   std::optional<std::size_t> inputMoleculeOccurrence;
   std::vector<ast::SpeciesGraph> patterns;
   std::vector<std::size_t> patternAutomorphisms;
+  std::vector<std::string> patternRelations;
+  std::vector<int> patternQuantities;
   std::optional<ast::SpeciesGraph> scopePattern;
 };
 
@@ -210,9 +212,15 @@ std::size_t evaluateRuntimeObservableCount(
             ? core::countPatternMatches(pattern, species)
             : core::countPatternMatchesForScopedMolecule(pattern, species, scopedMolecule);
         if (observable.isSpeciesObservable) {
-            if (raw > 0) {
+            const std::string& relation = observable.patternRelations[idx];
+            const int quantity = observable.patternQuantities[idx];
+            const bool matches = compile::observablePatternCountMatches(
+                raw, relation, quantity);
+            if (matches) {
                 ++count;
-                if (observable.speciesCountUnique) break;
+            }
+            if (observable.speciesCountUnique && (!relation.empty() || matches)) {
+                break;
             }
         } else if (observable.moleculesCountUnique &&
                    observable.scopeKind == compile::LocalScopeKind::Species) {
@@ -342,17 +350,9 @@ std::vector<RuntimeObservable> lowerLocalObservableDependencies(
     }
     runtime.patterns.reserve(observable->terms.size());
     runtime.patternAutomorphisms.reserve(observable->terms.size());
+    runtime.patternRelations.reserve(observable->terms.size());
+    runtime.patternQuantities.reserve(observable->terms.size());
         for (const auto& term : observable->terms) {
-            // Local functions evaluate ordinary pattern counts. Stoichiometric
-            // comparison terms (R==2, R>=3, ...) require separate boolean/count
-            // semantics and must not silently collapse to raw embedding counts.
-            if (!term.relation.empty()) {
-                throw std::runtime_error(
-                    "network local function observable '" + observable->name +
-                    "' uses stoichiometric relation '" + term.relation +
-                    "', which is not yet representable by the compiled network "
-                    "local-rate fingerprint");
-            }
             auto lowered = compile::lowerPatternToSpeciesGraph(term.pattern, context);
             std::size_t automorphisms = 1;
             if (!runtime.isSpeciesObservable && runtime.moleculesCountUnique &&
@@ -367,6 +367,8 @@ std::vector<RuntimeObservable> lowerLocalObservableDependencies(
             }
             runtime.patterns.push_back(std::move(lowered));
             runtime.patternAutomorphisms.push_back(automorphisms);
+            runtime.patternRelations.push_back(term.relation);
+            runtime.patternQuantities.push_back(term.quantity);
         }
         result.push_back(std::move(runtime));
     }
@@ -1561,14 +1563,11 @@ struct NetworkRulePlan::Impl {
                           !compiledRule.delayExpression().has_value() &&
                           !compiledRule.resolvedDelayExpression().has_value() &&
                           !compiledRule.hasDrivingWork()),
-          directUnaryStateChange(qualifiesDirectUnaryStateChange(
-              compiledRule, direction, model)),
-          directUnaryDeletion(!directSynthesis && !directUnaryStateChange &&
+          directUnaryStateChange(false),
+          directUnaryDeletion(!directSynthesis &&
               qualifiesDirectUnaryDeletion(compiledRule, direction, model)),
-          directBinaryBinding(!directSynthesis && !directUnaryStateChange && !directUnaryDeletion &&
-              qualifiesDirectBinaryBinding(compiledRule, direction, model)),
-          directBinaryUnbinding(!directSynthesis && !directUnaryStateChange && !directUnaryDeletion && !directBinaryBinding &&
-              qualifiesDirectBinaryUnbinding(compiledRule, direction, model)),
+          directBinaryBinding(false),
+          directBinaryUnbinding(false),
           filters(lowerFilters(direction, context)),
           localObservables(lowerLocalObservableDependencies(
             compiledRule, direction, model, context, reverseDirection)),
@@ -1579,6 +1578,28 @@ struct NetworkRulePlan::Impl {
           return expressionUsesFunctionProduct(
               direction.rateLaw->resolvedExpression(), model, activeFunctions);
         }()) {
+        if (!directSynthesis && !directUnaryDeletion) {
+            if (!pruneZeroRates) {
+                const CompiledModelSchema* schemaPtr = sharedSchema;
+                std::optional<CompiledModelSchema> localSchema;
+                if (schemaPtr == nullptr) {
+                    localSchema.emplace(model, context);
+                    schemaPtr = &*localSchema;
+                }
+                compiledComplex = CompiledComplexRule::tryCompile(
+                    compiledRule, direction, model, *schemaPtr, name,
+                    reverseDirection, pruneZeroRates,
+                    /*allowBimolecular=*/true, /*allowDuplicateSites=*/true);
+            }
+            if (!compiledComplex.has_value()) {
+                directUnaryStateChange = qualifiesDirectUnaryStateChange(
+                    compiledRule, direction, model);
+                directBinaryBinding = !directUnaryStateChange &&
+                    qualifiesDirectBinaryBinding(compiledRule, direction, model);
+                directBinaryUnbinding = !directUnaryStateChange && !directBinaryBinding &&
+                    qualifiesDirectBinaryUnbinding(compiledRule, direction, model);
+            }
+        }
         if (directSynthesis) {
             synthesisProducts.reserve(direction.productPatterns.size());
             for (const auto& pattern : direction.productPatterns) {
@@ -1671,7 +1692,7 @@ struct NetworkRulePlan::Impl {
                     compile::lowerResolvedExpressionToAst(resolved, model);
                 directRateLaw = directRateExpression->toString();
             }
-        } else {
+        } else if (!compiledComplex.has_value()) {
             const CompiledModelSchema* schemaPtr = sharedSchema;
             std::optional<CompiledModelSchema> localSchema;
             if (schemaPtr == nullptr) {

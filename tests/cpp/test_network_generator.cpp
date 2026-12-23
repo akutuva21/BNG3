@@ -544,4 +544,76 @@ TEST_CASE("RxnList open-addressed fast table grows, deduplicates, and preserves 
         "r_tri_dup", {2, 0, 1}, {3}, "kf", 1.5, "RuleTri")));
     REQUIRE(rxns.size() == 103);
     REQUIRE(rxns.all()[102].getFactor() == 2.5);
+
+    // Pre-reserve, distinct rateLaw with identical stoichiometry, shared rateExpression,
+    // and lazy originRuleNames_ population.
+    rxns.reserve(256);
+    auto sharedExpr = std::make_shared<const std::optional<bng::ast::Expression>>(
+        bng::ast::Expression::identifier("kf_other"));
+    REQUIRE(rxns.add(bng::ast::Rxn(
+        "r0_diff_rate", {0, 1}, {2}, "kf_other", 1.0, "RuleC", sharedExpr)));
+    REQUIRE(rxns.size() == 104);
+    REQUIRE(rxns.all()[103].getRateExpression().has_value());
+    REQUIRE(rxns.all()[103].getRateExpression()->name() == "kf_other");
+    REQUIRE(rxns.all()[103].getOriginRuleComment() == "RuleC");
+    REQUIRE(rxns.all()[103].getOriginRuleNames().size() == 1);
+    REQUIRE(rxns.all()[103].getOriginRuleNames()[0] == "RuleC");
+    // Merged reaction 0 accumulated both RuleA and RuleB lazily.
+    REQUIRE(rxns.all()[0].getOriginRuleComment() == "RuleA,RuleB");
+    REQUIRE(rxns.all()[0].getOriginRuleNames().size() == 2);
+
+    // addCompiled must deduplicate seamlessly with reactions previously added via add(),
+    // drop null reactions, and preserve distinct totalRate flags.
+    const std::string kf = "kf";
+    const std::uint64_t kfHash = bng::ast::RxnList::hashRateLaw(kf);
+    REQUIRE_FALSE(rxns.addCompiled(
+        {1, 0}, 2, {2, 0}, 1, "R_comp", kf, kfHash, 0.5, "RuleD", sharedExpr, false));
+    REQUIRE(rxns.size() == 104);
+    REQUIRE(rxns.all()[0].getFactor() == 4.0);
+    REQUIRE(rxns.all()[0].getOriginRuleComment() == "RuleA,RuleB,RuleD");
+
+    // Null reaction (identical reactant and product multiset) must be dropped.
+    REQUIRE_FALSE(rxns.addCompiled(
+        {5, 6}, 2, {6, 5}, 2, "R_null", kf, kfHash, 1.0, "RuleNull", sharedExpr, false));
+    REQUIRE(rxns.size() == 104);
+
+    // New compiled reaction inserts cleanly with exact label and shared expression.
+    REQUIRE(rxns.addCompiled(
+        {300, 200}, 2, {400, 0}, 1, "R_new", kf, kfHash, 2.0, "RuleNew", sharedExpr, true));
+    REQUIRE(rxns.size() == 105);
+    REQUIRE(rxns.all()[104].getLabel() == "R_new|200,300->400");
+    REQUIRE(rxns.all()[104].isTotalRate());
+    REQUIRE(rxns.all()[104].getFactor() == 2.0);
+}
+
+TEST_CASE("SpeciesList::addKnownUnique lazily backfills indices on lookup and dedup") {
+    BNGcore::EntityType typeA("A", BNGcore::ENTITY_NODE_TYPE, BNGcore::NULL_STATE_TYPE);
+    BNGcore::EntityType typeB("B", BNGcore::ENTITY_NODE_TYPE, BNGcore::NULL_STATE_TYPE);
+
+    auto makeMonomer = [](const BNGcore::EntityType& t) {
+        BNGcore::PatternGraph pg;
+        pg.add_node(new BNGcore::Node(t));
+        return bng::ast::Species(bng::ast::SpeciesGraph(std::move(pg), ""), 0.0, false, "");
+    };
+
+    bng::ast::SpeciesList list;
+    const std::size_t idxA = list.addKnownUnique(makeMonomer(typeA));
+    const std::size_t idxB = list.addKnownUnique(makeMonomer(typeB));
+    REQUIRE(idxA == 0);
+    REQUIRE(idxB == 1);
+    REQUIRE(list.size() == 2);
+
+    // Subsequent findExact, add, and label queries must transparently backfill and deduplicate.
+    std::string exactA;
+    const auto foundA = list.findExact(makeMonomer(typeA), exactA);
+    REQUIRE(foundA.has_value());
+    REQUIRE(*foundA == idxA);
+
+    const auto [dupB, insertedB] = list.add(makeMonomer(typeB));
+    REQUIRE_FALSE(insertedB);
+    REQUIRE(dupB == idxB);
+
+    const std::string labelA = list.get(idxA).getSpeciesGraph().canonicalLabel();
+    REQUIRE(list.containsLabel(labelA));
+    REQUIRE(list.indexOfLabel(labelA) == idxA);
 }

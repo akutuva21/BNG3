@@ -180,16 +180,17 @@ std::vector<std::pair<std::string, std::string>> compute_native_algebraic_rules(
 }
 
 void populate_common_result_metadata(AtomizerResult& result,
-                                     const SBMLModel& model,
+                                     SBMLModel& model,
                                      const CoreSCT& sct,
                                      const AtomizerOptions& options,
-                                     const BNGLGenerationResult& gen) {
+                                     BNGLGenerationResult& gen,
+                                     bool move_model) {
     result.success = true;
-    result.bngl = gen.bngl;
+    result.bngl = std::move(gen.bngl);
 
     result.observable_map.reserve(gen.observable_map.size());
-    for (const auto& [k, v] : gen.observable_map) {
-        result.observable_map.emplace_back(k, v);
+    for (auto& [k, v] : gen.observable_map) {
+        result.observable_map.emplace_back(k, std::move(v));
     }
 
     result.reaction_rate_functions.reserve(model.reaction_rate_functions.size());
@@ -218,7 +219,11 @@ void populate_common_result_metadata(AtomizerResult& result,
 
     result.source_metadata_payload = source_metadata_payload(model);
     result.package_metadata_json = model.package_metadata_json;
-    result.model = model;
+    if (move_model) {
+        result.model = std::move(model);
+    } else {
+        result.model = model;
+    }
     result.sct = to_ir_sct(sct);
     if (options.atomize) {
         result.structural_inference = structural_report(sct);
@@ -251,6 +256,12 @@ void Atomizer::clear() {
 
 AtomizerResult Atomizer::atomize(const std::string& sbml_xml,
                                  const std::optional<std::string>& source_path) {
+    return atomize_impl(sbml_xml, source_path, /*move_model=*/false);
+}
+
+AtomizerResult Atomizer::atomize_impl(const std::string& sbml_xml,
+                                      const std::optional<std::string>& source_path,
+                                      bool move_model) {
     AtomizerResult result;
     try {
         if (std::isnan(options_.t_end) || options_.t_end < 0.0) {
@@ -283,7 +294,7 @@ AtomizerResult Atomizer::atomize(const std::string& sbml_xml,
 
             BNGLGenerationResult gen =
                 generate_bngl(model, *sct_, molecule_types, seed_species, gen_opts);
-            populate_common_result_metadata(result, model, *sct_, options_, gen);
+            populate_common_result_metadata(result, model, *sct_, options_, gen, move_model);
             return result;
         }
 
@@ -292,7 +303,7 @@ AtomizerResult Atomizer::atomize(const std::string& sbml_xml,
             options_.use_id,
             options_.annotation,
             options_.atomize,
-            &options_.naming_conventions,
+            resolved_naming(),
             &model.import_warnings);
         int disambiguated = disambiguate_colliding_species(built_sct, model, options_.atomize);
         if (disambiguated > 0) {
@@ -316,7 +327,7 @@ AtomizerResult Atomizer::atomize(const std::string& sbml_xml,
 
         BNGLGenerationResult gen =
             generate_bngl(model, *sct_, molecule_types, seed_species, gen_opts);
-        populate_common_result_metadata(result, model, *sct_, options_, gen);
+        populate_common_result_metadata(result, model, *sct_, options_, gen, move_model);
         return result;
     } catch (const std::exception& exc) {
         result.success = false;
@@ -367,7 +378,7 @@ AtomizerResult Atomizer::full_atomization(const std::string& sbml_xml) {
 
 AtomizerResult atomize_sbml(const std::string& sbml_xml, const AtomizerOptions& options) {
     Atomizer atomizer(options);
-    return atomizer.atomize(sbml_xml);
+    return atomizer.atomize_impl(sbml_xml, std::nullopt, /*move_model=*/true);
 }
 
 AtomizerResult atomize_archive(std::span<const uint8_t> archive_bytes,

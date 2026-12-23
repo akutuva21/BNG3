@@ -16,6 +16,8 @@
 #include "io/NetReader.hpp"
 #include "io/XmlWriter.hpp"
 #include "parser/ParseBngl.hpp"
+#include <antlr4-runtime.h>
+#include "BNGLexer.h"
 
 TEST_CASE("BNGL observable species-count patterns allow empty parentheses") {
     const std::string source = R"BNGL(
@@ -914,4 +916,60 @@ begin reaction rules
 end reaction rules
 end model
 )BNGL"));
+}
+
+TEST_CASE("keyword identifier normalization matches BNGLexer vocabulary") {
+    const auto isIdent = [](std::string_view s) {
+        if (s.empty()) return false;
+        const auto isStart = [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        };
+        const auto isCont = [&](char c) {
+            return isStart(c) || (c >= '0' && c <= '9');
+        };
+        if (!isStart(s[0])) return false;
+        for (std::size_t i = 1; i < s.size(); ++i) {
+            if (!isCont(s[i])) return false;
+        }
+        return true;
+    };
+
+    const auto lexesAsPlainString = [](const std::string& ident) {
+        antlr4::ANTLRInputStream input(ident);
+        BNGLexer lexer(&input);
+        lexer.removeErrorListeners();
+        auto tok = lexer.nextToken();
+        if (!tok || tok->getType() != BNGLexer::STRING) return false;
+        auto eofTok = lexer.nextToken();
+        return eofTok && eofTok->getType() == antlr4::Token::EOF;
+    };
+
+    antlr4::ANTLRInputStream dummyInput("");
+    BNGLexer vocabLexer(&dummyInput);
+    const auto& vocab = vocabLexer.getVocabulary();
+    std::vector<std::string> candidates = {
+        "molecule", "Molecule", "molecules", "Molecules",
+        "species", "Species", "reaction", "reactions",
+        "generate_network", "max_agg",
+        "A", "B", "EGFR", "k_on", "Model", "Begin", "End", "Time", "Max", "Min",
+        "_foo", "_pi", "_e", "S1", "X0",
+    };
+    const std::size_t maxType = vocab.getMaxTokenType();
+    for (std::size_t t = 1; t <= maxType; ++t) {
+        const std::string_view lit = vocab.getLiteralName(t);
+        if (lit.size() >= 3 && lit.front() == '\'' && lit.back() == '\'') {
+            const std::string_view unquoted = lit.substr(1, lit.size() - 2);
+            if (isIdent(unquoted)) {
+                candidates.emplace_back(unquoted);
+            }
+        }
+    }
+
+    for (const auto& ident : candidates) {
+        const std::string normalized = bng::parser::normalizeSpeciesPatternForParser(ident + "()");
+        const bool expectedPlain = lexesAsPlainString(ident);
+        const bool actualPlain = (normalized == ident + "()");
+        INFO("ident=" << ident << " normalized=" << normalized);
+        CHECK(actualPlain == expectedPlain);
+    }
 }

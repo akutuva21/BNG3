@@ -3387,7 +3387,7 @@ std::vector<ReactionRule::EmbeddingResult> ReactionRule::findEmbeddingsForSpecie
     const auto& reactantPattern = reactantPatterns_.at(patternIndex);
     const auto& pattern = reactantPattern.getGraph();
     const auto& plan = patternCache_->reactantMatchPlans.at(patternIndex);
-    const bool debug = std::getenv("BNG_DEBUG_EMBEDDINGS") != nullptr;
+    static const bool debug = std::getenv("BNG_DEBUG_EMBEDDINGS") != nullptr;
 
     // Reuse epoch-stamped searched-species array to avoid O(speciesList.size())
     // allocation and zero-fill on every findEmbeddingsForSpecies call.
@@ -4032,7 +4032,7 @@ std::size_t ReactionRule::expandRule(
     }
 
     // --- Collect new species (not processed by THIS RULE in current iteration) ---
-    const bool debug = std::getenv("BNG_DEBUG_RULES") != nullptr;
+    static const bool debug = std::getenv("BNG_DEBUG_RULES") != nullptr;
     const bool isBimolecular = reactantPatterns_.size() >= 2;
 
     std::vector<std::size_t> newSpecies;

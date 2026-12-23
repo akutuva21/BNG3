@@ -157,7 +157,8 @@ std::vector<std::string> write_molecule_types(const std::vector<Molecule>& molec
 
 std::pair<std::unordered_map<std::string, double>, std::unordered_map<std::string, double>>
 _seed_symbol_values(const SBMLModel& model,
-                    const std::vector<CoreSeedSpeciesEntry>& seed_species);
+                    const std::vector<CoreSeedSpeciesEntry>& seed_species,
+                    const std::set<std::string>& algebraic_targets = {});
 
 WriteSeedSpeciesResult write_seed_species(
     const std::vector<CoreSeedSpeciesEntry>& seed_species,
