@@ -3033,4 +3033,42 @@ end model
         CHECK(net.species.get(0).getAmount() == Catch::Approx(15.0));
         REQUIRE(net.reactions.size() == 4);
     }
+
+    SECTION("Fast 2-node anchored local observables and count-tuple cache preserve exact local rates") {
+        // 3-molecule ring with 2 directional neighbor observables exercises evalFastAnchorTerm,
+        // packed localCountsCache_ hits/misses, and origin-preserving fastTable_ dedup.
+        auto model = parseModel(R"(
+begin model
+begin parameters
+  k0 1.0
+end parameters
+begin molecule types
+  M(l,r,sp~dn~up)
+end molecule types
+begin seed species
+  M(l!1,r!2,sp~dn).M(l!2,r!3,sp~dn).M(l!3,r!1,sp~dn) 1
+end seed species
+begin observables
+  Molecules leftUp  M(l!1).M(r!1,sp~up)
+  Molecules rightUp M(r!1).M(l!1,sp~up)
+end observables
+begin functions
+  flipRate(z) = k0 * (1 + leftUp(z) + 2 * rightUp(z))
+end functions
+begin reaction rules
+  flip: M%x(sp~dn) -> M%x(sp~up) flipRate(x)
+end reaction rules
+end model
+)");
+        REQUIRE(model != nullptr);
+        const auto net = engine::NetworkGenerator(*model).generateNative(10);
+        // 3-ring has 4 distinct species (0, 1, 2, 3 up) and 4 reactions:
+        // 0->1 (left=0,right=0, factor=3), 1->2 (left=1,right=0, factor=1; left=0,right=1, factor=1),
+        // 2->3 (left=1,right=1, factor=1).
+        REQUIRE(net.species.size() == 4);
+        REQUIRE(net.reactions.size() == 4);
+        double factorSum = 0.0;
+        for (const auto& rxn : net.reactions.all()) factorSum += rxn.getFactor();
+        CHECK(factorSum == Catch::Approx(6.0));
+    }
 }

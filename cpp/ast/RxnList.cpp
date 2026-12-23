@@ -220,25 +220,34 @@ bool RxnList::add(Rxn reaction) {
         return false;
     }
 
-    // Fast path: <=2 reactants, <=2 products, 32-bit indices, no delay expression, and no
-    // origin-rule boundary (strictly disjoint from the general string-signature table).
+    // Fast path: <=2 reactants, <=2 products, 32-bit indices, and no delay expression
+    // (strictly disjoint from the general string-signature table). Bit 2 of `flags`
+    // encodes keepOriginRuleInSignature with non-empty originRuleName so local-rate,
+    // Arrhenius, and FunctionProduct reactions also use the compact open-addressed table.
     constexpr std::size_t kMaxU32 = std::numeric_limits<std::uint32_t>::max();
     if (nR <= 2 && nP <= 2 && !reaction.getDelayExpression().has_value() &&
-        !keepOriginRuleInSignature(reaction) && reactions_.size() <= kMaxU32) {
+        reactions_.size() <= kMaxU32) {
         const std::size_t r0 = (nR >= 1) ? rPtr[0] : 0;
         const std::size_t r1 = (nR == 2) ? rPtr[1] : 0;
         const std::size_t p0 = (nP >= 1) ? pPtr[0] : 0;
         const std::size_t p1 = (nP == 2) ? pPtr[1] : 0;
         if (r0 <= kMaxU32 && r1 <= kMaxU32 && p0 <= kMaxU32 && p1 <= kMaxU32) {
+            const std::string& originName = reaction.getOriginRuleName();
+            const bool keepOrigin = !originName.empty() && keepOriginRuleInSignature(reaction);
             const std::uint8_t flags =
                 (reaction.isTotalRate() ? 1u : 0u) |
-                (reaction.isAbsoluteFlux() ? 2u : 0u);
+                (reaction.isAbsoluteFlux() ? 2u : 0u) |
+                (keepOrigin ? 4u : 0u);
             const std::string& rateLaw = reaction.getRateLaw();
+            std::uint64_t keyRateHash = hashRateLaw(rateLaw);
+            if (keepOrigin) {
+                keyRateHash ^= hashRateLaw(originName) * 0x9e3779b97f4a7c15ULL;
+            }
             const std::uint64_t h = hashFastRxn(
                 r0, r1, p0, p1,
                 static_cast<std::uint8_t>(nR),
                 static_cast<std::uint8_t>(nP),
-                flags, hashRateLaw(rateLaw));
+                flags, keyRateHash);
 
             if (fastTable_.empty() || (fastCount_ + 1) * 10 >= fastTable_.size() * 7) {
                 growFastTable();
@@ -255,9 +264,10 @@ bool RxnList::add(Rxn reaction) {
                     slot.nR == nR && slot.nP == nP && slot.flags == flags &&
                     slot.r0 == ur0 && slot.r1 == ur1 &&
                     slot.p0 == up0 && slot.p1 == up1 &&
-                    reactions_[slot.rxnIdx].getRateLaw() == rateLaw) {
+                    reactions_[slot.rxnIdx].getRateLaw() == rateLaw &&
+                    (!keepOrigin || reactions_[slot.rxnIdx].getOriginRuleName() == originName)) {
                     reactions_[slot.rxnIdx].addFactor(reaction.getFactor());
-                    reactions_[slot.rxnIdx].addOriginRuleName(reaction.getOriginRuleName());
+                    reactions_[slot.rxnIdx].addOriginRuleName(originName);
                     return false;
                 }
                 pos = (pos + 1) & mask;
@@ -310,7 +320,8 @@ bool RxnList::addCompiled(
     double factor,
     const std::string& originRuleName,
     const std::shared_ptr<const std::optional<Expression>>& sharedRateExpression,
-    bool totalRate) {
+    bool totalRate,
+    bool keepOriginRule) {
     std::array<std::size_t, 2> sortedR = reactants;
     if (nR == 2 && sortedR[0] > sortedR[1]) {
         std::swap(sortedR[0], sortedR[1]);
@@ -330,8 +341,13 @@ bool RxnList::addCompiled(
     constexpr std::size_t kMaxU32 = std::numeric_limits<std::uint32_t>::max();
     if (nR <= 2 && nP <= 2 && reactions_.size() <= kMaxU32 &&
         r0 <= kMaxU32 && r1 <= kMaxU32 && p0 <= kMaxU32 && p1 <= kMaxU32) {
-        const std::uint8_t flags = totalRate ? 1u : 0u;
-        const std::uint64_t h = hashFastRxn(r0, r1, p0, p1, nR, nP, flags, rateLawHash);
+        const bool keepOrigin = keepOriginRule && !originRuleName.empty();
+        const std::uint8_t flags = (totalRate ? 1u : 0u) | (keepOrigin ? 4u : 0u);
+        std::uint64_t keyRateHash = rateLawHash;
+        if (keepOrigin) {
+            keyRateHash ^= hashRateLaw(originRuleName) * 0x9e3779b97f4a7c15ULL;
+        }
+        const std::uint64_t h = hashFastRxn(r0, r1, p0, p1, nR, nP, flags, keyRateHash);
         if (fastTable_.empty() || (fastCount_ + 1) * 10 >= fastTable_.size() * 7) {
             growFastTable();
         }
@@ -347,7 +363,8 @@ bool RxnList::addCompiled(
                 slot.nR == nR && slot.nP == nP && slot.flags == flags &&
                 slot.r0 == ur0 && slot.r1 == ur1 &&
                 slot.p0 == up0 && slot.p1 == up1 &&
-                reactions_[slot.rxnIdx].getRateLaw() == rateLaw) {
+                reactions_[slot.rxnIdx].getRateLaw() == rateLaw &&
+                (!keepOrigin || reactions_[slot.rxnIdx].getOriginRuleName() == originRuleName)) {
                 reactions_[slot.rxnIdx].addFactor(factor);
                 reactions_[slot.rxnIdx].addOriginRuleName(originRuleName);
                 return false;
@@ -405,7 +422,8 @@ std::size_t RxnList::addCompiledBatch(
     std::uint64_t rateLawHash,
     const std::string& originRuleName,
     const std::shared_ptr<const std::optional<Expression>>& sharedRateExpression,
-    bool totalRate) {
+    bool totalRate,
+    bool keepOriginRule) {
     if (count == 0) return 0;
 
     constexpr std::size_t kMaxU32 = std::numeric_limits<std::uint32_t>::max();
@@ -414,7 +432,7 @@ std::size_t RxnList::addCompiledBatch(
         for (std::size_t i = 0; i < count; ++i) {
             if (addCompiled(specs[i].r, specs[i].nR, specs[i].p, specs[i].nP,
                             ruleLabel, rateLaw, rateLawHash, specs[i].factor,
-                            originRuleName, sharedRateExpression, totalRate)) {
+                            originRuleName, sharedRateExpression, totalRate, keepOriginRule)) {
                 ++created;
             }
         }
@@ -427,7 +445,12 @@ std::size_t RxnList::addCompiledBatch(
         growFastTable(neededSlots);
     }
 
-    const std::uint8_t flags = totalRate ? 1u : 0u;
+    const bool keepOrigin = keepOriginRule && !originRuleName.empty();
+    const std::uint8_t flags = (totalRate ? 1u : 0u) | (keepOrigin ? 4u : 0u);
+    std::uint64_t keyRateHash = rateLawHash;
+    if (keepOrigin) {
+        keyRateHash ^= hashRateLaw(originRuleName) * 0x9e3779b97f4a7c15ULL;
+    }
     const std::size_t mask = fastTable_.size() - 1;
     FastSlot* __restrict slots = fastTable_.data();
 
@@ -460,7 +483,7 @@ std::size_t RxnList::addCompiledBatch(
         if (nR > 2 || nP > 2 || r0 > kMaxU32 || r1 > kMaxU32 || p0 > kMaxU32 || p1 > kMaxU32) {
             return Prep{0, 0, 0, 0, 0, nR, nP, false, true};
         }
-        const std::uint64_t h = hashFastRxn(r0, r1, p0, p1, nR, nP, flags, rateLawHash);
+        const std::uint64_t h = hashFastRxn(r0, r1, p0, p1, nR, nP, flags, keyRateHash);
         return Prep{
             h,
             static_cast<std::uint32_t>(r0),
@@ -501,7 +524,7 @@ std::size_t RxnList::addCompiledBatch(
         const auto& sp = specs[i];
         if (cur.fallback) {
             if (addCompiled(sp.r, sp.nR, sp.p, sp.nP, ruleLabel, rateLaw, rateLawHash,
-                            sp.factor, originRuleName, sharedRateExpression, totalRate)) {
+                            sp.factor, originRuleName, sharedRateExpression, totalRate, keepOriginRule)) {
                 ++created;
             }
             continue;
@@ -514,7 +537,8 @@ std::size_t RxnList::addCompiledBatch(
                 slot.nR == cur.nR && slot.nP == cur.nP && slot.flags == flags &&
                 slot.r0 == cur.r0 && slot.r1 == cur.r1 &&
                 slot.p0 == cur.p0 && slot.p1 == cur.p1 &&
-                reactions_[slot.rxnIdx].getRateLaw() == rateLaw) {
+                reactions_[slot.rxnIdx].getRateLaw() == rateLaw &&
+                (!keepOrigin || reactions_[slot.rxnIdx].getOriginRuleName() == originRuleName)) {
                 reactions_[slot.rxnIdx].addFactor(sp.factor);
                 reactions_[slot.rxnIdx].addOriginRuleName(originRuleName);
                 merged = true;

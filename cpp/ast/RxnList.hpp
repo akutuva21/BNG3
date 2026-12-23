@@ -39,7 +39,8 @@ public:
         double factor,
         const std::string& originRuleName,
         const std::shared_ptr<const std::optional<Expression>>& sharedRateExpression,
-        bool totalRate);
+        bool totalRate,
+        bool keepOriginRule = false);
     // Batched fast-path insertion for compiled reactions sharing a rule/rate law,
     // hoisting capacity checks and prefetching open-addressed hash slots ahead.
     std::size_t addCompiledBatch(
@@ -50,7 +51,8 @@ public:
         std::uint64_t rateLawHash,
         const std::string& originRuleName,
         const std::shared_ptr<const std::optional<Expression>>& sharedRateExpression,
-        bool totalRate);
+        bool totalRate,
+        bool keepOriginRule = false);
     void reserve(std::size_t expectedTotal);
     bool containsLabel(const std::string& label) const;
     std::size_t size() const;

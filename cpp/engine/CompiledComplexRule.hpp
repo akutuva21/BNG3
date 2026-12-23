@@ -130,6 +130,25 @@ public:
         std::vector<CompiledPat> patterns;
     };
 
+    struct FastAnchorTerm {
+        bool valid = false;
+        std::uint16_t mol0TypeId = 0;
+        std::int16_t mol0CompId = -1;
+        std::uint16_t mol1TypeId = 0;
+        std::int16_t mol1CompId = -1;
+        std::uint16_t bond0CompNameId = 0;
+        std::int16_t bond0ExactState = -1;  // -2 = Any, >=0 = exact stateId
+        std::uint16_t bond1CompNameId = 0;
+        std::int16_t bond1ExactState = -1;  // -2 = Any, >=0 = exact stateId
+        struct ExtraSite {
+            std::uint16_t compNameId = 0;
+            std::int16_t exactState = -2;   // -2 = Any, >=0 = exact stateId
+            std::uint16_t exactBondCount = 0;
+        };
+        std::vector<ExtraSite> extraSites0;
+        std::vector<ExtraSite> extraSites1;
+    };
+
     struct LocalObsSpec {
         std::string name;
         std::string localScopeName;
@@ -139,6 +158,7 @@ public:
         bool isSpeciesObservable = false;
         bool speciesCountUnique = false;
         std::vector<CompiledPat> terms;
+        std::vector<FastAnchorTerm> fastTerms;
     };
 
     struct UnusedScopeSpec {
@@ -656,13 +676,11 @@ public:
             }
         }
 
-        using RxnT = typename std::decay_t<decltype(reactions.all())>::value_type;
         if (!pendingRxns_.empty()) {
             reactions.reserve(reactions.size() + pendingRxns_.size());
         }
         std::size_t created = 0;
-        const bool canUseAddCompiled = !hasLocalRates_ && !ratePreservesOriginRule_;
-        if (canUseAddCompiled) {
+        if (!hasLocalRates_) {
             if (!rateLawHashReady_) {
                 rateLawHash_ = RxnListT::hashRateLaw(rateLawStr_);
                 rateLawHashReady_ = true;
@@ -682,76 +700,34 @@ public:
                 }
                 created += reactions.addCompiledBatch(
                     chunk.data(), n, ruleLabel_, rateLawStr_, rateLawHash_,
-                    ruleName_, sharedRateExpression_, hasTotalRate_);
+                    ruleName_, sharedRateExpression_, hasTotalRate_,
+                    ratePreservesOriginRule_);
             }
             return created;
         }
-        char stackLabel[128];
-        for (auto& pr : pendingRxns_) {
-            std::vector<std::size_t> rVec;
-            rVec.reserve(pr.nR);
-            for (std::uint8_t i = 0; i < pr.nR; ++i) rVec.push_back(pr.r[i]);
-            std::vector<std::size_t> pVec;
-            pVec.reserve(pr.nP);
-            for (std::uint8_t i = 0; i < pr.nP; ++i) pVec.push_back(pr.p[i]);
-            std::array<std::size_t, 2> sortedR = pr.r;
-            if (pr.nR == 2 && sortedR[0] > sortedR[1]) {
-                std::swap(sortedR[0], sortedR[1]);
+        if (!rateLawHashReady_) {
+            rateLawHash_ = RxnListT::hashRateLaw(rateLawStr_);
+            rateLawHashReady_ = true;
+        }
+        if (localFullRateHashTable_.size() < localFullRateTable_.size()) {
+            const std::size_t oldSz = localFullRateHashTable_.size();
+            localFullRateHashTable_.resize(localFullRateTable_.size(), 0);
+            for (std::size_t id = oldSz; id < localFullRateTable_.size(); ++id) {
+                localFullRateHashTable_[id] =
+                    (id == 0) ? rateLawHash_ : RxnListT::hashRateLaw(localFullRateTable_[id]);
             }
-            std::string rxnLabel;
-            if (ruleLabel_.size() + 64 <= sizeof(stackLabel)) {
-                char* out = stackLabel;
-                if (!ruleLabel_.empty()) {
-                    std::memcpy(out, ruleLabel_.data(), ruleLabel_.size());
-                    out += ruleLabel_.size();
-                }
-                *out++ = '|';
-                for (std::uint8_t i = 0; i < pr.nR; ++i) {
-                    if (i != 0) *out++ = ',';
-                    auto [ptr, ec] = std::to_chars(out, stackLabel + sizeof(stackLabel), sortedR[i]);
-                    if (ec == std::errc()) out = ptr;
-                }
-                *out++ = '-';
-                *out++ = '>';
-                for (std::uint8_t i = 0; i < pr.nP; ++i) {
-                    if (i != 0) *out++ = ',';
-                    auto [ptr, ec] = std::to_chars(out, stackLabel + sizeof(stackLabel), pr.p[i]);
-                    if (ec == std::errc()) out = ptr;
-                }
-                rxnLabel.assign(stackLabel, static_cast<std::size_t>(out - stackLabel));
-            } else {
-                rxnLabel.reserve(ruleLabel_.size() + 24);
-                rxnLabel += ruleLabel_;
-                rxnLabel.push_back('|');
-                char numBuf[24];
-                for (std::uint8_t i = 0; i < pr.nR; ++i) {
-                    if (i != 0) rxnLabel.push_back(',');
-                    auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), sortedR[i]);
-                    if (ec == std::errc()) rxnLabel.append(numBuf, ptr);
-                }
-                rxnLabel += "->";
-                for (std::uint8_t i = 0; i < pr.nP; ++i) {
-                    if (i != 0) rxnLabel.push_back(',');
-                    auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), pr.p[i]);
-                    if (ec == std::errc()) rxnLabel.append(numBuf, ptr);
-                }
-            }
+        }
+        for (const auto& pr : pendingRxns_) {
             const std::string& rateStr =
-                (pr.localRateId == 0)
-                    ? rateLawStr_
-                    : localFullRateTable_[pr.localRateId];
-            if (reactions.add(RxnT(
-                    std::move(rxnLabel),
-                    std::move(rVec),
-                    std::move(pVec),
-                    rateStr,
-                    pr.factor,
-                    ruleName_,
-                    sharedRateExpression_,
-                    std::nullopt,
-                    false,
-                    false,
-                    hasTotalRate_))) {
+                (pr.localRateId == 0) ? rateLawStr_ : localFullRateTable_[pr.localRateId];
+            const std::uint64_t rHash =
+                (pr.localRateId == 0) ? rateLawHash_ : localFullRateHashTable_[pr.localRateId];
+            const bool keepOrigin = (pr.localRateId != 0) || ratePreservesOriginRule_;
+            if (reactions.addCompiled(
+                    pr.r, pr.nR, pr.p, pr.nP,
+                    ruleLabel_, rateStr, rHash,
+                    pr.factor, ruleName_, sharedRateExpression_, hasTotalRate_,
+                    keepOrigin)) {
                 ++created;
             }
         }
@@ -907,7 +883,12 @@ private:
     std::vector<UnusedScopeSpec> unusedScopes_;
     mutable std::vector<std::string> localRateTable_;
     mutable std::vector<std::string> localFullRateTable_{std::string{}};
+    mutable std::vector<std::uint64_t> localFullRateHashTable_{0ULL};
     mutable std::unordered_map<std::string, std::uint32_t> localRateToId_;
+    // Compact cache mapping packed (patIdx + up to 7 one-byte obs counts) -> localRateId
+    // to eliminate per-embedding std::string formatting and hashing on local-function rules.
+    mutable std::vector<std::pair<std::uint64_t, std::uint32_t>> localCountsCache_;
+    bool canUseLocalCountsCache_ = false;
 
     std::vector<std::vector<Embedding>> cachedMatches_;
     std::size_t processedUpTo_ = 0;
@@ -1078,6 +1059,80 @@ private:
                         if (ps.hasWildAny || ps.hasWildBound) return false;
                     }
                 }
+                FastAnchorTerm ft;
+                if (spec.scopeKind == compile::LocalScopeKind::Molecule &&
+                    cpat.outerCompId < 0 && cpat.mols.size() == 2) {
+                    const auto& pm0 = cpat.mols[0];
+                    const auto& pm1 = cpat.mols[1];
+                    if (!pm0.requireAnyBond && !pm1.requireAnyBond &&
+                        !schema.molTypes[pm0.typeId].hasDuplicateCompNames &&
+                        !schema.molTypes[pm1.typeId].hasDuplicateCompNames) {
+                        int bondSite0 = -1;
+                        int bondSite1 = -1;
+                        bool ok = true;
+                        for (std::size_t si = 0; si < pm0.sites.size() && ok; ++si) {
+                            const auto& ps = pm0.sites[si];
+                            if (ps.stateKind == compile::StateConstraintKind::Set) { ok = false; break; }
+                            if (!ps.exactPartners.empty()) {
+                                if (bondSite0 >= 0 || ps.exactPartners.size() != 1 ||
+                                    ps.exactBondCount != 1 || ps.exactPartners[0].first != 1) {
+                                    ok = false;
+                                    break;
+                                }
+                                bondSite0 = static_cast<int>(si);
+                                bondSite1 = static_cast<int>(ps.exactPartners[0].second);
+                            }
+                        }
+                        if (ok && bondSite0 >= 0 && bondSite1 >= 0 &&
+                            static_cast<std::size_t>(bondSite1) < pm1.sites.size()) {
+                            for (std::size_t si = 0; si < pm1.sites.size() && ok; ++si) {
+                                const auto& ps = pm1.sites[si];
+                                if (ps.stateKind == compile::StateConstraintKind::Set) { ok = false; break; }
+                                if (static_cast<int>(si) == bondSite1) {
+                                    if (ps.exactPartners.size() != 1 || ps.exactBondCount != 1 ||
+                                        ps.exactPartners[0].first != 0 ||
+                                        ps.exactPartners[0].second != static_cast<std::uint16_t>(bondSite0)) {
+                                        ok = false;
+                                    }
+                                } else if (!ps.exactPartners.empty()) {
+                                    ok = false;
+                                }
+                            }
+                            if (ok) {
+                                ft.valid = true;
+                                ft.mol0TypeId = pm0.typeId;
+                                ft.mol0CompId = pm0.compId;
+                                ft.mol1TypeId = pm1.typeId;
+                                ft.mol1CompId = pm1.compId;
+                                const auto& bs0 = pm0.sites[static_cast<std::size_t>(bondSite0)];
+                                const auto& bs1 = pm1.sites[static_cast<std::size_t>(bondSite1)];
+                                ft.bond0CompNameId = bs0.compNameId;
+                                ft.bond0ExactState = (bs0.stateKind == compile::StateConstraintKind::Exact)
+                                                         ? bs0.exactStateId : -2;
+                                ft.bond1CompNameId = bs1.compNameId;
+                                ft.bond1ExactState = (bs1.stateKind == compile::StateConstraintKind::Exact)
+                                                         ? bs1.exactStateId : -2;
+                                for (std::size_t si = 0; si < pm0.sites.size(); ++si) {
+                                    if (static_cast<int>(si) == bondSite0) continue;
+                                    const auto& ps = pm0.sites[si];
+                                    ft.extraSites0.push_back(FastAnchorTerm::ExtraSite{
+                                        ps.compNameId,
+                                        ps.stateKind == compile::StateConstraintKind::Exact ? ps.exactStateId : static_cast<std::int16_t>(-2),
+                                        ps.exactBondCount});
+                                }
+                                for (std::size_t si = 0; si < pm1.sites.size(); ++si) {
+                                    if (static_cast<int>(si) == bondSite1) continue;
+                                    const auto& ps = pm1.sites[si];
+                                    ft.extraSites1.push_back(FastAnchorTerm::ExtraSite{
+                                        ps.compNameId,
+                                        ps.stateKind == compile::StateConstraintKind::Exact ? ps.exactStateId : static_cast<std::int16_t>(-2),
+                                        ps.exactBondCount});
+                                }
+                            }
+                        }
+                    }
+                }
+                spec.fastTerms.push_back(std::move(ft));
                 spec.terms.push_back(std::move(cpat));
             }
             usedScopeNames.insert(k.localScopeName);
@@ -1098,6 +1153,12 @@ private:
             }
         }
         qualifyLocalScope_ = usedScopeNames.size() > 1 || declaredScopeNames.size() > 1;
+        canUseLocalCountsCache_ =
+            unusedScopes_.empty() &&
+            !localObsSpecs_.empty() &&
+            localObsSpecs_.size() <= 7 &&
+            std::all_of(reactants_.begin(), reactants_.end(),
+                        [](const CompiledPat& p) { return p.mols.size() == 1; });
         return true;
     }
 
@@ -1209,10 +1270,148 @@ private:
         return count;
     }
 
+    static std::size_t evalFastAnchorTerm(const FastAnchorTerm& ft,
+                                          const CompactSpecies& sp,
+                                          std::uint16_t anchoredMol0) noexcept {
+        const auto& m0 = sp.mols[anchoredMol0];
+        if (m0.typeId != ft.mol0TypeId) return 0;
+        if (ft.mol0CompId >= 0 && m0.compId >= 0 && m0.compId != ft.mol0CompId) return 0;
+        // Locate bond site on m0
+        std::int32_t partnerSiteIdx = -1;
+        for (std::uint16_t k = 0; k < m0.siteCount; ++k) {
+            const auto& s = sp.sites[m0.siteBegin + k];
+            if (s.compNameId != ft.bond0CompNameId) continue;
+            if (s.bondCount != 1 || s.bondPartner < 0) return 0;
+            if (ft.bond0ExactState >= 0 && s.stateId != ft.bond0ExactState) return 0;
+            partnerSiteIdx = s.bondPartner;
+            break;
+        }
+        if (partnerSiteIdx < 0) return 0;
+        const auto& ps = sp.sites[static_cast<std::size_t>(partnerSiteIdx)];
+        if (ps.molIdx == anchoredMol0 ||
+            ps.compNameId != ft.bond1CompNameId ||
+            ps.bondCount != 1) {
+            return 0;
+        }
+        if (ft.bond1ExactState >= 0 && ps.stateId != ft.bond1ExactState) return 0;
+        const auto& m1 = sp.mols[ps.molIdx];
+        if (m1.typeId != ft.mol1TypeId) return 0;
+        if (ft.mol1CompId >= 0 && m1.compId >= 0 && m1.compId != ft.mol1CompId) return 0;
+
+        for (const auto& es : ft.extraSites0) {
+            bool matched = false;
+            for (std::uint16_t k = 0; k < m0.siteCount; ++k) {
+                const auto& s = sp.sites[m0.siteBegin + k];
+                if (s.compNameId != es.compNameId) continue;
+                if (s.bondCount == es.exactBondCount &&
+                    (es.exactState < 0 || s.stateId == es.exactState)) {
+                    matched = true;
+                }
+                break;
+            }
+            if (!matched) return 0;
+        }
+        for (const auto& es : ft.extraSites1) {
+            bool matched = false;
+            for (std::uint16_t k = 0; k < m1.siteCount; ++k) {
+                const auto& s = sp.sites[m1.siteBegin + k];
+                if (s.compNameId != es.compNameId) continue;
+                if (s.bondCount == es.exactBondCount &&
+                    (es.exactState < 0 || s.stateId == es.exactState)) {
+                    matched = true;
+                }
+                break;
+            }
+            if (!matched) return 0;
+        }
+        return 1;
+    }
+
+    static std::size_t evaluateLocalObsCount(const LocalObsSpec& obs,
+                                             const CompactSpecies& sp,
+                                             std::int32_t anchor) {
+        std::size_t cnt = 0;
+        for (std::size_t ti = 0; ti < obs.terms.size(); ++ti) {
+            const std::size_t raw =
+                (anchor >= 0 && ti < obs.fastTerms.size() && obs.fastTerms[ti].valid)
+                    ? evalFastAnchorTerm(obs.fastTerms[ti], sp, static_cast<std::uint16_t>(anchor))
+                    : countPatternMatchesCompact(obs.terms[ti], sp, anchor);
+            if (obs.isSpeciesObservable) {
+                if (raw > 0) {
+                    ++cnt;
+                    if (obs.speciesCountUnique) break;
+                }
+            } else {
+                cnt += raw;
+            }
+        }
+        return cnt;
+    }
+
     std::uint32_t computeLocalRateIdForEmbedding(std::size_t patIdx,
                                                  const std::int32_t* mMap,
                                                  const CompactSpecies& sp) const {
         if (!hasLocalRates_) return 0;
+        if (canUseLocalCountsCache_) {
+            const std::int32_t targetMol = mMap[0];
+            std::array<std::size_t, 8> counts{};
+            std::size_t nMatchedObs = 0;
+            bool fitsBytePack = true;
+            std::uint64_t packed = static_cast<std::uint64_t>(patIdx) << 56;
+            for (const auto& obs : localObsSpecs_) {
+                if (obs.patternIndex != patIdx) continue;
+                if (obs.scopeKind == compile::LocalScopeKind::Molecule &&
+                    obs.moleculeOccurrence.has_value() &&
+                    *obs.moleculeOccurrence != 0) {
+                    continue;
+                }
+                const std::int32_t anchor =
+                    (obs.scopeKind == compile::LocalScopeKind::Molecule) ? targetMol : -1;
+                const std::size_t cnt = evaluateLocalObsCount(obs, sp, anchor);
+                counts[nMatchedObs] = cnt;
+                if (cnt > 255U) fitsBytePack = false;
+                else packed |= (static_cast<std::uint64_t>(cnt) << (nMatchedObs * 8U));
+                ++nMatchedObs;
+            }
+            if (nMatchedObs == 0) return 0;
+            if (fitsBytePack) {
+                for (const auto& kv : localCountsCache_) {
+                    if (kv.first == packed) return kv.second;
+                }
+            }
+            std::string fullSuffix = "|local:";
+            char numBuf[24];
+            std::size_t cIdx = 0;
+            for (const auto& obs : localObsSpecs_) {
+                if (obs.patternIndex != patIdx) continue;
+                if (obs.scopeKind == compile::LocalScopeKind::Molecule &&
+                    obs.moleculeOccurrence.has_value() &&
+                    *obs.moleculeOccurrence != 0) {
+                    continue;
+                }
+                if (qualifyLocalScope_) {
+                    fullSuffix += obs.localScopeName;
+                    fullSuffix += "::";
+                }
+                fullSuffix += obs.name;
+                fullSuffix.push_back('=');
+                auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), counts[cIdx++]);
+                if (ec == std::errc()) fullSuffix.append(numBuf, ptr);
+                else fullSuffix += std::to_string(counts[cIdx - 1]);
+                fullSuffix.push_back(';');
+            }
+            auto [it, inserted] = localRateToId_.emplace(
+                fullSuffix, static_cast<std::uint32_t>(localRateTable_.size()));
+            if (inserted) {
+                localRateTable_.push_back(fullSuffix);
+                localFullRateTable_.push_back(rateLawStr_ + fullSuffix);
+            }
+            if (fitsBytePack && localCountsCache_.size() < 256) {
+                localCountsCache_.emplace_back(packed, it->second);
+            }
+            return it->second;
+        }
+
         const std::size_t nMols = reactants_[patIdx].mols.size();
         std::string fullSuffix;
         std::string molFp;
@@ -1227,20 +1426,9 @@ private:
                     *obs.moleculeOccurrence != molIdx) {
                     continue;
                 }
-                std::size_t cnt = 0;
                 const std::int32_t anchor =
                     (obs.scopeKind == compile::LocalScopeKind::Molecule) ? targetMol : -1;
-                for (const auto& term : obs.terms) {
-                    const std::size_t raw = countPatternMatchesCompact(term, sp, anchor);
-                    if (obs.isSpeciesObservable) {
-                        if (raw > 0) {
-                            ++cnt;
-                            if (obs.speciesCountUnique) break;
-                        }
-                    } else {
-                        cnt += raw;
-                    }
-                }
+                const std::size_t cnt = evaluateLocalObsCount(obs, sp, anchor);
                 if (qualifyLocalScope_) {
                     molFp += obs.localScopeName;
                     molFp += "::";

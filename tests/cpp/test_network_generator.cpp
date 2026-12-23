@@ -611,6 +611,24 @@ TEST_CASE("RxnList open-addressed fast table grows, deduplicates, and preserves 
     REQUIRE(delayedCopy.getDelayExpression().has_value());
     REQUIRE(delayedCopy.getDelayExpression()->numberValue() == 2.5);
     REQUIRE(delayedCopy.isNonConsuming());
+
+    // Origin-rule boundary preservation inside fastTable_ (keepOriginRule=true):
+    // same stoichiometry + local rate from distinct rules stay separate, while
+    // same origin rule merges seamlessly across add() and addCompiled().
+    const std::string localRate = "kf|local:nUp=1;";
+    const std::uint64_t localHash = bng::ast::RxnList::hashRateLaw(localRate);
+    REQUIRE(rxns.addCompiled(
+        {800, 0}, 1, {801, 0}, 1, "R_loc1", localRate, localHash, 1.0,
+        "RuleLocA", sharedExpr, false, /*keepOriginRule=*/true));
+    REQUIRE(rxns.addCompiled(
+        {800, 0}, 1, {801, 0}, 1, "R_loc2", localRate, localHash, 2.0,
+        "RuleLocB", sharedExpr, false, /*keepOriginRule=*/true));
+    REQUIRE(rxns.size() == 119);
+    REQUIRE_FALSE(rxns.add(bng::ast::Rxn(
+        "r_loc_merge", {800}, {801}, localRate, 0.5, "RuleLocA")));
+    REQUIRE(rxns.size() == 119);
+    REQUIRE(rxns.all()[117].getFactor() == 1.5);
+    REQUIRE(rxns.all()[118].getFactor() == 2.0);
 }
 
 TEST_CASE("SpeciesList::addKnownUnique lazily backfills indices on lookup and dedup") {
