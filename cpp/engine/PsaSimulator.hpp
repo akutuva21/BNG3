@@ -12,6 +12,7 @@
 #include "ast/ModelFunctionEvaluator.hpp"
 #include "NetworkGenerator.hpp"
 #include "OdeIntegrator.hpp"
+#include "engine/SsaFunctionalVm.hpp"
 
 namespace bng::engine {
 
@@ -56,37 +57,7 @@ public:
                        bool pScaleChecker = true);
 
 private:
-    class PropensityTree {
-    public:
-        void assign(const std::vector<double>& values);
-        void add(std::size_t index, double delta) noexcept {
-            total_ += delta;
-            if (mode_ == 1) {
-                l1_[index >> 3] += delta;
-            } else if (mode_ == 2) {
-                l1_[index >> 4] += delta;
-                l2_[index >> 8] += delta;
-            }
-        }
-        double total() const noexcept { return total_; }
-        void setTotal(double t) noexcept { total_ = t; }
-        std::uint8_t mode() const noexcept { return mode_; }
-        double* l1Data() noexcept { return l1_.data(); }
-        double* l2Data() noexcept { return l2_.data(); }
-        const double* l1Data() const noexcept { return l1_.data(); }
-        const double* l2Data() const noexcept { return l2_.data(); }
-        std::size_t l1Size() const noexcept { return l1_.size(); }
-        std::size_t l2Size() const noexcept { return l2_.size(); }
-        std::size_t select(double target) const noexcept;
-
-    private:
-        const double* leaves_ = nullptr;
-        std::size_t count_ = 0;
-        std::vector<double> l1_;
-        std::vector<double> l2_;
-        double total_ = 0.0;
-        std::uint8_t mode_ = 0; // 0: direct <=32, 1: B=8 2-level <=128, 2: B=16 3-level >128
-    };
+    using PropensityTree = SsaPropensityTree;
 
     enum class VmOp : std::uint8_t {
         Const,

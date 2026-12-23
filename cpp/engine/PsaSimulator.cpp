@@ -1,4 +1,5 @@
 #include "PsaSimulator.hpp"
+#include "SsaSimulator.hpp"
 #include "DelayedSemanticsGuard.hpp"
 #include "ObservableProjection.hpp"
 
@@ -511,107 +512,6 @@ PsaSimulator::PsaSimulator(const ast::Model& model, const GeneratedNetwork& netw
         }
     }
     compile();
-}
-
-void PsaSimulator::PropensityTree::assign(const std::vector<double>& values) {
-    count_ = values.size();
-    leaves_ = values.data();
-    total_ = 0.0;
-    if (count_ <= 32) {
-        mode_ = 0;
-        for (std::size_t i = 0; i < count_; ++i) {
-            total_ += leaves_[i];
-        }
-        return;
-    }
-    if (count_ <= 128) {
-        mode_ = 1;
-        const std::size_t nL1 = (count_ + 7) >> 3;
-        l1_.resize(nL1);
-        for (std::size_t b = 0; b < nL1; ++b) {
-            const std::size_t start = b << 3;
-            const std::size_t end = std::min(start + 8, count_);
-            double sum = 0.0;
-            for (std::size_t i = start; i < end; ++i) sum += leaves_[i];
-            l1_[b] = sum;
-            total_ += sum;
-        }
-        return;
-    }
-    mode_ = 2;
-    const std::size_t nL1 = (count_ + 15) >> 4;
-    l1_.resize(nL1);
-    const std::size_t nL2 = (nL1 + 15) >> 4;
-    l2_.resize(nL2);
-    for (std::size_t sb = 0; sb < nL2; ++sb) {
-        const std::size_t bStart = sb << 4;
-        const std::size_t bEnd = std::min(bStart + 16, nL1);
-        double sbSum = 0.0;
-        for (std::size_t b = bStart; b < bEnd; ++b) {
-            const std::size_t start = b << 4;
-            const std::size_t end = std::min(start + 16, count_);
-            double sum = 0.0;
-            for (std::size_t i = start; i < end; ++i) sum += leaves_[i];
-            l1_[b] = sum;
-            sbSum += sum;
-        }
-        l2_[sb] = sbSum;
-        total_ += sbSum;
-    }
-}
-
-std::size_t PsaSimulator::PropensityTree::select(double target) const noexcept {
-    if (count_ == 0) return 0;
-    const double* PSA_RESTRICT leaves = leaves_;
-    if (mode_ == 0) {
-        double acc = 0.0;
-        for (std::size_t i = 0; i < count_; ++i) {
-            acc += leaves[i];
-            if (acc >= target && leaves[i] > 0.0) return i;
-        }
-        return count_;
-    }
-    double rem = target;
-    if (mode_ == 1) {
-        const double* PSA_RESTRICT l1 = l1_.data();
-        const std::size_t nL1 = l1_.size();
-        std::size_t b = 0;
-        while (b + 1 < nL1 && rem > l1[b]) {
-            rem -= l1[b];
-            ++b;
-        }
-        const std::size_t start = b << 3;
-        const std::size_t end = std::min(start + 8, count_);
-        double acc = 0.0;
-        for (std::size_t i = start; i < end; ++i) {
-            acc += leaves[i];
-            if (acc >= rem && leaves[i] > 0.0) return i;
-        }
-        return count_;
-    }
-    const double* PSA_RESTRICT l2 = l2_.data();
-    const std::size_t nL2 = l2_.size();
-    std::size_t sb = 0;
-    while (sb + 1 < nL2 && rem > l2[sb]) {
-        rem -= l2[sb];
-        ++sb;
-    }
-    const std::size_t bStart = sb << 4;
-    const std::size_t bEnd = std::min(bStart + 16, l1_.size());
-    const double* PSA_RESTRICT l1 = l1_.data();
-    std::size_t b = bStart;
-    while (b + 1 < bEnd && rem > l1[b]) {
-        rem -= l1[b];
-        ++b;
-    }
-    const std::size_t start = b << 4;
-    const std::size_t end = std::min(start + 16, count_);
-    double acc = 0.0;
-    for (std::size_t i = start; i < end; ++i) {
-        acc += leaves[i];
-        if (acc >= rem && leaves[i] > 0.0) return i;
-    }
-    return count_;
 }
 
 void PsaSimulator::compile() {
@@ -2479,60 +2379,9 @@ void PsaSimulator::updateRxnRatesPsa(std::size_t irxn,
     double* PSA_RESTRICT aPtr = propensities.data();
     double* PSA_RESTRICT sPtr = scaling.data();
 
-    if (poplevel <= 0.0) {
-        for (std::uint32_t idx = begin; idx < end; ++idx) {
-            const std::uint32_t jrxn = deps[idx];
-            const FastRxn& fr = frxns[jrxn];
-            double anew = 0.0;
-            if (fr.kind == 1) {
-                sPtr[jrxn] = 1.0;
-                const double x = st[fr.r0];
-                anew = (x > 0.0) ? (fr.rateConstant * x) : 0.0;
-                if (!std::isfinite(anew)) {
-                    throw std::runtime_error("PSA produced a non-finite elementary reaction propensity");
-                }
-                if (anew < 0.0) anew = 0.0;
-            } else if (fr.kind == 2) {
-                sPtr[jrxn] = 1.0;
-                const double x0 = st[fr.r0];
-                if (x0 > 0.0) {
-                    const double x1 = st[fr.r1];
-                    if (x1 > 0.0) {
-                        anew = (fr.rateConstant * x0) * x1;
-                        if (!std::isfinite(anew)) {
-                            throw std::runtime_error("PSA produced a non-finite elementary reaction propensity");
-                        }
-                        if (anew < 0.0) anew = 0.0;
-                    }
-                }
-            } else if (fr.kind == 3) {
-                sPtr[jrxn] = 1.0;
-                const double x0 = st[fr.r0];
-                if (x0 > 1.0) {
-                    anew = (fr.rateConstant * x0) * (x0 - 1.0);
-                    if (!std::isfinite(anew)) {
-                        throw std::runtime_error("PSA produced a non-finite elementary reaction propensity");
-                    }
-                    if (anew < 0.0) anew = 0.0;
-                }
-            } else if (fr.kind == 0) {
-                sPtr[jrxn] = 1.0;
-                anew = fr.rateConstant;
-                if (!std::isfinite(anew)) {
-                    throw std::runtime_error("PSA produced a non-finite elementary reaction propensity");
-                }
-                if (anew < 0.0) anew = 0.0;
-            } else {
-                anew = rxnRateScaled(jrxn, state, poplevel, pScaleChecker, sPtr[jrxn]);
-            }
-            const double delta = anew - aPtr[jrxn];
-            if (delta != 0.0) {
-                aTot += delta;
-                propensityTree.add(jrxn, delta);
-                aPtr[jrxn] = anew;
-            }
-        }
-    } else {
+    // poplevel <= 0 delegates directly to SsaSimulator in simulate(), so
+    // updateRxnRatesPsa only executes for poplevel > 0 population scaling.
+    {
         const double upperBound = 2.0 * poplevel;
         for (std::uint32_t idx = begin; idx < end; ++idx) {
             const std::uint32_t jrxn = deps[idx];
@@ -2695,6 +2544,14 @@ OdeResult PsaSimulator::simulate(const OdeOptions& opts, double poplevel,
         throw std::runtime_error(*decision);
     }
 
+    // When poplevel <= 0, PSA degenerates to exact Gillespie SSA; delegate
+    // directly to the dedicated exact SSA engine instead of duplicating its
+    // hot loop inside PsaSimulator.
+    if (poplevel <= 0.0) {
+        SsaSimulator ssa(model_, network_, sourceDir_);
+        return ssa.simulate(opts);
+    }
+
     const std::vector<double> targetTimes = psaOutputTimes(opts);
 
     // Parse optional stop_if condition
@@ -2828,33 +2685,10 @@ OdeResult PsaSimulator::simulate(const OdeOptions& opts, double poplevel,
 
     std::vector<double> evalArgsScratch;
     evalArgsScratch.reserve(8);
-    const double upperBound = (poplevel > 0.0) ? (2.0 * poplevel) : 0.0;
+    const double upperBound = 2.0 * poplevel;
     const auto evalFastElemRate = [&](const FastRxn& fr, double baseRate,
                                       double& rxnScaling) -> double {
         const double* PSA_RESTRICT st = c.data();
-        if (poplevel <= 0.0) {
-            rxnScaling = 1.0;
-            double anew = 0.0;
-            if (fr.kind == 1) {
-                const double x = st[fr.r0];
-                anew = (x > 0.0) ? (baseRate * x) : 0.0;
-            } else if (fr.kind == 2) {
-                const double x0 = st[fr.r0];
-                if (x0 > 0.0) {
-                    const double x1 = st[fr.r1];
-                    if (x1 > 0.0) anew = (baseRate * x0) * x1;
-                }
-            } else if (fr.kind == 3) {
-                const double x0 = st[fr.r0];
-                if (x0 > 1.0) anew = (baseRate * x0) * (x0 - 1.0);
-            } else {
-                anew = baseRate;
-            }
-            if (!std::isfinite(anew)) {
-                throw std::runtime_error("PSA produced a non-finite elementary reaction propensity");
-            }
-            return anew < 0.0 ? 0.0 : anew;
-        }
         double sc = 1.0;
         double tempPop = -1.0;
         bool low = false;
