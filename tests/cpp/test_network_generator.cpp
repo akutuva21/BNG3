@@ -584,6 +584,33 @@ TEST_CASE("RxnList open-addressed fast table grows, deduplicates, and preserves 
     REQUIRE(rxns.all()[104].getLabel() == "R_new|200,300->400");
     REQUIRE(rxns.all()[104].isTotalRate());
     REQUIRE(rxns.all()[104].getFactor() == 2.0);
+    REQUIRE_FALSE(rxns.all()[104].getDelayExpression().has_value());
+
+    // addCompiledBatch exercises the prefetch ring (>8 entries), cross-path dedup,
+    // null-reaction dropping, and lazy compiled label formatting.
+    std::vector<bng::ast::RxnList::CompiledRxnSpec> batch;
+    batch.push_back({{200, 300}, {400, 0}, 0.75, 2, 1});  // dup of idx 104
+    batch.push_back({{7, 8}, {8, 7}, 1.0, 2, 2});         // null reaction -> dropped
+    for (std::size_t i = 0; i < 12; ++i) {
+        batch.push_back({{600 + i, 500 + i}, {700 + i, 750 + i}, 1.25, 2, 2});
+    }
+    const std::size_t addedBatch = rxns.addCompiledBatch(
+        batch.data(), batch.size(), "R_batch", kf, kfHash, "RuleBatch", sharedExpr, true);
+    REQUIRE(addedBatch == 12);
+    REQUIRE(rxns.size() == 117);
+    REQUIRE(rxns.all()[104].getFactor() == 2.75);
+    REQUIRE(rxns.all()[104].getOriginRuleComment() == "RuleNew,RuleBatch");
+    REQUIRE(rxns.all()[105].getLabel() == "R_batch|500,600->700,750");
+    REQUIRE(rxns.all()[116].getLabel() == "R_batch|511,611->711,761");
+
+    // Outlined delayExpression_ must preserve value across copy and move.
+    bng::ast::Rxn delayed(
+        "r_delay", {0}, {1}, "kf", 1.0, "RuleDelay",
+        std::nullopt, bng::ast::Expression::number(2.5), true, false, false);
+    bng::ast::Rxn delayedCopy = delayed;
+    REQUIRE(delayedCopy.getDelayExpression().has_value());
+    REQUIRE(delayedCopy.getDelayExpression()->numberValue() == 2.5);
+    REQUIRE(delayedCopy.isNonConsuming());
 }
 
 TEST_CASE("SpeciesList::addKnownUnique lazily backfills indices on lookup and dedup") {

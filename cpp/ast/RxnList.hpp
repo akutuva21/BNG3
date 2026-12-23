@@ -14,6 +14,14 @@ namespace bng::ast {
 
 class RxnList {
 public:
+    struct CompiledRxnSpec {
+        std::array<std::size_t, 2> r{0, 0};
+        std::array<std::size_t, 2> p{0, 0};
+        double factor = 0.0;
+        std::uint8_t nR = 0;
+        std::uint8_t nP = 0;
+    };
+
     static std::uint64_t hashRateLaw(std::string_view rateLaw) noexcept;
 
     bool add(Rxn reaction);
@@ -29,6 +37,17 @@ public:
         const std::string& rateLaw,
         std::uint64_t rateLawHash,
         double factor,
+        const std::string& originRuleName,
+        const std::shared_ptr<const std::optional<Expression>>& sharedRateExpression,
+        bool totalRate);
+    // Batched fast-path insertion for compiled reactions sharing a rule/rate law,
+    // hoisting capacity checks and prefetching open-addressed hash slots ahead.
+    std::size_t addCompiledBatch(
+        const CompiledRxnSpec* specs,
+        std::size_t count,
+        std::string_view ruleLabel,
+        const std::string& rateLaw,
+        std::uint64_t rateLawHash,
         const std::string& originRuleName,
         const std::shared_ptr<const std::optional<Expression>>& sharedRateExpression,
         bool totalRate);

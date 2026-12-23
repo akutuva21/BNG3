@@ -662,13 +662,22 @@ public:
                 rateLawHash_ = RxnListT::hashRateLaw(rateLawStr_);
                 rateLawHashReady_ = true;
             }
-            for (const auto& pr : pendingRxns_) {
-                if (reactions.addCompiled(
-                        pr.r, pr.nR, pr.p, pr.nP,
-                        ruleLabel_, rateLawStr_, rateLawHash_,
-                        pr.factor, ruleName_, sharedRateExpression_, hasTotalRate_)) {
-                    ++created;
+            constexpr std::size_t kChunkSize = 64;
+            std::array<typename RxnListT::CompiledRxnSpec, kChunkSize> chunk;
+            const std::size_t total = pendingRxns_.size();
+            for (std::size_t base = 0; base < total; base += kChunkSize) {
+                const std::size_t n = std::min(kChunkSize, total - base);
+                for (std::size_t i = 0; i < n; ++i) {
+                    const auto& pr = pendingRxns_[base + i];
+                    chunk[i].r = pr.r;
+                    chunk[i].p = pr.p;
+                    chunk[i].factor = pr.factor;
+                    chunk[i].nR = pr.nR;
+                    chunk[i].nP = pr.nP;
                 }
+                created += reactions.addCompiledBatch(
+                    chunk.data(), n, ruleLabel_, rateLawStr_, rateLawHash_,
+                    ruleName_, sharedRateExpression_, hasTotalRate_);
             }
             return created;
         }

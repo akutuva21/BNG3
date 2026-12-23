@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Expression.hpp"
@@ -11,6 +14,8 @@ namespace bng::ast {
 
 class Rxn {
 public:
+    struct CompiledLazyLabelTag {};
+
     Rxn(
         std::string label,
         std::vector<std::size_t> reactants,
@@ -39,6 +44,21 @@ public:
         bool absoluteFlux = false,
         bool totalRate = false);
 
+    // Fast-path constructor for compiled non-delayed reactions: defers formatting
+    // the "ruleLabel|sortedR->products" label string until getLabel() is called.
+    Rxn(
+        CompiledLazyLabelTag,
+        std::string_view ruleLabel,
+        const std::size_t* reactants,
+        std::uint8_t nR,
+        const std::size_t* products,
+        std::uint8_t nP,
+        const std::string& rateLaw,
+        double factor,
+        const std::string& originRuleName,
+        const std::shared_ptr<const std::optional<Expression>>& sharedRateExpression,
+        bool totalRate);
+
     Rxn(const Rxn&) = default;
     Rxn& operator=(const Rxn&) = default;
     Rxn(Rxn&&) noexcept = default;
@@ -61,7 +81,7 @@ public:
     bool isTotalRate() const;
 
 private:
-    std::string label_;
+    mutable std::string label_;
     std::vector<std::size_t> reactants_;
     std::vector<std::size_t> products_;
     std::string rateLaw_;
@@ -69,10 +89,11 @@ private:
     std::string originRuleName_;
     mutable std::vector<std::string> originRuleNames_;
     std::shared_ptr<const std::optional<Expression>> rateExpression_;
-    std::optional<Expression> delayExpression_;
+    std::shared_ptr<const std::optional<Expression>> delayExpression_;
     bool nonConsuming_;
     bool absoluteFlux_;
     bool totalRate_;
+    mutable bool lazyCompiledLabel_ = false;
 };
 
 } // namespace bng::ast
