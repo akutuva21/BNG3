@@ -1,6 +1,7 @@
 #include "engine/NetworkGenerator.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -162,51 +163,42 @@ bool parsePrintRules(const compile::SimulationProtocol& protocol) {
     return false;
 }
 
-bool isBondNode(const BNGcore::Node& node) {
-    return node.get_type().get_type_name() == BNGcore::BOND_NODE_TYPE.get_type_name();
-}
+struct CompiledStoichLimit {
+    const BNGcore::NodeType* entityType = nullptr;
+    std::string name;
+    double limit = 0.0;
+};
 
-bool isComponentNode(const BNGcore::Node& node) {
-    if (isBondNode(node)) {
-        return false;
-    }
-    for (auto edge = node.edges_in_begin(); edge != node.edges_in_end(); ++edge) {
-        if (!isBondNode(**edge)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool isMoleculeNode(const BNGcore::Node& node) {
-    return !isBondNode(node) && !isComponentNode(node);
-}
-
-std::map<std::string, std::size_t> countMolecules(const ast::SpeciesGraph& graph) {
-    std::map<std::string, std::size_t> counts;
-    for (auto nodeIter = graph.getGraph().begin(); nodeIter != graph.getGraph().end(); ++nodeIter) {
-        if (isMoleculeNode(**nodeIter)) {
-            ++counts[(*nodeIter)->get_type().get_type_name()];
-        }
-    }
-    return counts;
-}
-
-bool withinStoichLimits(
+bool withinCompiledStoichLimits(
     const ast::SpeciesGraph& graph,
-    const compile::ProtocolAction::GenerateNetworkOptions::MaxStoichLimits& limits) {
+    const std::vector<CompiledStoichLimit>& limits) {
     if (limits.empty()) {
         return true;
     }
-    const auto counts = countMolecules(graph);
-    for (const auto& [name, limit] : limits) {
-        if (!limit.has_value()) {
-            continue;
-        }
-        const auto found = counts.find(name);
-        const auto count = found == counts.end() ? 0.0 : static_cast<double>(found->second);
-        if (count > *limit) {
+    const std::size_t nLim = limits.size();
+    for (std::size_t i = 0; i < nLim; ++i) {
+        if (limits[i].limit < 0.0) {
             return false;
+        }
+    }
+    std::array<std::size_t, 16> stackCounts{};
+    std::vector<std::size_t> heapCounts;
+    std::size_t* counts = stackCounts.data();
+    if (nLim > stackCounts.size()) {
+        heapCounts.assign(nLim, 0);
+        counts = heapCounts.data();
+    }
+    for (const BNGcore::Node* node : graph.getGraph().node_vector()) {
+        if (node->in_degree() != 0 || node->get_type().is_bond_type()) continue;
+        const BNGcore::NodeType* nt = &node->get_type();
+        for (std::size_t i = 0; i < nLim; ++i) {
+            if (nt == limits[i].entityType ||
+                (limits[i].entityType == nullptr && nt->get_type_name() == limits[i].name)) {
+                if (static_cast<double>(++counts[i]) > limits[i].limit) {
+                    return false;
+                }
+                break;
+            }
         }
     }
     return true;
@@ -215,12 +207,14 @@ bool withinStoichLimits(
 bool withinAggLimit(const ast::SpeciesGraph& graph, double maxAgg) {
     // Count total number of molecules in the species (regardless of type)
     std::size_t totalMolecules = 0;
-    for (auto nodeIter = graph.getGraph().begin(); nodeIter != graph.getGraph().end(); ++nodeIter) {
-        if (isMoleculeNode(**nodeIter)) {
-            ++totalMolecules;
+    for (const BNGcore::Node* node : graph.getGraph().node_vector()) {
+        if (node->in_degree() == 0 && !node->get_type().is_bond_type()) {
+            if (static_cast<double>(++totalMolecules) > maxAgg) {
+                return false;
+            }
         }
     }
-    return static_cast<double>(totalMolecules) <= maxAgg;
+    return true;
 }
 
 units::Unit itemUnit() {
@@ -555,6 +549,21 @@ GeneratedNetwork NetworkGenerator::generateNative(
         !maxStoich.empty() || maxAgg.has_value() ||
         options.maxSpecies.has_value() || options.maxReactions.has_value();
 
+    std::vector<CompiledStoichLimit> compiledStoichLimits;
+    if (!maxStoich.empty()) {
+        compiledStoichLimits.reserve(maxStoich.size());
+        const auto& schema = speciesIndex.schema();
+        for (const auto& [name, limit] : maxStoich) {
+            if (!limit.has_value()) continue;
+            const BNGcore::NodeType* entityType = nullptr;
+            const auto it = schema.molNameToId.find(name);
+            if (it != schema.molNameToId.end()) {
+                entityType = schema.molTypes[it->second].entityType;
+            }
+            compiledStoichLimits.push_back(CompiledStoichLimit{entityType, name, *limit});
+        }
+    }
+
     for (std::size_t iter = 0; iter < maxIter; ++iter) {
         const std::size_t previousSpecies = network.species.size();
         const std::size_t previousReactions = network.reactions.size();
@@ -569,7 +578,7 @@ GeneratedNetwork NetworkGenerator::generateNative(
                 filterFn = [&](const ast::SpeciesGraph& graph) {
                     const auto ngF0 = ngTiming ? clock::now() : clock::time_point{};
                     bool ok = true;
-                    if (!withinStoichLimits(graph, maxStoich)) {
+                    if (!withinCompiledStoichLimits(graph, compiledStoichLimits)) {
                         network.generationPrunedSpecies = true;
                         ok = false;
                     } else if (maxAgg.has_value() && !withinAggLimit(graph, *maxAgg)) {

@@ -122,12 +122,14 @@ PatternGraph::copy_from_source ( const PatternGraph & source )
     edge_const_iter_t  edge_iter, edges_end;
     Node               *orig_node, *copy_node, *orig_edge;
 
+    nodes.reserve( nodes.size() + source.size() );
     // copy nodes and build map from original nodes to copied nodes    
     for ( node_iter = source.begin();  node_iter != source.end();  ++node_iter )
     {
         orig_node = *node_iter;     
         // insert copy into the new graph
-        copy_node = add_node ( *orig_node );          
+        copy_node = orig_node->clone();
+        add_node_bulk ( copy_node );
         // map original node to copy
         copy_map->insert( orig_node, copy_node );    
     }
@@ -141,10 +143,11 @@ PatternGraph::copy_from_source ( const PatternGraph & source )
         for ( edge_iter = orig_node->edges_out_begin();  edge_iter != edges_end;  ++edge_iter )
         {
             orig_edge = *edge_iter;        
-            add_edge ( copy_map->mapf(orig_node), copy_map->mapf(orig_edge) );
+            add_edge_bulk ( copy_map->mapf(orig_node), copy_map->mapf(orig_edge) );
         }
 
     }
+    finish_bulk_build();
 
     // copy canonical label
     if ( (canonical_flag = source.is_canonical()) )

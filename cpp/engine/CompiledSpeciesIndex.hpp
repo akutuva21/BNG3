@@ -500,7 +500,7 @@ struct CompactSpecies {
             if (m.siteCount > 2) {
                 mNode->reserve_edges(0, m.siteCount);
             }
-            graph.add_node(mNode);
+            graph.add_node_bulk(mNode);
             if (m.compId >= 0) {
                 mNode->set_compartment(schema.compNames[static_cast<std::size_t>(m.compId)]);
             }
@@ -508,29 +508,30 @@ struct CompactSpecies {
                 const std::uint16_t sIdx = static_cast<std::uint16_t>(m.siteBegin + k);
                 const auto& s = sites[sIdx];
                 const auto& cMeta = mtMeta.comps[s.compSlot];
-                auto* cNode = new BNGcore::Node(*cMeta.entityType);
-                graph.add_node(cNode);
-                graph.add_edge(mNode, cNode);
+                BNGcore::Node* cNode = nullptr;
                 if (s.stateId >= 0 &&
                     static_cast<std::size_t>(s.stateId) < cMeta.labelStates.size()) {
-                    cNode->set_state(cMeta.labelStates[static_cast<std::size_t>(s.stateId)]);
+                    cNode = new BNGcore::Node(
+                        *cMeta.entityType, cMeta.labelStates[static_cast<std::size_t>(s.stateId)]);
+                } else {
+                    cNode = new BNGcore::Node(*cMeta.entityType);
                 }
+                graph.add_node_bulk(cNode);
+                graph.add_edge_bulk(mNode, cNode);
                 if (s.bondCount == 0) {
-                    auto* ub = new BNGcore::Node(BNGcore::BOND_NODE_TYPE);
-                    ub->set_state(BNGcore::UNBOUND_STATE);
-                    graph.add_node(ub);
-                    graph.add_edge(cNode, ub);
+                    auto* ub = new BNGcore::Node(BNGcore::BOND_NODE_TYPE, BNGcore::UNBOUND_STATE);
+                    graph.add_node_bulk(ub);
+                    graph.add_edge_bulk(cNode, ub);
                 }
                 siteNodes[sIdx] = cNode;
             }
         }
 
         for (const auto& b : bonds) {
-            auto* bn = new BNGcore::Node(BNGcore::BOND_NODE_TYPE);
-            bn->set_state(BNGcore::BOUND_STATE);
-            graph.add_node(bn);
-            graph.add_edge(siteNodes[b.siteA], bn);
-            graph.add_edge(siteNodes[b.siteB], bn);
+            auto* bn = new BNGcore::Node(BNGcore::BOND_NODE_TYPE, BNGcore::BOUND_STATE);
+            graph.add_node_bulk(bn);
+            graph.add_edge_bulk(siteNodes[b.siteA], bn);
+            graph.add_edge_bulk(siteNodes[b.siteB], bn);
         }
 
         outOuterComp =

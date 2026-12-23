@@ -757,3 +757,37 @@ TEST_CASE("PatternGraph::structure_version invalidates PatternMatching cache on 
     REQUIRE(!bng::core::patternMatchesSpecies(pattern, target));
     REQUIRE(bng::core::countPatternMatches(pattern, target) == 0);
 }
+
+TEST_CASE("PatternGraph bulk build and inline typed Node constructors preserve MatchIndex invalidation",
+          "[ullmann][core]") {
+    BNGcore::LabelStateType stType("st", "0");
+    stType.add_state("P");
+    BNGcore::EntityType molA("A", BNGcore::ENTITY_NODE_TYPE, BNGcore::NULL_STATE_TYPE);
+    BNGcore::EntityType compX("x", molA, stType);
+
+    BNGcore::PatternGraph g;
+    g.reserve_nodes(3);
+    auto* m = new BNGcore::Node(molA);
+    auto* c = new BNGcore::Node(compX, BNGcore::LabelState(stType, "P"));
+    auto* u = new BNGcore::Node(BNGcore::BOND_NODE_TYPE, BNGcore::UNBOUND_STATE);
+    g.add_node_bulk(m);
+    g.add_node_bulk(c);
+    g.add_node_bulk(u);
+    g.add_edge_bulk(m, c);
+    g.add_edge_bulk(c, u);
+
+    REQUIRE(c->get_state().get_BNG2_string() == "~P");
+    REQUIRE(&u->get_state() == &BNGcore::UNBOUND_STATE);
+    REQUIRE(g.get_BNG2_string() == "A(x~P)");
+
+    // Populate match_index(), then bulk-mutate and verify finish_bulk_build invalidates it.
+    const auto v0 = g.structure_version();
+    REQUIRE(g.match_index().entries.size() == 3);
+    auto* b = new BNGcore::Node(BNGcore::BOND_NODE_TYPE, BNGcore::BOUND_STATE);
+    g.add_node_bulk(b);
+    g.add_edge_bulk(c, b);
+    g.finish_bulk_build();
+    REQUIRE(g.structure_version() != v0);
+    REQUIRE(g.match_index().entries.size() == 4);
+    REQUIRE(&b->get_state() == &BNGcore::BOUND_STATE);
+}
