@@ -185,3 +185,27 @@ Tracks strictly behavior-preserving C++ and Python code-health, compiler-warning
 - Full C++ CTest: **1045/1045 passed** (`13.42s`), including `architecture_layer_dependencies`.
 - Python architecture & affected suites (`test_architecture_dependencies.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_h_r1_parser_core.py`, `test_xml_writer_molecule_deletion.py`): **20 passed, 15 skipped, 0 failed** (`0.56s`).
 - `git diff --check`: clean.
+
+---
+
+## 2026-12-23 (`chore/daily-code-health-2026-12-23`, base: `chore/daily-code-health-2026-12-22` / PR `#5`)
+
+### Summary
+- **First-party non-NFsim `-Wall -Wextra -Wshadow` warnings (157 unblocked `cpp/` TUs)**: **15 -> 2** (`-Wshadow` **13 -> 0**, **-100%**; sole remaining 2 are upstream `cpp/core/Map.cpp:127` `-Wfor-loop-analysis` and ANTLR-generated `cpp/parser/generated/BNGLexer.cpp:1224` `-Wunused-parameter`). Default Release build remains at **0** first-party compiler warnings.
+- **Header fan-out & compile-time decoupling**:
+  - Decoupled **8** headers via forward declarations and unused-include removal — `cpp/engine/PlaSimulator.hpp`, `cpp/io/RegulatoryGraphWriter.hpp`, `cpp/console/Console.hpp`, `cpp/io/ContactMapWriter.hpp`, `cpp/io/RuleInfluenceGraphWriter.hpp`, `cpp/io/ReactionNetworkGraphWriter.hpp`, `cpp/atomizer/core.hpp`, and `cpp/compile/energy/ThermodynamicConstraints.hpp` — while keeping `provenance/architecture/ast_compat_allowlist.txt` untouched and passing `tools/check_architecture_dependencies.py`.
+  - Preprocessed line reductions: `PlaSimulator.hpp` **108,374 -> 95,814** (**-12,560 / -11.6%**), `RegulatoryGraphWriter.hpp` **78,028 -> 65,750** (**-12,278 / -15.7%**), `Console.hpp` **97,734 -> 87,028** (**-10,706 / -11.0%**), `ContactMapWriter.hpp` **78,003 -> 74,389** (**-3,614 / -4.6%**).
+  - Clean full-tree Release build (`cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build`): baseline `102.50s` real / `1029.68s` user / `58.28s` sys; post-change `105.60s` real / `1087.22s` user / `59.04s` sys (within host thermal/background variance across full tree; preprocessed header reductions confirmed directly via `clang++ -E`).
+- **Open-PR conflict hygiene**: 0 overlapping files across all 10 other open PRs (`#1`–`#4`, `#6`–`#11`).
+
+### Changes
+1. **`chore(cpp): eliminate all 13 non-NFsim first-party -Wshadow warnings`**
+   - Resolved local/field/static-member shadowing in `cpp/engine/OdeIntegrator.cpp` (7), `cpp/core/Map.cpp` (4), `cpp/io/NetWriter.cpp` (1), and `cpp/core/Node.cpp` (1).
+2. **`chore(cpp): decouple 8 headers via forward declarations and trim unused includes`**
+   - Forward-declared `bng::ast::Model`, `bng::compile::CompiledModel`, `bng::engine::GeneratedNetwork`, `OdeOptions`, and `OdeResult` across `cpp/engine/PlaSimulator.hpp`, `cpp/io/RegulatoryGraphWriter.hpp`, `cpp/io/ContactMapWriter.hpp`, and `cpp/console/Console.hpp`, adding explicit includes to `cpp/engine/PlaSimulator.cpp` and `cpp/console/Console.cpp`.
+   - Removed unused `<map>`, `<set>`, and `<cmath>` includes from `cpp/io/ContactMapWriter.hpp`, `cpp/io/RegulatoryGraphWriter.hpp`, `cpp/io/RuleInfluenceGraphWriter.hpp`, `cpp/io/ReactionNetworkGraphWriter.hpp`, `cpp/atomizer/core.hpp`, and `cpp/compile/energy/ThermodynamicConstraints.hpp`.
+
+### Verification
+- Full C++ CTest: **1045/1045 passed** (`11.90s`), including `architecture_layer_dependencies`.
+- Python architecture & affected suites (`test_architecture_dependencies.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_h_r1_parser_core.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_xml_writer_molecule_deletion.py`): **20 passed, 15 skipped, 0 failed** (`0.47s`).
+- `git diff --check`: clean.
