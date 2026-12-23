@@ -2,28 +2,128 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <queue>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "parser/ParseBngl.hpp"
+
 namespace bng::engine {
+
+namespace {
+
+struct SsaTfunFileRef {
+    std::string key;
+    std::string path;
+    std::string method;
+};
+
+void collectSsaTfunFiles(const ast::Expression& expr,
+                         std::vector<SsaTfunFileRef>& out) {
+    if (expr.kind() == ast::ExpressionKind::TableFunction &&
+        !expr.tableFilePath().empty()) {
+        out.push_back({expr.tableFileKey(), expr.tableFilePath(), expr.tableMethod()});
+    } else if (expr.kind() == ast::ExpressionKind::Function) {
+        std::string lo = expr.name();
+        std::transform(lo.begin(), lo.end(), lo.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        if (lo == "tfun") {
+            std::string name;
+            if (expr.args().size() == 1 &&
+                expr.args()[0].kind() == ast::ExpressionKind::Identifier) {
+                name = expr.args()[0].name();
+            } else if (expr.args().size() >= 2 &&
+                       expr.args()[1].kind() == ast::ExpressionKind::Identifier) {
+                name = expr.args()[1].name();
+            }
+            if (!name.empty()) {
+                out.push_back({name, name + ".tfun", "linear"});
+            }
+        }
+    }
+    for (const auto& child : expr.args()) {
+        collectSsaTfunFiles(child, out);
+    }
+}
+
+void loadSsaTfunRefs(OdeIntegrator& integrator,
+                     const std::vector<SsaTfunFileRef>& refs,
+                     const std::filesystem::path& sourceDir,
+                     std::set<std::string>& loaded) {
+    for (const auto& ref : refs) {
+        if (!loaded.insert(ref.key).second) continue;
+        std::filesystem::path p(ref.path);
+        if (p.is_relative() && !sourceDir.empty()) {
+            p = sourceDir / p;
+        }
+        std::error_code ec;
+        if (std::filesystem::exists(p, ec) && !ec) {
+            integrator.loadTfun(ref.key, p.string(), ref.method);
+        }
+    }
+}
+
+} // namespace
 
 SsaSimulator::SsaSimulator(const ast::Model& model,
                            const GeneratedNetwork& network,
                            std::filesystem::path sourceDir)
-    : integrator_(model, network), sourceDir_(std::move(sourceDir)) {}
+    : integrator_(model, network), sourceDir_(std::move(sourceDir)) {
+    if (!sourceDir_.empty()) {
+        std::vector<SsaTfunFileRef> refs;
+        for (const auto& fn : model.getFunctions()) {
+            collectSsaTfunFiles(fn.getExpression(), refs);
+        }
+        for (const auto& param : model.getParameters().all()) {
+            collectSsaTfunFiles(param.getExpression(), refs);
+        }
+        for (const auto& rule : model.getReactionRules()) {
+            for (const auto& rate : rule.getRates()) {
+                collectSsaTfunFiles(rate, refs);
+            }
+            if (rule.getDelayExpression().has_value()) {
+                collectSsaTfunFiles(*rule.getDelayExpression(), refs);
+            }
+        }
+        for (const auto& ev : model.getEvents()) {
+            collectSsaTfunFiles(ev.trigger, refs);
+            if (ev.delay.has_value()) collectSsaTfunFiles(*ev.delay, refs);
+            if (ev.priority.has_value()) collectSsaTfunFiles(*ev.priority, refs);
+            for (const auto& asgn : ev.assignments) {
+                collectSsaTfunFiles(asgn.value, refs);
+            }
+        }
+        std::set<std::string> loaded;
+        loadSsaTfunRefs(integrator_, refs, sourceDir_, loaded);
+    }
+}
 
 OdeResult SsaSimulator::simulate(const OdeOptions& opts) {
+    if (!sourceDir_.empty() && !opts.stopIf.empty()) {
+        try {
+            const auto parsed = parser::parseExpression(opts.stopIf);
+            std::vector<SsaTfunFileRef> refs;
+            collectSsaTfunFiles(parsed, refs);
+            std::set<std::string> loaded;
+            loadSsaTfunRefs(integrator_, refs, sourceDir_, loaded);
+        } catch (const std::exception&) {
+            // Let integrateSSA report parse errors consistently.
+        }
+    }
     OdeOptions ssaOpts = opts;
     ssaOpts.method = "ssa";
-    return integrator_.integrateSSA(ssaOpts);
+    return integrator_.integrate(ssaOpts);
 }
 
 void OdeIntegrator::buildSsaFastPlan() {
@@ -134,11 +234,54 @@ void OdeIntegrator::buildSsaFastPlan() {
         ssaFastPlan_.rxnObsOffsets.assign(nRxns + 1, 0u);
     }
 
-    // 2. Compile non-time-dependent functional rate expressions to stack VM
+    // 2. Collect parameters that can be mutated by SBML native events (directly
+    //    or transitively through derived parameter expressions) so they are
+    //    never constant-folded into compiled VM programs.
+    if (!nativeEvents_.empty()) {
+        for (const auto& ev : nativeEvents_) {
+            for (const auto& asgn : ev.assignments) {
+                if (model_.getParameters().contains(asgn.target)) {
+                    ssaFastPlan_.eventMutatedParams.insert(asgn.target);
+                }
+            }
+        }
+        if (!ssaFastPlan_.eventMutatedParams.empty()) {
+            const auto exprReadsMutated = [&](const auto& self,
+                                              const ast::Expression& expr) -> bool {
+                if (expr.kind() == ast::ExpressionKind::Identifier &&
+                    expr.args().empty()) {
+                    if (ssaFastPlan_.eventMutatedParams.count(expr.name()) > 0) {
+                        return true;
+                    }
+                }
+                for (const auto& child : expr.args()) {
+                    if (self(self, child)) return true;
+                }
+                return false;
+            };
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (const auto& param : model_.getParameters().all()) {
+                    const auto& pname = param.getName();
+                    if (ssaFastPlan_.eventMutatedParams.count(pname) > 0) continue;
+                    if (exprReadsMutated(exprReadsMutated, param.getExpression())) {
+                        ssaFastPlan_.eventMutatedParams.insert(pname);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Compile non-time-dependent functional rate expressions to stack VM
     //    and collect exact observable & direct-species dependencies.
     std::vector<std::vector<std::uint32_t>> obsToFuncRxns(compiledGroups_.size());
     std::vector<std::vector<std::uint32_t>> speciesToFuncRxns(nSpecies_);
     const auto resolveConstant = [&](const std::string& name, double& out) -> bool {
+        if (ssaFastPlan_.eventMutatedParams.count(name) > 0) {
+            return false;
+        }
         if (!model_.getParameters().contains(name) ||
             model_.getParameters().isTimeDependent(name)) {
             return false;
@@ -156,8 +299,7 @@ void OdeIntegrator::buildSsaFastPlan() {
     for (const std::size_t r : functionalRxnIndices_) {
         const auto& rxn = compiledRxns_[r];
         if (rxn.isTimeDependent || rxn.isRateRuleChannel ||
-            !rxn.functionalRateExpr.has_value() ||
-            hasPositiveExpressionDelay_ || hasDynamicExpressionDelay_) {
+            !rxn.functionalRateExpr.has_value()) {
             ssaFastPlan_.fallbackFunctionalRxns.push_back(r);
             continue;
         }
@@ -588,15 +730,18 @@ OdeResult OdeIntegrator::integrateSSA(const OdeOptions& opts) {
             }
         }
     };
-    const auto advanceContinuous = [&](double targetLocal) {
-        if (!hasContinuousRateRules || targetLocal <= tau) return;
+    const auto advanceContinuous = [&](double targetLocal) -> bool {
+        if (!hasContinuousRateRules || targetLocal <= tau) return false;
         const double dt = targetLocal - tau;
+        bool moved = false;
         for (const std::size_t s : continuousSpeciesIndices) {
             if (!fixedSpecies_[s] && continuousRates[s] != 0.0) {
                 y[s] += continuousRates[s] * dt;
                 if (y[s] > 0.0) everPopulated[s] = true;
+                moved = true;
             }
         }
+        return moved;
     };
     recomputeContinuousRates();
 
@@ -876,14 +1021,19 @@ OdeResult OdeIntegrator::integrateSSA(const OdeOptions& opts) {
     // selection are O(deg * log R) instead of O(R).  Periodic exact rebuilds
     // guarantee zero floating-point drift (Hlavacek #123).
     const std::size_t nRxns = compiledRxns_.size();
+    bool hasUnexpectedEventParams = false;
+    if (session && !session->eventParameterValues.empty()) {
+        for (const auto& [paramName, _] : session->eventParameterValues) {
+            if (ssaFastPlan_.eventMutatedParams.count(paramName) == 0) {
+                hasUnexpectedEventParams = true;
+                break;
+            }
+        }
+    }
     const bool useFastSsaPlan =
         ssaFastPlan_.valid &&
-        !hasContinuousRateRules &&
-        nativeEvents_.empty() &&
-        !hasPositiveExpressionDelay_ &&
-        !hasDynamicExpressionDelay_ &&
         !hillExhaustionModeActive_ &&
-        !(session && !session->eventParameterValues.empty());
+        !hasUnexpectedEventParams;
     constexpr std::size_t dependencyGraphThreshold = 64;
     const bool useDependencyGraph = !useFastSsaPlan && (nRxns > dependencyGraphThreshold);
     auto& propensities = scratch.propensities;
@@ -1019,7 +1169,11 @@ OdeResult OdeIntegrator::integrateSSA(const OdeOptions& opts) {
                 }
             }
             for (std::size_t r = 0; r < nRxns; ++r) {
-                propensities[r] = computePropensityFast(r, statePtr, rateCoefficientFor(r));
+                if (hasContinuousRateRules && compiledRxns_[r].isRateRuleChannel) {
+                    propensities[r] = 0.0;
+                } else {
+                    propensities[r] = computePropensityFast(r, statePtr, rateCoefficientFor(r));
+                }
             }
             propensityTree.assign(propensities);
             totalPropensity = propensityTree.total();
@@ -1115,6 +1269,7 @@ OdeResult OdeIntegrator::integrateSSA(const OdeOptions& opts) {
         const SsaFastRxn* fastRxns = ssaFastPlan_.fastRxns.data();
         for (std::uint32_t p = db; p < de; ++p) {
             const std::uint32_t r = deps[p];
+            if (hasContinuousRateRules && compiledRxns_[r].isRateRuleChannel) continue;
             const SsaFastRxn& fr = fastRxns[r];
             double rateCoef = fr.rateConstant;
             if ((fr.flags & 1u) != 0u) {
@@ -1475,7 +1630,7 @@ OdeResult OdeIntegrator::integrateSSA(const OdeOptions& opts) {
                 break;
             }
         }
-        advanceContinuous(eventLocal);
+        const bool continuousAdvanced = advanceContinuous(eventLocal);
         tau = eventLocal;
         const double tNow = absTime(tau);
         if (session) {
@@ -1600,6 +1755,36 @@ OdeResult OdeIntegrator::integrateSSA(const OdeOptions& opts) {
             session->pendingCompletions.push_back({
                 tOrigin + (tau + rxn.delay), tOrigin, tau + rxn.delay,
                 selectedRxn, session->nextCompletionOrder++});
+        } else if (useFastSsaPlan &&
+                   ssaFastPlan_.fastRxns[selectedRxn].kind <= 3 &&
+                   ssaFastPlan_.fastRxns[selectedRxn].nP <= 2 &&
+                   (ssaFastPlan_.fastRxns[selectedRxn].flags & 2u) == 0u) {
+            const SsaFastRxn& fr = ssaFastPlan_.fastRxns[selectedRxn];
+            auto decrementFast = [&](std::uint32_t idx) {
+                if (std::abs(y[idx]) >= kMaxExactFloat64Int) {
+                    throw std::runtime_error(
+                        "SSA discrete population exceeds exact float64 integer "
+                        "precision (2^53); cannot decrement without stagnation");
+                }
+                y[idx] -= 1.0;
+                if (y[idx] < 0.0) {
+                    y[idx] = 0.0;
+                    stateClamped = true;
+                }
+            };
+            auto incrementFast = [&](std::uint32_t idx) {
+                if (std::abs(y[idx]) >= kMaxExactFloat64Int) {
+                    throw std::runtime_error(
+                        "SSA discrete population exceeds exact float64 integer "
+                        "precision (2^53); cannot increment without stagnation");
+                }
+                y[idx] += 1.0;
+                everPopulated[idx] = true;
+            };
+            if (fr.kind >= 1 && (fr.fixedMask & 1u) == 0u) decrementFast(fr.r0);
+            if (fr.kind >= 2 && (fr.fixedMask & 2u) == 0u) decrementFast(fr.r1);
+            if (fr.nP >= 1 && (fr.fixedMask & 4u) == 0u) incrementFast(fr.p0);
+            if (fr.nP == 2 && (fr.fixedMask & 8u) == 0u) incrementFast(fr.p1);
         } else {
             for (const auto idx : rxn.reactantIndices) {
                 if (fixedSpecies_[idx]) continue;
@@ -1649,9 +1834,10 @@ OdeResult OdeIntegrator::integrateSSA(const OdeOptions& opts) {
         // differ from the previous step, and the total is rebuilt over all
         // reactions in the original order; on a small network the whole table
         // is re-derived instead.  Both are bit-identical to each other.
-        if (eventApplied) {
-            // Event assignments can write species unrelated to the reaction
-            // that triggered them, so refresh the complete propensity table.
+        if (eventApplied || continuousAdvanced) {
+            // Event assignments or continuous rateRule drift can modify species
+            // outside the fired reaction's discrete stoichiometry, so refresh
+            // the full propensity table (still using SsaFunctionalVm when active).
             recomputeAll();
         } else if (useFastSsaPlan) {
             refreshAffectedFast(selectedRxn, stateClamped);

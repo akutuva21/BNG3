@@ -87,6 +87,10 @@ public:
 
     bool valid() const noexcept { return valid_; }
 
+    bool eval(const double* obs, double& out) const noexcept {
+        return eval(obs, nullptr, out);
+    }
+
     bool eval(const double* obs, const double* state, double& out) const noexcept {
         switch (form_) {
             case FastForm::Const:

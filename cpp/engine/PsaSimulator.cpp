@@ -514,6 +514,8 @@ PsaSimulator::PsaSimulator(const ast::Model& model, const GeneratedNetwork& netw
     compile();
 }
 
+PsaSimulator::~PsaSimulator() = default;
+
 void PsaSimulator::compile() {
     nSpecies_ = network_.species.size();
     fixedSpecies_.assign(nSpecies_, 0u);
@@ -1073,122 +1075,6 @@ void PsaSimulator::compile() {
     createUpdateLists();
 }
 
-bool PsaSimulator::VmProgram::evalBytecode(const double* obs, double& out) const noexcept {
-    if (!valid || code.empty() || maxStack > 64u) return false;
-    double stk[64];
-    std::size_t sp = 0;
-    const VmInstr* PSA_RESTRICT pcPtr = code.data();
-    const std::size_t n = code.size();
-    for (std::size_t pc = 0; pc < n; ++pc) {
-        const VmInstr& ins = pcPtr[pc];
-        switch (ins.op) {
-            case VmOp::Const: stk[sp++] = ins.imm; break;
-            case VmOp::Obs:   stk[sp++] = obs[ins.idx]; break;
-            case VmOp::Add:   --sp; stk[sp - 1] += stk[sp]; break;
-            case VmOp::Sub:   --sp; stk[sp - 1] -= stk[sp]; break;
-            case VmOp::Mul:   --sp; stk[sp - 1] *= stk[sp]; break;
-            case VmOp::Div:   --sp; stk[sp - 1] /= stk[sp]; break;
-            case VmOp::Mod:   --sp; stk[sp - 1] = std::fmod(stk[sp - 1], stk[sp]); break;
-            case VmOp::Pow:   --sp; stk[sp - 1] = std::pow(stk[sp - 1], stk[sp]); break;
-            case VmOp::Neg:   stk[sp - 1] = -stk[sp - 1]; break;
-            case VmOp::Not: {
-                const double v = stk[sp - 1];
-                stk[sp - 1] = (v != 0.0 && !std::isnan(v)) ? 0.0 : 1.0;
-                break;
-            }
-            case VmOp::Eq:  --sp; stk[sp - 1] = (stk[sp - 1] == stk[sp]) ? 1.0 : 0.0; break;
-            case VmOp::Neq: --sp; stk[sp - 1] = (stk[sp - 1] != stk[sp]) ? 1.0 : 0.0; break;
-            case VmOp::Gt:  --sp; stk[sp - 1] = (stk[sp - 1] >  stk[sp]) ? 1.0 : 0.0; break;
-            case VmOp::Ge:  --sp; stk[sp - 1] = (stk[sp - 1] >= stk[sp]) ? 1.0 : 0.0; break;
-            case VmOp::Lt:  --sp; stk[sp - 1] = (stk[sp - 1] <  stk[sp]) ? 1.0 : 0.0; break;
-            case VmOp::Le:  --sp; stk[sp - 1] = (stk[sp - 1] <= stk[sp]) ? 1.0 : 0.0; break;
-            case VmOp::Xor: {
-                --sp;
-                const bool a = (stk[sp - 1] != 0.0 && !std::isnan(stk[sp - 1]));
-                const bool b = (stk[sp] != 0.0 && !std::isnan(stk[sp]));
-                stk[sp - 1] = (a != b) ? 1.0 : 0.0;
-                break;
-            }
-            case VmOp::Exp:   stk[sp - 1] = std::exp(stk[sp - 1]); break;
-            case VmOp::Ln:    stk[sp - 1] = std::log(stk[sp - 1]); break;
-            case VmOp::Log10: stk[sp - 1] = std::log10(stk[sp - 1]); break;
-            case VmOp::Log2:  stk[sp - 1] = std::log2(stk[sp - 1]); break;
-            case VmOp::Sqrt:  stk[sp - 1] = std::sqrt(stk[sp - 1]); break;
-            case VmOp::Abs:   stk[sp - 1] = std::abs(stk[sp - 1]); break;
-            case VmOp::Sin:   stk[sp - 1] = std::sin(stk[sp - 1]); break;
-            case VmOp::Cos:   stk[sp - 1] = std::cos(stk[sp - 1]); break;
-            case VmOp::Tan:   stk[sp - 1] = std::tan(stk[sp - 1]); break;
-            case VmOp::Asin:  stk[sp - 1] = std::asin(stk[sp - 1]); break;
-            case VmOp::Acos:  stk[sp - 1] = std::acos(stk[sp - 1]); break;
-            case VmOp::Atan:  stk[sp - 1] = std::atan(stk[sp - 1]); break;
-            case VmOp::Sinh:  stk[sp - 1] = std::sinh(stk[sp - 1]); break;
-            case VmOp::Cosh:  stk[sp - 1] = std::cosh(stk[sp - 1]); break;
-            case VmOp::Tanh:  stk[sp - 1] = std::tanh(stk[sp - 1]); break;
-            case VmOp::Asinh: stk[sp - 1] = std::asinh(stk[sp - 1]); break;
-            case VmOp::Acosh: stk[sp - 1] = std::acosh(stk[sp - 1]); break;
-            case VmOp::Atanh: stk[sp - 1] = std::atanh(stk[sp - 1]); break;
-            case VmOp::Rint:  stk[sp - 1] = ast::builtins::evaluateRintHalfUp(stk[sp - 1]); break;
-            case VmOp::Floor: stk[sp - 1] = std::floor(stk[sp - 1]); break;
-            case VmOp::Ceil:  stk[sp - 1] = std::ceil(stk[sp - 1]); break;
-            case VmOp::Min2:  --sp; stk[sp - 1] = std::min(stk[sp - 1], stk[sp]); break;
-            case VmOp::Max2:  --sp; stk[sp - 1] = std::max(stk[sp - 1], stk[sp]); break;
-            case VmOp::JumpIfZero: {
-                const double v = stk[--sp];
-                if (!(v != 0.0 && !std::isnan(v))) {
-                    pc = static_cast<std::size_t>(ins.idx) - 1;
-                }
-                break;
-            }
-            case VmOp::Jump:
-                pc = static_cast<std::size_t>(ins.idx) - 1;
-                break;
-            case VmOp::AndShort: {
-                const double v = stk[--sp];
-                if (!(v != 0.0 && !std::isnan(v))) {
-                    stk[sp++] = 0.0;
-                    pc = static_cast<std::size_t>(ins.idx) - 1;
-                }
-                break;
-            }
-            case VmOp::OrShort: {
-                const double v = stk[--sp];
-                if (v != 0.0 && !std::isnan(v)) {
-                    stk[sp++] = 1.0;
-                    pc = static_cast<std::size_t>(ins.idx) - 1;
-                }
-                break;
-            }
-            case VmOp::ToBool: {
-                const double v = stk[sp - 1];
-                stk[sp - 1] = (v != 0.0 && !std::isnan(v)) ? 1.0 : 0.0;
-                break;
-            }
-            case VmOp::Sat3: {
-                sp -= 2;
-                stk[sp - 1] = ast::builtins::evaluateSaturation(stk[sp - 1], stk[sp], stk[sp + 1]);
-                break;
-            }
-            case VmOp::MM4: {
-                sp -= 3;
-                stk[sp - 1] = ast::builtins::evaluateMichaelisMenten4(
-                    stk[sp - 1], stk[sp], stk[sp + 1], stk[sp + 2]);
-                break;
-            }
-            case VmOp::Hill4: {
-                sp -= 3;
-                stk[sp - 1] = ast::builtins::evaluateHillRate(
-                    stk[sp - 1], stk[sp], stk[sp + 1], stk[sp + 2]);
-                break;
-            }
-            default:
-                return false;
-        }
-    }
-    if (sp != 1) return false;
-    out = stk[0];
-    return true;
-}
-
 void PsaSimulator::compileFunctionalVms() {
     hasAnyFunctional_ = false;
     hasAnyDelays_ = false;
@@ -1260,268 +1146,27 @@ void PsaSimulator::compileFunctionalVms() {
 
     if (!hasAnyFunctional_) return;
 
-    std::unordered_map<std::string, std::uint32_t> obsMap;
+    std::unordered_map<std::string, std::size_t> obsMap;
     obsMap.reserve(compiledGroups_.size());
     for (std::size_t g = 0; g < compiledGroups_.size(); ++g) {
-        obsMap.emplace(compiledGroups_[g].name, static_cast<std::uint32_t>(g));
+        obsMap.emplace(compiledGroups_[g].name, g);
     }
-
+    const auto resolveConstant = [&](const std::string& nm, double& val) -> bool {
+        try {
+            val = model_.getParameters().evaluate(nm, 0.0);
+            return std::isfinite(val);
+        } catch (...) {
+            return false;
+        }
+    };
+    std::vector<std::uint32_t> unusedSpecies;
     auto compileExprToVm = [&](const ast::Expression& root,
                                VmProgram& prog,
                                std::vector<std::uint32_t>& usedObs) -> bool {
-        prog.code.clear();
-        prog.maxStack = 0;
-        prog.valid = false;
-        prog.form = VmProgram::FastForm::None;
-        std::uint32_t curStack = 0;
-        auto push = [&](VmInstr ins, int delta) {
-            prog.code.push_back(ins);
-            curStack = static_cast<std::uint32_t>(static_cast<int>(curStack) + delta);
-            if (curStack > prog.maxStack) prog.maxStack = curStack;
-        };
-
-        auto emit = [&](const auto& self, const ast::Expression& expr) -> bool {
-            switch (expr.kind()) {
-                case ast::ExpressionKind::Number:
-                    push({VmOp::Const, 0u, expr.numberValue()}, +1);
-                    return true;
-                case ast::ExpressionKind::Identifier:
-                case ast::ExpressionKind::ObservableRef: {
-                    if (!expr.args().empty()) return false;
-                    const auto& nm = expr.name();
-                    if (nm == "time" || (nm == "t" && !tIsUserSymbol_)) return false;
-                    if (const auto it = obsMap.find(nm); it != obsMap.end()) {
-                        usedObs.push_back(it->second);
-                        push({VmOp::Obs, it->second, 0.0}, +1);
-                        return true;
-                    }
-                    try {
-                        const double val = model_.getParameters().evaluate(nm, 0.0);
-                        push({VmOp::Const, 0u, val}, +1);
-                        return true;
-                    } catch (...) {
-                        return false;
-                    }
-                }
-                case ast::ExpressionKind::Unary: {
-                    if (expr.args().size() != 1) return false;
-                    if (!self(self, expr.args()[0])) return false;
-                    if (expr.name() == "+") return true;
-                    if (expr.name() == "-") { push({VmOp::Neg, 0u, 0.0}, 0); return true; }
-                    if (expr.name() == "!" || expr.name() == "~") { push({VmOp::Not, 0u, 0.0}, 0); return true; }
-                    return false;
-                }
-                case ast::ExpressionKind::Binary: {
-                    if (expr.args().size() != 2) return false;
-                    const auto& op = expr.name();
-                    if (op == "&&" || op == "||") {
-                        if (!self(self, expr.args()[0])) return false;
-                        const std::size_t jmpIdx = prog.code.size();
-                        push({op == "&&" ? VmOp::AndShort : VmOp::OrShort, 0u, 0.0}, -1);
-                        if (!self(self, expr.args()[1])) return false;
-                        push({VmOp::ToBool, 0u, 0.0}, 0);
-                        prog.code[jmpIdx].idx = static_cast<std::uint32_t>(prog.code.size());
-                        return true;
-                    }
-                    if (!self(self, expr.args()[0]) || !self(self, expr.args()[1])) return false;
-                    if (op == "+") push({VmOp::Add, 0u, 0.0}, -1);
-                    else if (op == "-") push({VmOp::Sub, 0u, 0.0}, -1);
-                    else if (op == "*") push({VmOp::Mul, 0u, 0.0}, -1);
-                    else if (op == "/") push({VmOp::Div, 0u, 0.0}, -1);
-                    else if (op == "%") push({VmOp::Mod, 0u, 0.0}, -1);
-                    else if (op == "^" || op == "**") push({VmOp::Pow, 0u, 0.0}, -1);
-                    else if (op == "==") push({VmOp::Eq, 0u, 0.0}, -1);
-                    else if (op == "!=" || op == "~=") push({VmOp::Neq, 0u, 0.0}, -1);
-                    else if (op == ">") push({VmOp::Gt, 0u, 0.0}, -1);
-                    else if (op == ">=") push({VmOp::Ge, 0u, 0.0}, -1);
-                    else if (op == "<") push({VmOp::Lt, 0u, 0.0}, -1);
-                    else if (op == "<=") push({VmOp::Le, 0u, 0.0}, -1);
-                    else if (op == "^^") push({VmOp::Xor, 0u, 0.0}, -1);
-                    else return false;
-                    return true;
-                }
-                case ast::ExpressionKind::Function: {
-                    const auto& nm = expr.name();
-                    const auto& args = expr.args();
-                    if (args.empty()) {
-                        if (const auto it = obsMap.find(nm); it != obsMap.end()) {
-                            usedObs.push_back(it->second);
-                            push({VmOp::Obs, it->second, 0.0}, +1);
-                            return true;
-                        }
-                        if (nm == "_pi" || nm == "_PI") {
-                            push({VmOp::Const, 0u, 3.14159265358979323846}, +1);
-                            return true;
-                        }
-                        if (nm == "_e") {
-                            push({VmOp::Const, 0u, 2.71828182845904523536}, +1);
-                            return true;
-                        }
-                        return false;
-                    }
-                    if (nm == "if" && args.size() == 3) {
-                        if (!self(self, args[0])) return false;
-                        const std::size_t jzPos = prog.code.size();
-                        push({VmOp::JumpIfZero, 0u, 0.0}, -1);
-                        const std::uint32_t stackBefore = curStack;
-                        if (!self(self, args[1])) return false;
-                        const std::size_t jmpPos = prog.code.size();
-                        push({VmOp::Jump, 0u, 0.0}, 0);
-                        prog.code[jzPos].idx = static_cast<std::uint32_t>(prog.code.size());
-                        curStack = stackBefore;
-                        if (!self(self, args[2])) return false;
-                        prog.code[jmpPos].idx = static_cast<std::uint32_t>(prog.code.size());
-                        return true;
-                    }
-                    if (args.size() == 1) {
-                        if (!self(self, args[0])) return false;
-                        if (nm == "exp") push({VmOp::Exp, 0u, 0.0}, 0);
-                        else if (nm == "ln") push({VmOp::Ln, 0u, 0.0}, 0);
-                        else if (nm == "log10") push({VmOp::Log10, 0u, 0.0}, 0);
-                        else if (nm == "log2") push({VmOp::Log2, 0u, 0.0}, 0);
-                        else if (nm == "sqrt") push({VmOp::Sqrt, 0u, 0.0}, 0);
-                        else if (nm == "abs") push({VmOp::Abs, 0u, 0.0}, 0);
-                        else if (nm == "sin") push({VmOp::Sin, 0u, 0.0}, 0);
-                        else if (nm == "cos") push({VmOp::Cos, 0u, 0.0}, 0);
-                        else if (nm == "tan") push({VmOp::Tan, 0u, 0.0}, 0);
-                        else if (nm == "asin") push({VmOp::Asin, 0u, 0.0}, 0);
-                        else if (nm == "acos") push({VmOp::Acos, 0u, 0.0}, 0);
-                        else if (nm == "atan") push({VmOp::Atan, 0u, 0.0}, 0);
-                        else if (nm == "sinh") push({VmOp::Sinh, 0u, 0.0}, 0);
-                        else if (nm == "cosh") push({VmOp::Cosh, 0u, 0.0}, 0);
-                        else if (nm == "tanh") push({VmOp::Tanh, 0u, 0.0}, 0);
-                        else if (nm == "asinh") push({VmOp::Asinh, 0u, 0.0}, 0);
-                        else if (nm == "acosh") push({VmOp::Acosh, 0u, 0.0}, 0);
-                        else if (nm == "atanh") push({VmOp::Atanh, 0u, 0.0}, 0);
-                        else if (nm == "rint") push({VmOp::Rint, 0u, 0.0}, 0);
-                        else if (nm == "floor") push({VmOp::Floor, 0u, 0.0}, 0);
-                        else if (nm == "ceil") push({VmOp::Ceil, 0u, 0.0}, 0);
-                        else if (nm == "min" || nm == "max" || nm == "sum" || nm == "avg") return true;
-                        else return false;
-                        return true;
-                    }
-                    if ((nm == "min" || nm == "max" || nm == "sum" || nm == "avg") && !args.empty()) {
-                        if (!self(self, args[0])) return false;
-                        for (std::size_t i = 1; i < args.size(); ++i) {
-                            if (!self(self, args[i])) return false;
-                            if (nm == "min") push({VmOp::Min2, 0u, 0.0}, -1);
-                            else if (nm == "max") push({VmOp::Max2, 0u, 0.0}, -1);
-                            else push({VmOp::Add, 0u, 0.0}, -1);
-                        }
-                        if (nm == "avg" && args.size() > 1) {
-                            push({VmOp::Const, 0u, 1.0 / static_cast<double>(args.size())}, +1);
-                            push({VmOp::Mul, 0u, 0.0}, -1);
-                        }
-                        return true;
-                    }
-                    std::string lo = nm;
-                    std::transform(lo.begin(), lo.end(), lo.begin(), [](unsigned char c) {
-                        return static_cast<char>(std::tolower(c));
-                    });
-                    if (lo == "sat" && args.size() == 3) {
-                        if (!self(self, args[0]) || !self(self, args[1]) || !self(self, args[2])) return false;
-                        push({VmOp::Sat3, 0u, 0.0}, -2);
-                        return true;
-                    }
-                    if (lo == "mm" && args.size() == 4) {
-                        if (!self(self, args[0]) || !self(self, args[1]) ||
-                            !self(self, args[2]) || !self(self, args[3])) return false;
-                        push({VmOp::MM4, 0u, 0.0}, -3);
-                        return true;
-                    }
-                    if (lo == "hill" && args.size() == 4) {
-                        if (!self(self, args[0]) || !self(self, args[1]) ||
-                            !self(self, args[2]) || !self(self, args[3])) return false;
-                        push({VmOp::Hill4, 0u, 0.0}, -3);
-                        return true;
-                    }
-                    return false;
-                }
-                case ast::ExpressionKind::TableFunction:
-                    return false;
-            }
-            return false;
-        };
-
-        if (!emit(emit, root) || curStack != 1 || prog.maxStack > 64u) {
-            prog.code.clear();
-            prog.valid = false;
-            prog.form = VmProgram::FastForm::None;
-            return false;
-        }
-        bool hasJump = false;
-        for (const auto& ins : prog.code) {
-            if (ins.op == VmOp::Jump || ins.op == VmOp::JumpIfZero ||
-                ins.op == VmOp::AndShort || ins.op == VmOp::OrShort) {
-                hasJump = true;
-                break;
-            }
-        }
-        if (!hasJump) {
-            bool changed = true;
-            while (changed && prog.code.size() >= 3) {
-                changed = false;
-                for (std::size_t i = 0; i + 2 < prog.code.size(); ++i) {
-                    if (prog.code[i].op == VmOp::Const && prog.code[i + 1].op == VmOp::Const) {
-                        const double a = prog.code[i].imm;
-                        const double b = prog.code[i + 1].imm;
-                        const VmOp op = prog.code[i + 2].op;
-                        bool foldable = true;
-                        double folded = 0.0;
-                        if (op == VmOp::Add) folded = a + b;
-                        else if (op == VmOp::Sub) folded = a - b;
-                        else if (op == VmOp::Mul) folded = a * b;
-                        else if (op == VmOp::Div) folded = a / b;
-                        else if (op == VmOp::Pow) folded = std::pow(a, b);
-                        else foldable = false;
-                        if (foldable) {
-                            prog.code[i].imm = folded;
-                            prog.code.erase(prog.code.begin() + static_cast<std::ptrdiff_t>(i + 1),
-                                            prog.code.begin() + static_cast<std::ptrdiff_t>(i + 3));
-                            changed = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        prog.valid = true;
-        prog.form = VmProgram::FastForm::Bytecode;
-        const auto& c = prog.code;
-        if (c.size() == 1 && c[0].op == VmOp::Const) {
-            prog.form = VmProgram::FastForm::Const;
-            prog.c0 = c[0].imm;
-        } else if (c.size() == 1 && c[0].op == VmOp::Obs) {
-            prog.form = VmProgram::FastForm::LinearObs;
-            prog.obs0 = c[0].idx; prog.c0 = 1.0; prog.c1 = 0.0;
-        } else if (c.size() == 3 && c[2].op == VmOp::Mul &&
-                   ((c[0].op == VmOp::Const && c[1].op == VmOp::Obs) ||
-                    (c[0].op == VmOp::Obs && c[1].op == VmOp::Const))) {
-            prog.form = VmProgram::FastForm::LinearObs;
-            prog.obs0 = (c[0].op == VmOp::Obs) ? c[0].idx : c[1].idx;
-            prog.c0 = (c[0].op == VmOp::Const) ? c[0].imm : c[1].imm;
-            prog.c1 = 0.0;
-        } else if (c.size() == 5 && c[0].op == VmOp::Const &&
-                   c[3].op == VmOp::Add && c[4].op == VmOp::Div &&
-                   ((c[1].op == VmOp::Const && c[2].op == VmOp::Obs) ||
-                    (c[1].op == VmOp::Obs && c[2].op == VmOp::Const))) {
-            prog.form = VmProgram::FastForm::InvLinearObs;
-            prog.c0 = c[0].imm;
-            prog.c1 = (c[1].op == VmOp::Const) ? c[1].imm : c[2].imm;
-            prog.obs0 = (c[1].op == VmOp::Obs) ? c[1].idx : c[2].idx;
-        } else if (c.size() == 9 &&
-                   c[0].op == VmOp::Const &&
-                   c[1].op == VmOp::Const && c[2].op == VmOp::Obs && c[3].op == VmOp::Mul &&
-                   c[4].op == VmOp::Const && c[5].op == VmOp::Obs && c[6].op == VmOp::Add &&
-                   c[7].op == VmOp::Div && c[8].op == VmOp::Add &&
-                   c[2].idx == c[5].idx) {
-            prog.form = VmProgram::FastForm::Hill1Obs;
-            prog.c0 = c[0].imm;
-            prog.c1 = c[1].imm;
-            prog.c2 = c[4].imm;
-            prog.obs0 = c[2].idx;
-        }
-        return true;
+        unusedSpecies.clear();
+        return SsaFunctionalVm::compile(root, obsMap, /*nSpecies=*/0,
+                                        resolveConstant, tIsUserSymbol_,
+                                        prog, usedObs, unusedSpecies);
     };
 
     for (std::size_t r = 0; r < nReactions_; ++r) {
@@ -2548,8 +2193,10 @@ OdeResult PsaSimulator::simulate(const OdeOptions& opts, double poplevel,
     // directly to the dedicated exact SSA engine instead of duplicating its
     // hot loop inside PsaSimulator.
     if (poplevel <= 0.0) {
-        SsaSimulator ssa(model_, network_, sourceDir_);
-        return ssa.simulate(opts);
+        if (!ssaDelegate_) {
+            ssaDelegate_ = std::make_unique<SsaSimulator>(model_, network_, sourceDir_);
+        }
+        return ssaDelegate_->simulate(opts);
     }
 
     const std::vector<double> targetTimes = psaOutputTimes(opts);
