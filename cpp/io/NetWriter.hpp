@@ -8,10 +8,11 @@
 #include <vector>
 
 #include "ast/Expression.hpp"
-#include "ast/Function.hpp"
 #include "ast/Model.hpp"
-#include "ast/Rxn.hpp"
-#include "engine/NetworkGenerator.hpp"
+
+namespace bng::engine {
+struct GeneratedNetwork;
+} // namespace bng::engine
 
 namespace bng::io {
 

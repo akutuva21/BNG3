@@ -39,7 +39,7 @@ def test_existing_ci_runs_harness_mutations_and_publishes_inventory():
 def test_differential_reporting_is_additive_and_nightly():
     workflow = parse_workflow(ROOT / ".github/workflows/parity.yml")
     triggers = workflow.get("on", workflow.get(True))
-    assert {"cron": "17 4 * * *"} in triggers["schedule"]
+    assert {"cron": "17 4 * * 0"} in triggers["schedule"]
     steps = workflow["jobs"]["bng2-parity"]["steps"]
     report = next(
         s for s in steps if "scripts/validate.py --tier smoke" in s.get("run", "")

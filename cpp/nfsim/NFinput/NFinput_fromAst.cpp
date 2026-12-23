@@ -280,8 +280,8 @@ bool hasScopedArgument(const std::string& pattern, const std::string& argument) 
     while (position != std::string::npos) {
         const std::size_t end = position + needle.size();
         if (end == pattern.size() || pattern.compare(end, 2, "::") == 0 ||
-            !std::isalnum(static_cast<unsigned char>(pattern[end])) &&
-                pattern[end] != '_') {
+            (!std::isalnum(static_cast<unsigned char>(pattern[end])) &&
+                pattern[end] != '_')) {
             return true;
         }
         position = pattern.find(needle, position + 1);
@@ -3888,186 +3888,6 @@ bool addDynamicReactionRateFunction(
     return true;
 }
 
-// Legacy direct-from-AST energy installer. The live direct path builds through
-// CompiledModel (addEnergyPatternsFromCompiled), which is where barrier-pattern
-// support was added; this function has no callers. Intentionally left without
-// barrier support rather than given an untested second implementation — if it
-// is ever revived, install the barrier table here the same way.
-bool addEnergyPatternsFromAst(const bng::ast::Model& model, System* system,
-                              const std::map<std::string, double>& parameters,
-                              bool verbose) {
-    const auto& energyPatterns = model.getEnergyPatterns();
-    if (energyPatterns.empty()) return true;
-
-    // Canonical BNG3 path: energies arrive evaluated in RT units, matching
-    // BNG2 RateLaw::evaluate_local which builds exp(-(Ea0+phi*dG)) with no RT
-    // divisor. A model-level /RT is already folded into the evaluated Ea0/dG
-    // values, so the effective RT is 1 (no extra scaling). An explicit RT
-    // parameter is honored only on the legacy XML path (parseEnergyPatterns);
-    // here it is ignored.
-    double phi = 0.5;
-    constexpr double rt = 1.0;
-    if (const auto iter = parameters.find("phi"); iter != parameters.end()) phi = iter->second;
-    if (!std::isfinite(phi)) {
-        std::cerr << "[nfsim/ast] energy expansion requires finite phi\n";
-        return false;
-    }
-    if (const auto iter = parameters.find("RT"); iter != parameters.end()) {
-        if (verbose) {
-            std::cerr << "[nfsim/ast] ignoring explicit RT=" << iter->second
-                      << " (canonical path uses RT=1; RT is legacy-XML only)\n";
-        }
-    }
-
-    auto* energyFunction = new EnergyFunction(phi, rt);
-    std::set<std::string> ids;
-    for (std::size_t patternIndex = 0; patternIndex < energyPatterns.size(); ++patternIndex) {
-        const auto& pattern = energyPatterns[patternIndex];
-        EnergyPatternInfo info;
-        info.id = pattern.getLabel().empty()
-                      ? "energy_" + std::to_string(patternIndex + 1)
-                      : pattern.getLabel();
-        if (!ids.insert(info.id).second) {
-            std::cerr << "[nfsim/ast] duplicate energy-pattern id '" << info.id << "'\n";
-            delete energyFunction;
-            return false;
-        }
-
-        std::string diagnostic;
-        if (!evaluateStaticExpression(
-                pattern.getExpression(), parameters, info.energyValue, diagnostic)) {
-            std::cerr << "[nfsim/ast] cannot evaluate energy pattern '" << info.id
-                      << "': " << diagnostic << "\n";
-            delete energyFunction;
-            return false;
-        }
-
-        const auto molecules = collectGraphMolecules(pattern.getGraph().getGraph());
-        if (molecules.empty()) {
-            std::cerr << "[nfsim/ast] energy pattern '" << info.id
-                      << "' contains no molecule graph\n";
-            delete energyFunction;
-            return false;
-        }
-
-        for (std::size_t moleculeIndex = 0; moleculeIndex < molecules.size(); ++moleculeIndex) {
-            const auto& molecule = molecules[moleculeIndex];
-            MoleculeType* moleculeType = nullptr;
-            try {
-                moleculeType = system->getMoleculeTypeByName(molecule.name);
-            } catch (const std::exception& error) {
-                diagnostic = error.what();
-            }
-            if (moleculeType == nullptr) {
-                std::cerr << "[nfsim/ast] cannot map energy pattern '" << info.id
-                          << "': " << diagnostic << "\n";
-                delete energyFunction;
-                return false;
-            }
-
-            EpMolecule energyMolecule;
-            energyMolecule.typeName = molecule.name;
-            energyMolecule.xmlId = "m" + std::to_string(moleculeIndex + 1);
-            for (std::size_t componentIndex = 0;
-                 componentIndex < molecule.components.size(); ++componentIndex) {
-                const auto& component = molecule.components[componentIndex];
-                try {
-                    moleculeType->getCompIndexFromName(component.name);
-                } catch (const std::exception& error) {
-                    std::cerr << "[nfsim/ast] cannot map energy pattern '" << info.id
-                              << "': " << error.what() << "\n";
-                    delete energyFunction;
-                    return false;
-                }
-                EpMolecule::CompInfo energyComponent;
-                energyComponent.name = component.name;
-                energyComponent.isBound = false;
-                energyComponent.isUnbound = component.bonds.empty();
-                energyComponent.stateConstraint = graphStateToken(*component.node);
-                if (energyComponent.stateConstraint == "?" ||
-                    energyComponent.stateConstraint == "*") {
-                    energyComponent.stateConstraint.clear();
-                }
-                energyMolecule.components.push_back(std::move(energyComponent));
-            }
-            info.molecules.push_back(std::move(energyMolecule));
-        }
-
-        std::set<BNGcore::Node*> processedBonds;
-        for (std::size_t moleculeIndex = 0; moleculeIndex < molecules.size(); ++moleculeIndex) {
-            for (std::size_t componentIndex = 0;
-                 componentIndex < molecules[moleculeIndex].components.size(); ++componentIndex) {
-                const auto& component = molecules[moleculeIndex].components[componentIndex];
-                for (auto* bond : component.bonds) {
-                    if (graphBondToken(*bond) != "!+") continue;
-                    if (!processedBonds.insert(bond).second) continue;
-
-                    std::vector<std::pair<int, int>> endpoints;
-                    for (std::size_t candidateMolecule = 0;
-                         candidateMolecule < molecules.size(); ++candidateMolecule) {
-                        for (std::size_t candidateComponent = 0;
-                             candidateComponent < molecules[candidateMolecule].components.size();
-                             ++candidateComponent) {
-                            const auto& candidate =
-                                molecules[candidateMolecule].components[candidateComponent];
-                            if (std::find(candidate.bonds.begin(), candidate.bonds.end(), bond) !=
-                                candidate.bonds.end()) {
-                                endpoints.emplace_back(
-                                    static_cast<int>(candidateMolecule),
-                                    static_cast<int>(candidateComponent));
-                            }
-                        }
-                    }
-                    if (endpoints.size() == 1) {
-                        auto& compInfo = info.molecules[endpoints[0].first].components[endpoints[0].second];
-                        compInfo.isBound = true;
-                        compInfo.isWildcardBound = true;
-                        compInfo.isUnbound = false;
-                        continue;
-                    }
-                    if (endpoints.size() != 2) {
-                        std::cerr << "[nfsim/ast] energy pattern '" << info.id
-                                  << "' has a bound bond without exactly two endpoints\n";
-                        delete energyFunction;
-                        return false;
-                    }
-
-                    EnergyPatternInfo::Bond energyBond;
-                    energyBond.mol1 = endpoints[0].first;
-                    energyBond.comp1 = endpoints[0].second;
-                    energyBond.mol2 = endpoints[1].first;
-                    energyBond.comp2 = endpoints[1].second;
-                    info.bonds.push_back(energyBond);
-                    auto& first = info.molecules[energyBond.mol1].components[energyBond.comp1];
-                    auto& second = info.molecules[energyBond.mol2].components[energyBond.comp2];
-                    first.isBound = true;
-                    second.isBound = true;
-                    first.isWildcardBound = false;
-                    second.isWildcardBound = false;
-                    first.isUnbound = false;
-                    second.isUnbound = false;
-                    first.bondPartnerId = info.molecules[energyBond.mol2].xmlId;
-                    second.bondPartnerId = info.molecules[energyBond.mol1].xmlId;
-                }
-            }
-        }
-        info.energyEvaluator = makeCompartmentSizeExpression(pattern.getExpression());
-
-        energyFunction->addEnergyPattern(info);
-        if (verbose) {
-            std::cerr << "[nfsim/ast] energy pattern " << info.id
-                      << " = " << info.energyValue << "\n";
-        }
-    }
-
-    system->setEnergyFunction(energyFunction);
-    if (verbose) {
-        std::cerr << "[nfsim/ast] parsed " << energyFunction->getNumPatterns()
-                  << " energy pattern(s), RT=" << rt << "\n";
-    }
-    return true;
-}
-
 bool isArrheniusExpression(const bng::ast::Expression& expression) {
     const auto rate = bng::compile::CompiledRateLaw::compile(expression);
     return rate.kind == bng::compile::RateLawKind::ArrheniusEnergy &&
@@ -4565,25 +4385,6 @@ bool buildProductComponentMapping(
                     componentIt->second[offset]});
         }
     }
-    return true;
-}
-
-bool componentNameForGraphRef(
-    const std::vector<bng::ast::SpeciesGraph>& patterns,
-    const bng::ast::ReactionRule::ComponentRef& ref,
-    std::string& name,
-    std::string& diagnostic) {
-    if (ref.patternIndex >= patterns.size()) {
-        diagnostic = "component reference points outside the pattern list";
-        return false;
-    }
-    const auto molecules = collectGraphMolecules(patterns[ref.patternIndex].getGraph());
-    if (ref.moleculeIndex >= molecules.size() ||
-        ref.componentIndex >= molecules[ref.moleculeIndex].components.size()) {
-        diagnostic = "component reference points outside its molecule";
-        return false;
-    }
-    name = molecules[ref.moleculeIndex].components[ref.componentIndex].name;
     return true;
 }
 

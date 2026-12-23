@@ -737,12 +737,12 @@ jobs:
     name: Validation (full corpus, ${{ matrix.os }})
     needs: cpp-build
     runs-on: ${{ matrix.os }}
-    # On PRs, run full corpus validation on Linux only to avoid starving the
-    # shared org macOS/Windows runner pools; run all OSes on main, dispatch,
-    # or PRs labeled `full-matrix`.
     timeout-minutes: 15
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
+      # On PRs, run full corpus validation on Linux only to avoid starving the
+      # shared org macOS/Windows runner pools; run all OSes on main, dispatch,
+      # or PRs labeled `full-matrix`.
       matrix:
         include: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-matrix')) && '[{"os":"ubuntu-22.04","artifact":"bng_cpp-ubuntu-22.04-gcc-12"},{"os":"macos-15","artifact":"bng_cpp-macos-15-clang-arm64"},{"os":"windows-2022","artifact":"bng_cpp-windows-2022-msvc"}]' || '[{"os":"ubuntu-22.04","artifact":"bng_cpp-ubuntu-22.04-gcc-12"}]') }}
 
@@ -926,19 +926,19 @@ jobs:
     name: Python ${{ matrix.python-version }} (${{ matrix.os }})
     needs: [cpp-build, python-integration]
     runs-on: ${{ matrix.os }}
-    # On PRs, run all Python versions on Linux and a single Python 3.12 smoke
-    # job on macOS/Windows to conserve shared org runners; run the full
-    # 3-OS x 6-Python matrix on main, dispatch, or PRs labeled `full-matrix`.
     timeout-minutes: 60
     env:
       BNG3_PYTHON_TEST_MODE: installed
       BNG_CPP: ${{ github.workspace }}/build/cpp/bng_cpp${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
+      # On PRs, run all Python versions on Linux and a single Python 3.12 smoke
+      # job on macOS/Windows to conserve shared org runners; run the full
+      # 3-OS x 6-Python matrix on main, dispatch, or PRs labeled `full-matrix`.
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
         python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
-        exclude: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-matrix')) && '[{"os":"macos-15","python-version":"3.9"},{"os":"macos-15","python-version":"3.10"},{"os":"macos-15","python-version":"3.11"},{"os":"macos-15","python-version":"3.13"},{"os":"macos-15","python-version":"3.14"},{"os":"windows-2022","python-version":"3.9"},{"os":"windows-2022","python-version":"3.10"},{"os":"windows-2022","python-version":"3.11"},{"os":"windows-2022","python-version":"3.13"},{"os":"windows-2022","python-version":"3.14"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-matrix')) && '[]' || '[{"os":"macos-15","python-version":"3.9"},{"os":"macos-15","python-version":"3.10"},{"os":"macos-15","python-version":"3.11"},{"os":"macos-15","python-version":"3.13"},{"os":"macos-15","python-version":"3.14"},{"os":"windows-2022","python-version":"3.9"},{"os":"windows-2022","python-version":"3.10"},{"os":"windows-2022","python-version":"3.11"},{"os":"windows-2022","python-version":"3.13"},{"os":"windows-2022","python-version":"3.14"}]') }}
         include:
           - os: ubuntu-22.04
             cpp_artifact: bng_cpp-ubuntu-22.04-gcc-12

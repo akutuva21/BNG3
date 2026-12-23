@@ -104,7 +104,7 @@ struct TransformationOp {
     CreatedMoleculeId created{0};
     CreatedMoleculeId second_created{0};
     TypeId molecule_type{0};
-    std::vector<std::pair<std::uint32_t, std::int32_t>> initial_states;
+    std::vector<std::pair<std::uint32_t, std::int32_t>> initial_states{};
     CompartmentId initial_compartment{0};
 };
 

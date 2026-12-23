@@ -442,64 +442,6 @@ const std::set<std::string>& native_value_calls() {
     return kSet;
 }
 
-// Helper for _extract_time_only_piecewise_branches (events.py:3721-3803)
-std::optional<std::vector<std::pair<std::string, std::string>>>
-extract_time_only_piecewise_branches(const MathExprPtr& node,
-                                     const EventTranslationContext& context) {
-    if (!node) return std::nullopt;
-    if (const auto* call = std::get_if<CallExpr>(&node->node)) {
-        std::string fname = to_lower_str(call->func);
-        if (fname == "if" && call->args.size() == 3) {
-            auto cond_expr = unparse_py(call->args[0]);
-            auto cond_aff = _extract_affine_time(cond_expr, context);
-            std::string cond_str = cond_expr;
-            if (!cond_aff.has_value()) {
-                // Keep general time comparison check matching events.py
-                const auto* cmp = std::get_if<CompareExpr>(&call->args[0]->node);
-                const auto* cmp_call = std::get_if<CallExpr>(&call->args[0]->node);
-                if (cmp && cmp->ops.size() == 1 && cmp->operands.size() == 2) {
-                    std::string lhs = unparse_py(cmp->operands[0]);
-                    std::string rhs = unparse_py(cmp->operands[1]);
-                    if (!_native_time_against_static(lhs, rhs, context)) return std::nullopt;
-                } else if (cmp_call && cmp_call->args.size() == 2 &&
-                           native_comparison_operators().count(to_lower_str(cmp_call->func)) > 0) {
-                    std::string lhs = unparse_py(cmp_call->args[0]);
-                    std::string rhs = unparse_py(cmp_call->args[1]);
-                    if (!_native_time_against_static(lhs, rhs, context)) return std::nullopt;
-                } else {
-                    return std::nullopt;
-                }
-            }
-            auto then_b = extract_time_only_piecewise_branches(call->args[1], context);
-            auto else_b = extract_time_only_piecewise_branches(call->args[2], context);
-            if (!then_b.has_value() || !else_b.has_value()) return std::nullopt;
-            std::vector<std::pair<std::string, std::string>> out;
-            out.reserve(then_b->size() + else_b->size());
-            out.insert(out.end(), then_b->begin(), then_b->end());
-            out.insert(out.end(), else_b->begin(), else_b->end());
-            return out;
-        }
-    }
-    if (const auto* ife = std::get_if<IfExpr>(&node->node)) {
-        std::string cond_str = unparse_py(ife->test);
-        const auto* cmp = std::get_if<CompareExpr>(&ife->test->node);
-        if (!cmp || cmp->ops.size() != 1 || cmp->operands.size() != 2 ||
-            !_native_time_against_static(unparse_py(cmp->operands[0]),
-                                         unparse_py(cmp->operands[1]), context)) {
-            return std::nullopt;
-        }
-        auto then_b = extract_time_only_piecewise_branches(ife->body, context);
-        auto else_b = extract_time_only_piecewise_branches(ife->orelse, context);
-        if (!then_b.has_value() || !else_b.has_value()) return std::nullopt;
-        std::vector<std::pair<std::string, std::string>> out;
-        out.insert(out.end(), then_b->begin(), then_b->end());
-        out.insert(out.end(), else_b->begin(), else_b->end());
-        return out;
-    }
-    std::string branch_expr = unparse_py(node);
-    return std::vector<std::pair<std::string, std::string>>{{"", branch_expr}};
-}
-
 bool native_state_is_monotone_impl(std::string_view identifier,
                                    const SBMLEvent& event,
                                    const EventTranslationContext& context,

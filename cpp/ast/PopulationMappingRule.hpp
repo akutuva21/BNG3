@@ -5,9 +5,10 @@
 #include <utility>
 
 #include "ReactionRule.hpp"
-#include "Model.hpp"
 
 namespace bng::ast {
+
+class Model;
 
 /**
  * PopulationMappingRule
