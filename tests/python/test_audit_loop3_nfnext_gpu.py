@@ -1006,3 +1006,56 @@ end model"""
     assert float(res["Bonds"][0]) == 0.0
     bonds_end = float(res["Bonds"][-1])
     assert 500.0 < bonds_end <= 600.0
+
+
+def test_gpu_bidirectional_bfs_and_single_pass_species_observables():
+    """Verify GPU bidirectional BFS (ring vs chain DifferentComplex) and O(N) Species observables."""
+    backend = _usable_gpu_backend()
+    if backend is None:
+        pytest.skip("No Metal/CUDA GPU backend available")
+
+    # Ring of 4 A molecules (cannot split on a single A-A unbind with '+' product molecularity)
+    # plus 4-node linear chains (CAN split on single A-A unbind) + Species observables.
+    src = """begin model
+begin molecule types
+  A(l,r)
+end molecule types
+begin seed species
+  A(l!1,r!2).A(l!2,r!3).A(l!3,r!4).A(l!4,r!1) 15
+  A(l,r!1).A(l!1,r!2).A(l!2,r!3).A(l!3,r) 15
+end seed species
+begin observables
+  Species AnyA A()
+  Molecules Bonds A(r!1).A(l!1)
+end observables
+begin reaction rules
+  unbind_split: A(r!1).A(l!1) -> A(r) + A(l) 2.0
+end reaction rules
+end model"""
+    # Exact expectation: the 15 rings have 4 bonds each = 60 bonds that NEVER break (product '+'
+    # forbids ring opening); the 15 chains have 3 bonds each = 45 bonds that decay at rate 2.0.
+    # At t=3.0: each chain bond survives with p = exp(-6), so E[AnyA] = 15 + 15*(1 + 3*(1-p))
+    # and E[Bonds] = 60 + 45*p.
+    t_end = 3.0
+    p_surv = math.exp(-2.0 * t_end)
+    exp_bonds = 60.0 + 45.0 * p_surv
+    exp_species = 15.0 + 15.0 * (1.0 + 3.0 * (1.0 - p_surv))
+
+    gpu = _run_gpu_ensemble(
+        src, ["AnyA", "Bonds"], t_end, backend, batch_size=256, seed=8501
+    )
+    assert gpu["AnyA"][0] >= 15.0 + 15.0  # t=0 had 30 complexes, can only increase
+    _assert_close(gpu["Bonds"][0], gpu["Bonds"][1], exp_bonds, min_tol=1.5)
+    _assert_close(gpu["AnyA"][0], gpu["AnyA"][1], exp_species, min_tol=1.5)
+
+    # Also verify exact t=0 Species observable count (30 complexes, not 120 molecules).
+    res0 = cpp.simulate_nfnext_gpu(
+        cpp.parse_string(src),
+        sample_times=[0.0],
+        batch_size=8,
+        seed=8502,
+        mode="graph",
+        backend=backend,
+    )
+    assert np.all(res0["observables"]["AnyA"][:, 0] == 30.0)
+    assert np.all(res0["observables"]["Bonds"][:, 0] == 105.0)
