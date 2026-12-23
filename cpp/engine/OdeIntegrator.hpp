@@ -352,6 +352,7 @@ private:
         std::vector<double> rxnObsDeltas;
         std::vector<std::uint32_t> depOffsets;
         std::vector<std::uint32_t> depTargets;
+        std::unordered_set<std::string> eventMutatedParams;
         bool valid = false;
     };
     SsaFastPlan ssaFastPlan_;
