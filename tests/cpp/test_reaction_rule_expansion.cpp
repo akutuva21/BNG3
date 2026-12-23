@@ -2998,4 +2998,39 @@ end model
         for (const auto& rxn : net.reactions.all()) totalFactor += rxn.getFactor();
         CHECK(totalFactor == Catch::Approx(12.0));
     }
+
+    SECTION("All-distinct-type canonicalization and in-place pure ChangeState preserve exact network") {
+        // Exercises all-distinct-typeId M>=3 fast path, wildcard no-op ChangeState
+        // null-reaction dropping, and multi-site pure ChangeState in-place restore.
+        auto model = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+  kb 2.0
+end parameters
+begin molecule types
+  A(b,s~u~p)
+  B(a,c,s~u~p)
+  C(b,s~u~p)
+end molecule types
+begin seed species
+  A(b!1,s~u).B(a!1,c!2,s~u).C(b!2,s~u) 10
+  C(b!2,s~u).B(c!2,a!1,s~u).A(b!1,s~u) 5
+end seed species
+begin reaction rules
+  # Wildcard state rule produces a null reaction on already-p sites (must be dropped)
+  r_wild: A(s~?) -> A(s~p) kf
+  # Multi-site simultaneous state change on distinct-type 3-molecule complex
+  r_dual: B(c!1,s~u).C(b!1,s~u) -> B(c!1,s~p).C(b!1,s~p) kb
+end reaction rules
+end model
+)");
+        REQUIRE(model != nullptr);
+        const auto net = engine::NetworkGenerator(*model).generateNative(10);
+        // Two isomorphic seed permutations merge into 1 seed (amount 15), and
+        // 2 rules generate 4 reachable species (uu, pu, up_p, pp_p) and 4 reactions.
+        REQUIRE(net.species.size() == 4);
+        CHECK(net.species.get(0).getAmount() == Catch::Approx(15.0));
+        REQUIRE(net.reactions.size() == 4);
+    }
 }

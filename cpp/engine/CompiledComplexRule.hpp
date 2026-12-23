@@ -243,11 +243,14 @@ public:
 
         // Check mutations: only ChangeState, AddBond, DeleteBond.
         std::size_t deleteBondCount = 0;
+        bool allChangeState = !direction.mutations.empty();
         for (const auto& mut : direction.mutations) {
             if (mut.kind == compile::MutationKind::DeleteBond) {
                 ++deleteBondCount;
-            } else if (mut.kind != compile::MutationKind::ChangeState &&
-                       mut.kind != compile::MutationKind::AddBond) {
+                allChangeState = false;
+            } else if (mut.kind == compile::MutationKind::AddBond) {
+                allChangeState = false;
+            } else if (mut.kind != compile::MutationKind::ChangeState) {
                 return std::nullopt;
             }
         }
@@ -255,6 +258,7 @@ public:
         CompiledComplexRule plan;
         plan.hasDeleteBondMutation_ = (deleteBondCount > 0);
         plan.singleDeleteBond_ = (deleteBondCount == 1);
+        plan.isPureStateChange_ = (nR == 1 && nP == 1 && allChangeState && schema.compDims.empty());
         plan.ruleName_ = std::move(ruleName);
         plan.ruleLabel_ = reverseDirection
             ? (rule.label().empty() ? std::string("_reverse")
@@ -381,6 +385,7 @@ public:
                     continue;
                 }
             }
+            if (fc.products) plan.hasProductFilters_ = true;
             plan.filters_.push_back(std::move(fc));
         }
 
@@ -885,6 +890,8 @@ private:
     bool qualifyLocalScope_ = false;
     bool hasDeleteBondMutation_ = false;
     bool singleDeleteBond_ = false;
+    bool isPureStateChange_ = false;
+    bool hasProductFilters_ = false;
     std::optional<double> staticRate_;
     std::size_t nProductPatterns_ = 0;
     std::size_t numMolTypes_ = 0;
@@ -2164,6 +2171,133 @@ private:
                     SpeciesListT& speciesList,
                     const ProductFilterT& productFilter,
                     CompiledSpeciesIndex& speciesIndex) {
+        const double factor = ruleSymmetryFactor_ * emb.matchOnceWeight;
+
+        // Zero-copy in-place fast path for pure unary ChangeState rules: mutate
+        // stateId(s) directly in speciesIndex, compute CanonKey & probe FlatCanonTable,
+        // and restore immediately before any productFilter / species registration.
+        if (isPureStateChange_ && !hasProductFilters_ && speciesList.getCheckIso()) {
+            auto& sp = speciesIndex.mutableGet(emb.speciesIdx);
+            const std::size_t nMuts = mutations_.size();
+            std::array<std::uint16_t, 8> mutSitesStack{};
+            std::array<std::int16_t, 8> oldStatesStack{};
+            std::vector<std::uint16_t> mutSitesHeap;
+            std::vector<std::int16_t> oldStatesHeap;
+            std::uint16_t* mutSites = mutSitesStack.data();
+            std::int16_t* oldStates = oldStatesStack.data();
+            if (nMuts > mutSitesStack.size()) {
+                mutSitesHeap.resize(nMuts);
+                oldStatesHeap.resize(nMuts);
+                mutSites = mutSitesHeap.data();
+                oldStates = oldStatesHeap.data();
+            }
+            bool anyChanged = false;
+            for (std::size_t mi = 0; mi < nMuts; ++mi) {
+                const std::uint16_t sA = emb.rcSite(mutRcIndices_[mi].srcRcIdx);
+                mutSites[mi] = sA;
+                oldStates[mi] = sp.sites[sA].stateId;
+                const std::int16_t nextSt = mutations_[mi].newStateId;
+                if (sp.sites[sA].stateId != nextSt) {
+                    sp.sites[sA].stateId = nextSt;
+                    anyChanged = true;
+                }
+            }
+            auto restoreSp = [&]() noexcept {
+                for (std::size_t mi = nMuts; mi-- > 0;) {
+                    sp.sites[mutSites[mi]].stateId = oldStates[mi];
+                }
+            };
+            if (!anyChanged) {
+                restoreSp();
+                return;  // identical reactant & product -> null reaction
+            }
+
+            const bool hasKey = detail::computeExactCanonKey(
+                sp, scratchCanonKeys_[0], speciesIndex.scratch(),
+                speciesIndex.maxSymmetryLeaves());
+            if (hasKey) {
+                const auto hit = speciesIndex.findByCanonKey(scratchCanonKeys_[0]);
+                if (hit.has_value()) {
+                    restoreSp();
+                    const std::size_t pIdx = *hit;
+                    if (productFilter &&
+                        !productFilter(speciesList.get(pIdx).getSpeciesGraph())) {
+                        return;
+                    }
+                    if (pIdx == emb.speciesIdx) return;
+                    const std::uint32_t rxnLocalRateId = hasLocalRates_ ? emb.localRateId : 0U;
+                    PendingRxnKey key{
+                        static_cast<std::uint32_t>(emb.speciesIdx), 0U,
+                        static_cast<std::uint32_t>(pIdx), 0U,
+                        rxnLocalRateId, 1U, 1U};
+                    auto [existingIdx, inserted] = pendingRxnMap_.emplace(key, pendingRxns_.size());
+                    if (inserted) {
+                        PendingRxn pr;
+                        pr.r = {emb.speciesIdx, 0};
+                        pr.p = {pIdx, 0};
+                        pr.localRateId = rxnLocalRateId;
+                        pr.nR = 1;
+                        pr.nP = 1;
+                        pr.factor = factor;
+                        pendingRxns_.push_back(pr);
+                    } else {
+                        pendingRxns_[existingIdx].factor += factor;
+                    }
+                    return;
+                }
+            }
+
+            // Cache miss (brand-new species or non-canonical fallback): snapshot the
+            // mutated CompactSpecies into scratchComps_[0] and restore `sp` BEFORE
+            // materializing or mutating speciesIndex.
+            if (scratchComps_.size() < 2) scratchComps_.resize(2);
+            scratchComps_[0] = sp;
+            restoreSp();
+
+            using SpeciesT = std::decay_t<decltype(speciesList.get(0))>;
+            using SpeciesGraphT = std::decay_t<decltype(speciesList.get(0).getSpeciesGraph())>;
+            std::string outerComp;
+            auto rawGraph = scratchComps_[0].materializeGraph(speciesIndex.schema(), outerComp);
+            SpeciesGraphT sg(std::move(rawGraph), outerComp);
+            if (productFilter && !productFilter(sg)) return;
+            SpeciesT matSp(std::move(sg), 0.0, false, outerComp);
+
+            std::size_t pIdx = 0;
+            if (hasKey && speciesIndex.allSpeciesCompactValid(speciesList.size())) {
+                pIdx = speciesList.addKnownUnique(std::move(matSp));
+            } else {
+                std::string exact;
+                const auto existing = speciesList.findExact(matSp, exact);
+                if (existing.has_value()) {
+                    pIdx = *existing;
+                } else {
+                    pIdx = speciesList.addWithExactKey(std::move(matSp), std::move(exact)).first;
+                }
+            }
+            speciesIndex.registerSpecies(pIdx, scratchComps_[0], scratchCanonKeys_[0], hasKey);
+            if (pIdx == emb.speciesIdx) return;
+
+            const std::uint32_t rxnLocalRateId = hasLocalRates_ ? emb.localRateId : 0U;
+            PendingRxnKey key{
+                static_cast<std::uint32_t>(emb.speciesIdx), 0U,
+                static_cast<std::uint32_t>(pIdx), 0U,
+                rxnLocalRateId, 1U, 1U};
+            auto [existingIdx, inserted] = pendingRxnMap_.emplace(key, pendingRxns_.size());
+            if (inserted) {
+                PendingRxn pr;
+                pr.r = {emb.speciesIdx, 0};
+                pr.p = {pIdx, 0};
+                pr.localRateId = rxnLocalRateId;
+                pr.nR = 1;
+                pr.nP = 1;
+                pr.factor = factor;
+                pendingRxns_.push_back(pr);
+            } else {
+                pendingRxns_[existingIdx].factor += factor;
+            }
+            return;
+        }
+
         if (scratchComps_.size() < 2) scratchComps_.resize(2);
         // When nP == 1 and !hasDeleteBondMutation_, mutate scratchComps_[0] in place
         // to avoid copying CompactSpecies twice!
@@ -2174,7 +2308,6 @@ private:
         const std::array<std::uint16_t, 2> siteOffsets{0, 0};
         const std::array<std::uint16_t, 2> molOffsets{0, 0};
         const std::array<const Embedding*, 2> embs{&emb, nullptr};
-        const double factor = ruleSymmetryFactor_ * emb.matchOnceWeight;
         applyMutationsAndEmit(targetAgg, rIdx, 1, siteOffsets, molOffsets, embs,
                               factor, speciesList, productFilter, speciesIndex);
     }
@@ -2195,9 +2328,10 @@ private:
         if (scratchComps_.size() < 2) scratchComps_.resize(2);
         // Build concatenated product directly in scratchComps_[0] when nP == 1!
         CompactSpecies& agg = (nProductPatterns_ == 1) ? scratchComps_[0] : scratchAgg_;
-        agg.clear();
         agg.outerCompId = sp0.outerCompId;
+        agg.valid = false;
         agg.hasPolyvalent = sp0.hasPolyvalent || sp1.hasPolyvalent;
+        agg.hasCanonKey = false;
         agg.molTypeMask = sp0.molTypeMask | sp1.molTypeMask;
         agg.molTypeCounts.resize(numMolTypes_);
         for (std::size_t mt = 0; mt < numMolTypes_; ++mt) {
@@ -2205,30 +2339,40 @@ private:
                 sp0.molTypeCounts[mt] + sp1.molTypeCounts[mt]);
         }
 
-        const std::uint16_t molOff1 = static_cast<std::uint16_t>(sp0.mols.size());
-        const std::uint16_t siteOff1 = static_cast<std::uint16_t>(sp0.sites.size());
+        const std::size_t nM0 = sp0.mols.size();
+        const std::size_t nM1 = sp1.mols.size();
+        const std::size_t nS0 = sp0.sites.size();
+        const std::size_t nS1 = sp1.sites.size();
+        const std::size_t nB0 = sp0.bonds.size();
+        const std::size_t nB1 = sp1.bonds.size();
+        const std::uint16_t molOff1 = static_cast<std::uint16_t>(nM0);
+        const std::uint16_t siteOff1 = static_cast<std::uint16_t>(nS0);
 
-        agg.mols.reserve(sp0.mols.size() + sp1.mols.size());
-        agg.mols.insert(agg.mols.end(), sp0.mols.begin(), sp0.mols.end());
-        for (auto m : sp1.mols) {
+        agg.mols.resize(nM0 + nM1);
+        if (nM0 > 0) std::memcpy(agg.mols.data(), sp0.mols.data(), nM0 * sizeof(CompactMol));
+        for (std::size_t i = 0; i < nM1; ++i) {
+            CompactMol m = sp1.mols[i];
             m.siteBegin = static_cast<std::uint16_t>(m.siteBegin + siteOff1);
-            agg.mols.push_back(m);
+            agg.mols[nM0 + i] = m;
         }
 
-        agg.sites.reserve(sp0.sites.size() + sp1.sites.size());
-        agg.sites.insert(agg.sites.end(), sp0.sites.begin(), sp0.sites.end());
-        for (auto s : sp1.sites) {
+        agg.sites.resize(nS0 + nS1);
+        if (nS0 > 0) std::memcpy(agg.sites.data(), sp0.sites.data(), nS0 * sizeof(CompactSite));
+        for (std::size_t i = 0; i < nS1; ++i) {
+            CompactSite s = sp1.sites[i];
             s.molIdx = static_cast<std::uint16_t>(s.molIdx + molOff1);
             if (s.bondPartner >= 0) s.bondPartner += static_cast<std::int32_t>(siteOff1);
-            agg.sites.push_back(s);
+            agg.sites[nS0 + i] = s;
         }
 
-        agg.bonds.reserve(sp0.bonds.size() + sp1.bonds.size() + 1);
-        agg.bonds.insert(agg.bonds.end(), sp0.bonds.begin(), sp0.bonds.end());
-        for (auto b : sp1.bonds) {
+        agg.bonds.reserve(nB0 + nB1 + 1);
+        agg.bonds.resize(nB0 + nB1);
+        if (nB0 > 0) std::memcpy(agg.bonds.data(), sp0.bonds.data(), nB0 * sizeof(CompactBond));
+        for (std::size_t i = 0; i < nB1; ++i) {
+            CompactBond b = sp1.bonds[i];
             b.siteA = static_cast<std::uint16_t>(b.siteA + siteOff1);
             b.siteB = static_cast<std::uint16_t>(b.siteB + siteOff1);
-            agg.bonds.push_back(b);
+            agg.bonds[nB0 + i] = b;
         }
 
         const std::array<std::size_t, 2> rIdx{emb0.speciesIdx, emb1.speciesIdx};
