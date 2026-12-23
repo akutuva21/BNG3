@@ -638,6 +638,28 @@ bool is_bngl_lexer_keyword(std::string_view token) {
 }
 
 std::string standardize_name(std::string_view value) {
+    if (!value.empty()) {
+        const unsigned char first = static_cast<unsigned char>(value[0]);
+        if ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_') {
+            bool allSimple = true;
+            for (std::size_t i = 1; i < value.size(); ++i) {
+                if (!is_ascii_alnum_or_underscore(static_cast<unsigned char>(value[i]))) {
+                    allSimple = false;
+                    break;
+                }
+            }
+            if (allSimple) {
+                if (is_bngl_lexer_keyword(value)) {
+                    std::string out;
+                    out.reserve(value.size() + 3);
+                    out.append(value.data(), value.size());
+                    out.append("_id", 3);
+                    return out;
+                }
+                return std::string(value);
+            }
+        }
+    }
     std::string result;
     result.reserve(value.size() + 8);
     std::size_t pos = 0;

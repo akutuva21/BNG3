@@ -421,6 +421,7 @@ BNG_HOST_NOINLINE HostResponse handleSbmlToBngl(const JsonValue& req) {
     atomOpts.shared_naming_conventions = &bng::atomizer::default_naming_conventions_ref();
     atomOpts.quiet_mode = true;
     atomOpts.source_path = std::nullopt;
+    atomOpts.populate_result_metadata = false;
     std::string sourceName = "model.sbml";
     if (const JsonValue* opts = getField(req, "options"); opts && opts->isObject()) {
         getOptionalBool(*opts, "atomize", atomOpts.atomize);

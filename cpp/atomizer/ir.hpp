@@ -546,11 +546,13 @@ struct AtomizerOptions {
     std::optional<std::string> source_path;
     bool allow_lossy = false;
     bool bng2_dialect = false;
+    bool populate_result_metadata = true;
 };
 
 struct ParseOptions {
     std::optional<std::string> source_path;
     bool native_dae_runtime = false;
+    bool extract_metadata = true;
 };
 
 struct AtomizeSpeciesOptions {

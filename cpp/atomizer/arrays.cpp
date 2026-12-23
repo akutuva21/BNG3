@@ -3774,7 +3774,41 @@ bool has_arrays_constructs(const XmlDocument& doc) {
     return has_arrays_constructs(doc.root());
 }
 
+namespace {
+
+bool contains_ascii_ci(std::string_view haystack, std::string_view needle_lower) noexcept {
+    if (needle_lower.empty() || haystack.size() < needle_lower.size()) return false;
+    const std::size_t limit = haystack.size() - needle_lower.size();
+    const char firstLower = needle_lower[0];
+    const char firstUpper = (firstLower >= 'a' && firstLower <= 'z')
+                                ? static_cast<char>(firstLower - 'a' + 'A')
+                                : firstLower;
+    for (std::size_t i = 0; i <= limit; ++i) {
+        const char ch = haystack[i];
+        if (ch != firstLower && ch != firstUpper) continue;
+        bool match = true;
+        for (std::size_t j = 1; j < needle_lower.size(); ++j) {
+            unsigned char hc = static_cast<unsigned char>(haystack[i + j]);
+            if (hc >= 'A' && hc <= 'Z') hc = static_cast<unsigned char>(hc - 'A' + 'a');
+            if (static_cast<char>(hc) != needle_lower[j]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
+} // namespace
+
 bool has_arrays_constructs(std::string_view sbml_xml) {
+    if (sbml_xml.find('\0') == std::string_view::npos &&
+        !contains_ascii_ci(sbml_xml, "arrays") &&
+        !contains_ascii_ci(sbml_xml, "vector") &&
+        !contains_ascii_ci(sbml_xml, "selector")) {
+        return false;
+    }
     XmlDocument doc;
     std::string err;
     if (!doc.parse(sbml_xml, err)) {

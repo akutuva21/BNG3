@@ -188,14 +188,16 @@ void populate_common_result_metadata(AtomizerResult& result,
     result.success = true;
     result.bngl = std::move(gen.bngl);
 
-    result.observable_map.reserve(gen.observable_map.size());
-    for (auto& [k, v] : gen.observable_map) {
-        result.observable_map.emplace_back(k, std::move(v));
-    }
+    if (options.populate_result_metadata) {
+        result.observable_map.reserve(gen.observable_map.size());
+        for (auto& [k, v] : gen.observable_map) {
+            result.observable_map.emplace_back(k, std::move(v));
+        }
 
-    result.reaction_rate_functions.reserve(model.reaction_rate_functions.size());
-    for (const auto& [k, v] : model.reaction_rate_functions) {
-        result.reaction_rate_functions.emplace_back(k, v);
+        result.reaction_rate_functions.reserve(model.reaction_rate_functions.size());
+        for (const auto& [k, v] : model.reaction_rate_functions) {
+            result.reaction_rate_functions.emplace_back(k, v);
+        }
     }
 
     result.import_warnings = model.import_warnings;
@@ -217,16 +219,18 @@ void populate_common_result_metadata(AtomizerResult& result,
         !result.algebraic_rules.empty() || !result.fast_equilibrium_rules.empty() ||
         has_uneliminated_algebraic_rule;
 
-    result.source_metadata_payload = source_metadata_payload(model);
-    result.package_metadata_json = model.package_metadata_json;
-    if (move_model) {
-        result.model = std::move(model);
-    } else {
-        result.model = model;
-    }
-    result.sct = to_ir_sct(sct);
-    if (options.atomize) {
-        result.structural_inference = structural_report(sct);
+    if (options.populate_result_metadata) {
+        result.source_metadata_payload = source_metadata_payload(model);
+        result.package_metadata_json = model.package_metadata_json;
+        if (move_model) {
+            result.model = std::move(model);
+        } else {
+            result.model = model;
+        }
+        result.sct = to_ir_sct(sct);
+        if (options.atomize) {
+            result.structural_inference = structural_report(sct);
+        }
     }
 }
 
@@ -270,6 +274,7 @@ AtomizerResult Atomizer::atomize_impl(const std::string& sbml_xml,
         ParseOptions parse_opts;
         parse_opts.source_path = source_path.has_value() ? source_path : options_.source_path;
         parse_opts.native_dae_runtime = options_.native_dae_runtime;
+        parse_opts.extract_metadata = options_.populate_result_metadata;
 
         model_ = parse_sbml_ir(sbml_xml, parse_opts);
         SBMLModel& model = *model_;

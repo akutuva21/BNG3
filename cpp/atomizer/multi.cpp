@@ -2919,6 +2919,23 @@ MultiParseResult parse_multi_package(std::string_view sbml_xml) {
 
 MultiParseResult parse_multi_package(const TiXmlElement* root, std::string_view source_xml) {
     if (root == nullptr) return MultiParseResult{};
+    if (!source_xml.empty() && source_xml.find('\0') == std::string_view::npos) {
+        bool hasMultiToken = false;
+        const std::size_t n = source_xml.size();
+        for (std::size_t i = 0; i + 7 <= n; ++i) {
+            if (source_xml[i] != '/') continue;
+            const auto low = [](char c) noexcept -> char {
+                return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+            };
+            if (low(source_xml[i + 1]) == 'm' && low(source_xml[i + 2]) == 'u' &&
+                low(source_xml[i + 3]) == 'l' && low(source_xml[i + 4]) == 't' &&
+                low(source_xml[i + 5]) == 'i' && source_xml[i + 6] == '/') {
+                hasMultiToken = true;
+                break;
+            }
+        }
+        if (!hasMultiToken) return MultiParseResult{};
+    }
 
     std::vector<DomNode> nodes;
     std::unordered_map<const TiXmlElement*, std::size_t> index_map;
