@@ -332,6 +332,7 @@ public:
         std::vector<std::uint32_t> entry_slot;
         std::vector<std::uint32_t> entry_prev;
         std::vector<std::uint32_t> entry_next;
+        std::uint64_t version{0};
 
         std::size_t size() const noexcept { return entry_slot.size(); }
         bool empty() const noexcept { return entry_slot.empty(); }
@@ -375,6 +376,7 @@ public:
             entry_next.pop_back();
             flat_particles.resize(entry_slot.size() * n_nodes);
             if (use_site_maps) flat_site_maps.resize(entry_slot.size() * total_smap_len);
+            ++version;
         }
 
         void removeAllForSlot(std::uint32_t slot) {
@@ -397,6 +399,7 @@ public:
             if (use_site_maps) {
                 flat_site_maps.insert(flat_site_maps.end(), smaps, smaps + total_smap_len);
             }
+            ++version;
         }
 
         Embedding buildEmbeddingAt(std::size_t pick) const {

@@ -87,6 +87,10 @@ void GenericGraphState::unlinkSlotFromComplex(std::uint32_t slot) const {
         complex_prev_[n] = p;
         if (complex_head_[cid] == slot) complex_head_[cid] = n;
         --complex_size_[cid];
+        if (complex_epoch_tracking_) {
+            complex_epochs_[cid] = ComplexEpochs{++bond_topology_epoch_, ++state_mut_epoch_};
+            markComplexTopoDirty(cid);
+        }
     }
 }
 
@@ -106,6 +110,7 @@ void GenericGraphState::assignSubcomponentNewComplex(const std::vector<std::uint
     complex_size_[newCid] = static_cast<std::uint32_t>(slots.size());
     if (complex_epoch_tracking_) {
         complex_epochs_[newCid] = ComplexEpochs{bond_topology_epoch_, state_mut_epoch_};
+        markComplexTopoDirty(newCid);
     }
     const std::size_t m = slots.size();
     for (std::size_t i = 0; i < m; ++i) {
@@ -281,6 +286,7 @@ ParticleId GenericGraphState::create(TypeId type, CompartmentId comp) {
         complex_size_[cid] = 1;
         if (complex_epoch_tracking_) {
             complex_epochs_[cid] = ComplexEpochs{bond_topology_epoch_, state_mut_epoch_};
+            markComplexTopoDirty(cid);
         }
     }
     auto& typeSlots = slots_by_type_[type];
@@ -396,7 +402,9 @@ void GenericGraphState::setCompartment(ParticleId id, CompartmentId comp) {
     if (id.index >= compartments_.size()) compartments_.resize(id.index + 1, 0);
     compartments_[id.index] = comp;
     if (complex_epoch_tracking_) {
-        complex_epochs_[complex_id_[id.index]].mut = ++state_mut_epoch_;
+        const std::uint32_t cid = complex_id_[id.index];
+        complex_epochs_[cid].mut = ++state_mut_epoch_;
+        markComplexMutDirty(cid);
     }
     markSlotDirty(id.index, kDirtyCompMask);
 }
@@ -404,7 +412,9 @@ std::int32_t GenericGraphState::siteState(ParticleId id, std::uint16_t site) con
 void GenericGraphState::setSiteState(ParticleId id, std::uint16_t site, std::int32_t state) {
     site_states_[offset(id, site)] = state;
     if (complex_epoch_tracking_) {
-        complex_epochs_[complex_id_[id.index]].mut = ++state_mut_epoch_;
+        const std::uint32_t cid = complex_id_[id.index];
+        complex_epochs_[cid].mut = ++state_mut_epoch_;
+        markComplexMutDirty(cid);
     }
     markSlotDirty(id.index, siteDirtyBit(site));
 }
@@ -454,6 +464,7 @@ void GenericGraphState::bindUnchecked(ParticleId a, std::uint16_t sa, ParticleId
         }
         if (complex_epoch_tracking_) {
             complex_epochs_[cidA] = ComplexEpochs{++bond_topology_epoch_, ++state_mut_epoch_};
+            markComplexTopoDirty(cidA);
         }
     }
     markSlotDirty(a.index, siteDirtyBit(sa) | baMask);
@@ -495,6 +506,7 @@ void GenericGraphState::unbindUnchecked(ParticleId a, std::uint16_t sa) {
     const std::uint32_t cid = complex_id_[slotA];
     if (complex_epoch_tracking_) {
         complex_epochs_[cid] = ComplexEpochs{++bond_topology_epoch_, ++state_mut_epoch_};
+        markComplexTopoDirty(cid);
     }
     if (!bAlive || a.index == b.index) return;
     const std::uint32_t slotB = b.index;
@@ -510,6 +522,7 @@ void GenericGraphState::unbindUnchecked(ParticleId a, std::uint16_t sa) {
         complex_size_[newCid] = 1;
         if (complex_epoch_tracking_) {
             complex_epochs_[newCid] = ComplexEpochs{bond_topology_epoch_, state_mut_epoch_};
+            markComplexTopoDirty(newCid);
         }
         markComplexMoved(slotA);
         return;
@@ -524,6 +537,7 @@ void GenericGraphState::unbindUnchecked(ParticleId a, std::uint16_t sa) {
         complex_size_[newCid] = 1;
         if (complex_epoch_tracking_) {
             complex_epochs_[newCid] = ComplexEpochs{bond_topology_epoch_, state_mut_epoch_};
+            markComplexTopoDirty(newCid);
         }
         markComplexMoved(slotB);
         return;

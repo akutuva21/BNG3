@@ -1136,16 +1136,32 @@ int main() {
         assert(st2.complexTopoEpochAtSlot(b.index) > epAB2);
         assert(st2.complexTopoEpochAtSlot(c.index) == epC0);
 
-        // Verify per-complex state_mut_epoch_ bumps on state/compartment edits without touching other complexes.
+        // Verify per-complex state_mut_epoch_ and dirty complex ID tracking.
+        st2.clearDirtyComplexEpochs();
+        assert(st2.dirtyMutComplexIds().empty());
+        assert(st2.dirtyTopoComplexIds().empty());
         const auto mutA0 = st2.complexMutEpochAtSlot(a.index);
         const auto mutC0 = st2.complexMutEpochAtSlot(c.index);
         st2.setSiteStateUnchecked(a, 0, 1);
         assert(st2.complexMutEpochAtSlot(a.index) > mutA0);
         assert(st2.complexMutEpochAtSlot(c.index) == mutC0);
+        assert(st2.dirtyMutComplexIds().size() == 1);
+        assert(st2.dirtyMutComplexIds().front() == st2.complexIdAtSlot(a.index));
+        assert(st2.dirtyTopoComplexIds().empty());
         const auto mutA1 = st2.complexMutEpochAtSlot(a.index);
         st2.setCompartment(a, 1);
         assert(st2.complexMutEpochAtSlot(a.index) > mutA1);
         assert(st2.complexMutEpochAtSlot(c.index) == mutC0);
+        assert(st2.dirtyMutComplexIds().size() == 1); // deduplicated within epoch
+        st2.clearDirtyComplexEpochs();
+        st2.bind(a, 0, b, 0);
+        assert(st2.dirtyTopoComplexIds().size() == 1);
+        assert(st2.dirtyTopoComplexIds().front() == st2.complexIdAtSlot(a.index));
+        assert(st2.dirtyMutComplexIds().size() == 1);
+        st2.clearDirtyComplexEpochs();
+        st2.unbind(a, 0);
+        assert(st2.dirtyTopoComplexIds().size() == 2); // both split components marked dirty
+        assert(st2.dirtyMutComplexIds().size() == 2);
 
         // Verify GenericGraphState::createMonomerBatch matches sequential create() in both
         // fresh-state fast path and fallback path (with complex tracking / reused slots).
