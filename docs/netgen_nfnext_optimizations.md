@@ -768,3 +768,69 @@ Daily profile-guided optimization ledger strictly scoped to BNG3's unique perfor
 - **Large thread-private arrays in Metal GPU graph kernel (`localMlCounts[64]` + `localTouched[16]` + `mState[16]`/`mBondMol[16]`/`mBondSite[16]` kept live across the event loop)**: Passed all 38 GPU tests bit-exact but spilled thread-private registers to device stack memory and reduced Apple M5 Pro SIMD occupancy, regressing `e4_gpu` (-22.4%) and `PushPull_gpu` (-20.4%). Rejected.
 - **Unrolled 4-slot scalar `SmallTouchedSet` with 5 inlined `refreshMolecule` call sites & per-action neighbor loops in Metal GPU graph kernel**: Improved low-divergence `tlbr_gpu` (+10.2%) and `clonal_gpu` (+18.0%), but bloated kernel code size and increased warp divergence on multi-rule models (`e4_gpu` -20.2%, `PushPull_gpu` -14.2%, `simple_system_gpu` -21.5%). Replaced with the single-call-site `mlAnchorSiteMask`/`typeHasPartnerMl` design (`81ef2e71`), turning all 5 Metal GPU workloads positive (+1.74% to +9.89%, bit-exact).
 - **Next alternating focus**: **Network Generation & Pattern Matching** (`cpp/engine/`, `cpp/ast/`, `cpp/core/`) to keep both surfaces balanced.
+
+---
+
+## 2026-12-23 — Network Generation & Core Pattern Graph Pass (4 Optimizations)
+
+- **Branch**: `perf/daily-netgen-nfnext-2026-12-23`
+- **Base**: `main` (`3a7e2aa4`; no open `perf/daily-netgen-nfnext-*` PRs)
+- **Deduplication note**: Alternates cleanly from the previous `NFnext` CPU & Metal GPU pass (`#8`, merged into `main` via `#3`) back onto **Network Generation & Core Pattern Matching** (`cpp/ast/Rxn.*`, `cpp/ast/RxnList.*`, `cpp/ast/ReactionRule.cpp`, `cpp/core/BNGcore.hpp`, `cpp/core/PatternGraph.cpp`, `cpp/engine/CompiledSpeciesIndex.hpp`, `cpp/engine/CompiledComplexRule.hpp`, `cpp/engine/NetworkGenerator.cpp`). Strictly orthogonal to open PRs `#12` (`chore/daily-code-health-2026-12-23`, which touches `cpp/core/Node.cpp` and `Map.cpp` — both untouched here), `#15`, and `#16`.
+- **Hardware**: Apple M5 Pro, 15 CPU cores, 24 GiB RAM (macOS, arm64)
+- **Build configuration**: Identical Release builds (`cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release`) in isolated baseline (`3a7e2aa4`) and candidate worktrees
+- **Methodology**: CPU call-stack sampling (`sample` at 1 ms across `e7_gen`, `egfr_net_gen`, `fceri_ji_gen`, `blbr_gen`, `Motivating_cBNGL`, `isingspin_localfcn`, `isingspin_energy`, both before and after Opt 1–2), followed by per-model warmup (1 run each) and interleaved A/B/B/A timing (5 reps per model, 3 reps on `e7_gen`, alternating order per rep), measuring `NetworkGenerator::generateNative` total time (`BNG_NG_TIMING=1`), checking byte-exact `.net` parity against unmodified baseline `3a7e2aa4`, and verifying species/reaction counts against independent `BNG2.pl`.
+
+### Accepted Optimizations
+
+1. **`4fcfe118` — `perf(ast,netgen): shrink Rxn with outlined delay, lazy labels, and prefetched addCompiledBatch`** (`cpp/ast/Rxn.hpp`, `cpp/ast/Rxn.cpp`, `cpp/ast/RxnList.hpp`, `cpp/ast/RxnList.cpp`, `cpp/engine/CompiledComplexRule.hpp`, `tests/cpp/test_network_generator.cpp`)
+   - Outlined `Rxn::delayExpression_` from an inline 168-byte `std::optional<Expression>` to a 16-byte `std::shared_ptr<const std::optional<Expression>>` (matching `rateExpression_`), shrinking `sizeof(Rxn)` from 344 B to 192 B (-44%) and cutting `std::vector<Rxn>` memory/reallocation traffic nearly in half.
+   - Added `Rxn::CompiledLazyLabelTag` so compiled reactions defer `"ruleLabel|sortedR->products"` string formatting until `Rxn::getLabel()` is actually called, eliminating 172k `to_chars` formatting + string allocations on `e7_gen`.
+   - Added `RxnList::addCompiledBatch()` called in L1-resident 64-entry chunks from `CompiledComplexRule::expand()`, hoisting table capacity checks and issuing `__builtin_prefetch` 8 slots ahead to hide L2/SLC cache misses on large open-addressed `fastTable_` buffers.
+   - Added focused regression tests in `tests/cpp/test_network_generator.cpp` covering `addCompiledBatch` (>8-entry prefetch ring, cross-path dedup, null-reaction drop, lazy label materialization) and outlined `delayExpression_` copy/move preservation.
+   - Individual interleaved gain vs `main`: `e6_gen` **+16.47%**, `e7_gen` **+14.95%**, `e5_gen` **+12.37%**, `isingspin_localfcn` **+7.87%**, `fceri_ji_gen` **+5.44%**, **10/10 Byte-EXACT**.
+
+2. **`bc68f570` — `perf(netgen): prepack CanonKey triples, CSR WL-1, distinct-type rank, and zero-copy pure ChangeState`** (`cpp/engine/CompiledSpeciesIndex.hpp`, `cpp/engine/CompiledComplexRule.hpp`, `tests/cpp/test_reaction_rule_expansion.cpp`)
+   - Added direct `M == 1`, `M == 2` distinct-type/compartment, and `M >= 3` pairwise-distinct-`typeId` O(M) fast paths in `detail::computeExactCanonKey()`, bypassing intrinsic hashing and WL-1 refinement whenever molecule types alone uniquely determine canonical rank.
+   - Pre-packed `rawSiteTriples` and per-molecule `sortedSiteTriples` once per `computeExactCanonKey()` call (with direct pointer writes in `emitDiscreteCanonKeyPrepacked`) and built a compact bound-only CSR adjacency table for `refineWL1CSR()`, skipping all unbound sites and eliminating redundant site packing/sorting across root WL-1 and symmetry-search leaves.
+   - Added a zero-copy in-place mutate-and-restore fast path in `CompiledComplexRule::applyUnary()` for pure `ChangeState` rules (with instant no-op null-reaction early exit and restoration prior to any `productFilter` or `registerSpecies` call), plus single-`resize` + `memcpy` concatenation in `applyBinary()`.
+   - Added focused regression test in `tests/cpp/test_reaction_rule_expansion.cpp` covering all-distinct-type `M >= 3` canonicalization, wildcard no-op `ChangeState` dropping, and multi-site pure `ChangeState` in-place restore.
+   - Cumulative interleaved gain (Opt 1 + Opt 2) vs `main`: `isingspin_localfcn` **+23.00%**, `e7_gen` **+20.75%**, `e6_gen` **+16.47%**, `fceri_ji_gen` **+12.40%**, `egfr_net_gen` **+8.92%**, `isingspin_energy` **+8.11%**, **10/10 Byte-EXACT**.
+
+3. **`ba92a805` — `perf(core,netgen): bulk-build PatternGraph without per-edge atomics, inline typed Node ctors, and fast stoich limits`** (`cpp/core/BNGcore.hpp`, `cpp/core/PatternGraph.cpp`, `cpp/ast/ReactionRule.cpp`, `cpp/engine/CompiledSpeciesIndex.hpp`, `cpp/engine/NetworkGenerator.cpp`, `tests/cpp/test_ullmann.cpp`)
+   - Guarded `PatternGraph::invalidate_match_index()` with a relaxed `match_index_.load()` check before issuing an `acq_rel` atomic `exchange`, and added inline `add_node_bulk`/`add_edge_bulk`/`finish_bulk_build()` helpers used in `CompactSpecies::materializeGraph()`, `PatternGraph::copy_from_source()`, `cloneGraphIntoTarget()`, and `splitIntoSpeciesGraphsByMove()`, cutting per-node/per-edge ARM64 atomic barriers by ~55x.
+   - Added inline `Node(const NodeType&, const LabelState&)` and `Node(const NodeType&, const BondState&)` constructors in `BNGcore.hpp`, eliminating default-`LabelState` construct-then-destroy churn during `materializeGraph()`.
+   - Replaced `std::map<std::string, std::size_t>` allocations in `NetworkGenerator.cpp`'s `withinStoichLimits()` / `withinAggLimit()` with pointer-indexed `EntityType*` stack counters (preserving negative-limit semantics).
+   - Added focused regression test in `tests/cpp/test_ullmann.cpp` covering bulk graph construction, inline typed `Node` constructors, and `finish_bulk_build()` `MatchIndex` invalidation.
+   - Cumulative interleaved gain (Opt 1–3) vs `main`: `e7_gen` **+24.49%**, `e6_gen` **+17.93%**, `e5_gen` **+14.25%**, `egfr_net_gen` **+12.48%**, `isingspin_energy` **+11.18%**, `blbr_gen` **+10.14%**, **10/10 Byte-EXACT**.
+
+4. **`ae1fc5c0` — `perf(ast,netgen): extend RxnList fastTable to local/Arrhenius rules and add O(1) anchored local-obs cache`** (`cpp/ast/RxnList.hpp`, `cpp/ast/RxnList.cpp`, `cpp/engine/CompiledComplexRule.hpp`, `tests/cpp/test_network_generator.cpp`, `tests/cpp/test_reaction_rule_expansion.cpp`)
+   - Extended `RxnList::fastTable_` (using bit 2 of `FastSlot::flags` for `keepOriginRule`, keeping `FastSlot` at 32 bytes) and `addCompiled`/`addCompiledBatch` to support origin-rule-preserving local-function, Arrhenius, and `FunctionProduct` reactions without allocating `reactionSignature` strings or `indexBySignature_` hash nodes.
+   - Added O(1) `FastAnchorTerm` evaluation for 2-node 1-bond molecule-anchored local observables and a packed `uint64_t` count-tuple cache (`localCountsCache_`) in `CompiledComplexRule::computeLocalRateIdForEmbedding()`, eliminating recursive pattern-matching setup and per-embedding `std::string` suffix allocations.
+   - Added focused regression tests covering origin-rule boundary preservation inside `RxnList::fastTable_` (`test_network_generator.cpp`) and 2-node anchored local observables + tuple caching (`test_reaction_rule_expansion.cpp`).
+
+### Interleaved A/B/B/A Results (Cumulative vs Base `3a7e2aa4`)
+
+| Model | Class | Species / Rxns | Base `3a7e2aa4` (ms) | Candidate (ms) | Speedup vs Base | `.net` Parity vs Base | `BNG2.pl` Oracle |
+|---|---|---:|---:|---:|---:|---|---|
+| `tlbr_gen` | Small / polyvalent | 19 / 29 | 0.615 | 0.607 | +1.30% (1.01x) | Byte-EXACT | MATCH (19/29) |
+| `blbr_gen` | Medium / polyvalent | 20 / 92 | 1.453 | 1.315 | **+9.50%** (1.10x) | Byte-EXACT | MATCH (20/92) |
+| `Motivating_cBNGL` | Compartmental | 78 / 354 | 1.540 | 1.490 | **+3.25%** (1.03x) | Byte-EXACT | MATCH (78/354) |
+| `egfr_net_gen` | Large signaling | 356 / 3,749 | 3.929 | 3.638 | **+7.41%** (1.08x) | Byte-EXACT | MATCH (356/3,749) |
+| `fceri_ji_gen` | Large signaling | 354 / 3,680 | 2.704 | 2.343 | **+13.35%** (1.15x) | Byte-EXACT | N/A (Perl error)* |
+| `e5_gen` | Combinatorial multisite | 1,026 / 7,680 | 4.132 | 3.702 | **+10.41%** (1.12x) | Byte-EXACT | MATCH (1,026/7,680) |
+| `e6_gen` | Large combinatorial | 4,098 / 36,864 | 22.227 | 18.685 | **+15.94%** (1.19x) | Byte-EXACT | — |
+| `e7_gen` | Very large combinatorial | 16,386 / 172,032 | 111.968 | 89.787 | **+19.81%** (1.25x) | Byte-EXACT | — |
+| `isingspin_localfcn` | Local functions | 64 / 496 | 1.214 | 0.906 | **+25.37%** (1.34x) | Byte-EXACT | MATCH (64/496) |
+| `isingspin_energy` | Energy / Arrhenius | 64 / 480 | 0.999 | 0.835 | **+16.42%** (1.20x) | Byte-EXACT | MATCH (64/480) |
+
+\* `fceri_ji_gen.bngl` exits nonzero under legacy `BNG2.pl`; BNG3 candidate output is byte-identical to BNG3 baseline `3a7e2aa4`.
+
+### Verification Summary
+- **C++ CTest**: `1,051/1,051` passed (100%, 0 failures, 13.04s, including `architecture_layer_dependencies` and new tests for `RxnList::addCompiledBatch`, lazy compiled labels, outlined `delayExpression_`, `fastTable_` origin-rule preservation, distinct-type canonicalization + in-place `ChangeState`, `PatternGraph` bulk build + typed `Node` ctors, and 2-node anchored local-observable caching).
+- **Python full `tests/python`**: `5,996` passed, `32` skipped, `2` xfailed, `0` regressions (the 3 environment-specific failures—`test_b18_jax_ssa_never_fires_zero_propensity_or_goes_negative`, `test_generated_notebooks_execute_in_qualified_kernel`, and `test_formal_lean_crnt_export_bridge`—are unchanged pre-existing local environment failures).
+- **Oracle & `.net` parity**: `10/10` models are **Byte-EXACT** vs unmodified baseline `3a7e2aa4`; `7/7` compatible models match independent `BNG2.pl` species and reaction counts exactly.
+- **Diff hygiene**: `git diff --check` clean (no Python files modified).
+
+### Rejected / Deferred Experiments
+- **Admitting omitted-duplicate-site binary binding rules (`rejectOmittedDupSites = false`) into `CompiledComplexRule`**: Speeds up `tlbr_gen` (+71.3%) and `blbr_gen` (+77.5%) with isomorphic networks (exact species/reaction counts), but fails the frozen negative-control test `test_reaction_rule_expansion.cpp:717` (`Negative control: omitted-site binding rule retains legacy kernel`). Reverted cleanly to preserve frozen test contracts; `blbr_gen` still achieved **+9.50%** (Byte-EXACT) via `PatternGraph` bulk-build + pointer-indexed `withinCompiledStoichLimits`.
+- **Next alternating focus**: `NFnext` (`cpp/nfnext/` and Metal GPU `cpp/engine/gpu/NfnextMetalBackend.mm`) to keep both surfaces balanced.
