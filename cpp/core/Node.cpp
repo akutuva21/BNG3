@@ -370,7 +370,7 @@ Node::validate_typing ( bool instance ) const
 {
     // define alias for *this
     const Node &      node = *this;
-    const NodeType &  type = node.get_type();
+    const NodeType &  node_type = node.get_type();
     // local variables
     typemap_const_iter_t  type_iter;
     NodeType *            adj_type;
@@ -385,7 +385,7 @@ Node::validate_typing ( bool instance ) const
         if ( node.get_state().is_wildcard() )  return false;
     
     // loop over child types
-    for ( type_iter = type.edges_out_begin();  type_iter != type.edges_out_end();  ++type_iter )
+    for ( type_iter = node_type.edges_out_begin();  type_iter != node_type.edges_out_end();  ++type_iter )
     {
         // get type and function typing object
         adj_type   = type_iter->first;
@@ -415,7 +415,7 @@ Node::validate_typing ( bool instance ) const
     
     
     // loop over parent types
-    for ( type_iter = type.edges_in_begin();  type_iter != type.edges_in_end();  ++type_iter )
+    for ( type_iter = node_type.edges_in_begin();  type_iter != node_type.edges_in_end();  ++type_iter )
     {        
         // get type and typing function object
         adj_type   = type_iter->first;

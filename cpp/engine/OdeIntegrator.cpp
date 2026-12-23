@@ -12582,9 +12582,9 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                             if (conjunctionHolds) {
                                 bool alreadyFiredAtSameRoot = false;
                                 const double prevRoot = lastRootValues_[group];
-                                const double timeScale = std::max(horizonSpan, std::abs(t));
+                                const double rootTimeScale = std::max(horizonSpan, std::abs(t));
                                 const double rootTimeTol =
-                                    rootRelTol * (timeScale > 0.0 ? timeScale : 1.0);
+                                    rootRelTol * (rootTimeScale > 0.0 ? rootTimeScale : 1.0);
                                 const double prevTol = std::max(
                                     triggerRootTol(nativeEventGroups_[group].trigger, t,
                                                    state.data(), derivatives),
@@ -12622,9 +12622,9 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                             const double baseTol = triggerRootTol(
                                 nativeEventGroups_[other].trigger, t, state.data(),
                                 derivatives, &activeScale, &activeDeriv);
-                            const double timeScale = std::max(horizonSpan, std::abs(t));
+                            const double otherTimeScale = std::max(horizonSpan, std::abs(t));
                             const double rootTimeTol =
-                                rootRelTol * (timeScale > 0.0 ? timeScale : 1.0);
+                                rootRelTol * (otherTimeScale > 0.0 ? otherTimeScale : 1.0);
                             const double valueTol =
                                 std::max(baseTol, rootRelTol * std::abs(previous));
                             const double prevTol = std::max(
@@ -12632,7 +12632,7 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                                 1000.0 * std::numeric_limits<double>::epsilon() *
                                     std::max(activeScale,
                                              std::abs(activeDeriv) *
-                                                 (timeScale > 0.0 ? timeScale : 1.0)));
+                                                 (otherTimeScale > 0.0 ? otherTimeScale : 1.0)));
                             bool alreadyFiredAtSameRoot = false;
                             if (previous >= -valueTol) {
                                 for (const auto evIdx : nativeEventGroups_[other].events) {
@@ -13647,9 +13647,9 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
                             IDASetId(session.ida_mem, session.id) != IDA_SUCCESS) {
                             throw std::runtime_error("DAE event reinitialization failed");
                         }
-                        const double icTarget = (time - idaTimeOffset) + icDelta;
+                        const double eventIcTarget = (time - idaTimeOffset) + icDelta;
                         clearSolverCallbackException();
-                        const int evIcFlag = IDACalcIC(session.ida_mem, IDA_YA_YDP_INIT, icTarget);
+                        const int evIcFlag = IDACalcIC(session.ida_mem, IDA_YA_YDP_INIT, eventIcTarget);
                         rethrowSolverCallbackException();
                         if (evIcFlag != IDA_SUCCESS ||
                             IDAGetConsistentIC(session.ida_mem, session.y,
@@ -13674,8 +13674,8 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
                             IDASetId(session.ida_mem, session.id) != IDA_SUCCESS) {
                             throw std::runtime_error("DAE scheduled step knot reinitialization failed");
                         }
-                        const double icTarget = (time - idaTimeOffset) + icDelta;
-                        if (IDACalcIC(session.ida_mem, IDA_YA_YDP_INIT, icTarget) !=
+                        const double knotIcTarget = (time - idaTimeOffset) + icDelta;
+                        if (IDACalcIC(session.ida_mem, IDA_YA_YDP_INIT, knotIcTarget) !=
                                 IDA_SUCCESS ||
                             IDAGetConsistentIC(session.ida_mem, session.y,
                                                session.ydot) != IDA_SUCCESS) {
@@ -13982,10 +13982,10 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
                                 IDASetId(session.ida_mem, session.id) != IDA_SUCCESS) {
                                 throw std::runtime_error("DAE event reinitialization failed");
                             }
-                            const double icTarget = (time - idaTimeOffset) + icDelta;
+                            const double eventIcTarget = (time - idaTimeOffset) + icDelta;
                             clearSolverCallbackException();
                             const int icFlag = IDACalcIC(
-                                session.ida_mem, IDA_YA_YDP_INIT, icTarget);
+                                session.ida_mem, IDA_YA_YDP_INIT, eventIcTarget);
                             rethrowSolverCallbackException();
                             const int getIcFlag = icFlag == IDA_SUCCESS
                                 ? IDAGetConsistentIC(session.ida_mem, session.y,
@@ -14170,9 +14170,9 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
                         IDASetId(session.ida_mem, session.id) != IDA_SUCCESS) {
                         throw std::runtime_error("DAE event reinitialization failed");
                     }
-                    const double icTarget = (time - idaTimeOffset) + icDelta;
+                    const double eventIcTarget = (time - idaTimeOffset) + icDelta;
                     clearSolverCallbackException();
-                    const int evIcFlag = IDACalcIC(session.ida_mem, IDA_YA_YDP_INIT, icTarget);
+                    const int evIcFlag = IDACalcIC(session.ida_mem, IDA_YA_YDP_INIT, eventIcTarget);
                     rethrowSolverCallbackException();
                     if (evIcFlag != IDA_SUCCESS ||
                         IDAGetConsistentIC(session.ida_mem, session.y,
@@ -14196,8 +14196,8 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
                         IDASetId(session.ida_mem, session.id) != IDA_SUCCESS) {
                         throw std::runtime_error("DAE scheduled step knot reinitialization failed");
                     }
-                    const double icTarget = (time - idaTimeOffset) + icDelta;
-                    if (IDACalcIC(session.ida_mem, IDA_YA_YDP_INIT, icTarget) !=
+                    const double knotIcTarget = (time - idaTimeOffset) + icDelta;
+                    if (IDACalcIC(session.ida_mem, IDA_YA_YDP_INIT, knotIcTarget) !=
                             IDA_SUCCESS ||
                         IDAGetConsistentIC(session.ida_mem, session.y,
                                            session.ydot) != IDA_SUCCESS) {

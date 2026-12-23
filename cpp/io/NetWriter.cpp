@@ -2547,8 +2547,8 @@ std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRatePara
 
                 // Also process reverse rule if bidirectional with local function rates
                 if (rule.getRates().size() > 1) {
-                const std::string reverseRuleName = "_reverse__" + ruleName;
-                if (derived.find(reverseRuleName) == derived.end()) {
+                const std::string revRuleName = "_reverse__" + ruleName;
+                if (derived.find(revRuleName) == derived.end()) {
                     const auto reverseRateExprObj = ast::partialEvaluate(
                         rule.getRates()[1], model.getFunctions());
                     const ast::Function* reverseMatchedFunc = nullptr;
@@ -2570,12 +2570,12 @@ std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRatePara
                         // convention; other paths keep their existing names.
                         std::string revBaseParam = moleculeTagLocal
                             ? "__reverse__R" + std::to_string(ruleIndex) + "_local"
-                            : reverseRuleName.substr(std::string("_reverse__").size()) + "r_local";
+                            : revRuleName.substr(std::string("_reverse__").size()) + "r_local";
                         revInfo.paramName = revBaseParam;
                         revInfo.isLocalFunction = true;
                         bool revHasLocalSuffix = false;
                         for (const auto& rxn : network.reactions.all()) {
-                            if (rxn.getOriginRuleName() == reverseRuleName &&
+                            if (rxn.getOriginRuleName() == revRuleName &&
                                 rxn.getRateLaw().find("|local:") != std::string::npos) {
                                 revHasLocalSuffix = true;
                                 break;
@@ -2586,7 +2586,7 @@ std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRatePara
                         std::size_t revRxnIdx = 0;
                         std::map<std::pair<std::size_t, std::string>, std::pair<std::string, double>> revContextToRate;
                         for (const auto& rxn : network.reactions.all()) {
-                            if (rxn.getOriginRuleName() != reverseRuleName) { ++revRxnIdx; continue; }
+                            if (rxn.getOriginRuleName() != revRuleName) { ++revRxnIdx; continue; }
                             if (rxn.getReactants().empty()) { ++revRxnIdx; continue; }
                             std::size_t speciesIdx = rxn.getReactants()[0];
 
@@ -2657,7 +2657,7 @@ std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRatePara
                         }
                         revInfo.expression = "0";
                         revInfo.exprTree = ast::Expression::number(0);
-                        derived.emplace(reverseRuleName, std::move(revInfo));
+                        derived.emplace(revRuleName, std::move(revInfo));
                     }
                 }
                 }

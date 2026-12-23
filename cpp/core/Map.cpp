@@ -169,18 +169,18 @@ Map::mapf ( const Map & f ) const
     Map * gof = new Map();
     // other local variables...
     Node              *gof_node;
-    nodemap_const_iter_t  nodemap_const_iter;    
+    nodemap_const_iter_t  map_const_iter;
     
     // define source and target graphs for composition
     gof->set_source_graph( f.get_source_graph() );
     gof->set_target_graph( g.get_target_graph() );        
 
     // loop over the domain of f
-    for ( nodemap_const_iter = f.begin();  nodemap_const_iter != f.end();  ++nodemap_const_iter )
+    for ( map_const_iter = f.begin();  map_const_iter != f.end();  ++map_const_iter )
     {
-        gof_node = g.mapf ( nodemap_const_iter->second );
+        gof_node = g.mapf ( map_const_iter->second );
         if ( gof_node != 0 )
-            gof->insert ( nodemap_const_iter->first, gof_node );
+            gof->insert ( map_const_iter->first, gof_node );
     }
     return gof;
 }
@@ -197,14 +197,14 @@ Map::invert ( ) const
     // create inverted map
     Map * inverse_map = new Map();
     // other local variables
-    nodemap_const_iter_t  nodemap_const_iter;
+    nodemap_const_iter_t  map_const_iter;
     
     // set source and target graphs of inverse
     inverse_map->set_source_graph ( get_target_graph() );
     inverse_map->set_target_graph ( get_source_graph() );    
     // loop over domain of original map
-    for ( nodemap_const_iter = begin();  nodemap_const_iter != end();  ++nodemap_const_iter )
-        inverse_map->insert (nodemap_const_iter->second, nodemap_const_iter->first );
+    for ( map_const_iter = begin();  map_const_iter != end();  ++map_const_iter )
+        inverse_map->insert (map_const_iter->second, map_const_iter->first );
     // return inverse map
     return inverse_map;
 }
@@ -282,7 +282,7 @@ void
 Map::print ( ) const
 {
     node_const_iter_t  node_iter;
-    nodemap_const_iter_t   nodemap_iter;
+    nodemap_const_iter_t   map_iter;
 
     std::cout << "/// Map::print_map ///" << std::endl;
     std::cout << "PatternGraph:  " << source_graph << " -> " << target_graph << "\n" << std::endl;
@@ -295,10 +295,10 @@ Map::print ( ) const
     std::cout << "// detailed map spec: //" << std::endl;
     if ( source_graph == 0 )
     {   // if source graph is not defined
-        for ( nodemap_iter = begin();  nodemap_iter != end();  ++nodemap_iter )
+        for ( map_iter = begin();  map_iter != end();  ++map_iter )
         {
-            std::cout << nodemap_iter->first->get_label() << " : " << nodemap_iter->first << " -> ";
-            std::cout << nodemap_iter->second->get_label() << " : " << nodemap_iter->second;
+            std::cout << map_iter->first->get_label() << " : " << map_iter->first << " -> ";
+            std::cout << map_iter->second->get_label() << " : " << map_iter->second;
             std::cout << std::endl;      
         }
     }
@@ -308,11 +308,11 @@ Map::print ( ) const
         {
             std::cout << (*node_iter)->get_label() << " : " << *node_iter << " -> ";
         
-            nodemap_iter = nodemap.find( *node_iter );
-            if ( nodemap_iter == nodemap.end() )
+            map_iter = nodemap.find( *node_iter );
+            if ( map_iter == nodemap.end() )
                 std::cout << "NULL";
             else
-                std::cout << (nodemap_iter->second)->get_label() << " : " << *node_iter;
+                std::cout << (map_iter->second)->get_label() << " : " << *node_iter;
         
             std::cout << std::endl;
         }
@@ -326,13 +326,13 @@ void
 Map::quick_merge ( map_container_t & maps )
 {
     Map            *curr_map;
-    nodemap_iter_t  nodemap_iter;
+    nodemap_iter_t  map_iter;
     while ( !maps.empty() )
     {   // remove graph from back of graphs
         curr_map = maps.withdraw_back();
         // insert nodes of this graph into aggregate graph
-        for ( nodemap_iter = curr_map->begin();  nodemap_iter != curr_map->end();  ++nodemap_iter )
-            nodemap.insert ( *nodemap_iter );
+        for ( map_iter = curr_map->begin();  map_iter != curr_map->end();  ++map_iter )
+            nodemap.insert ( *map_iter );
         // clear current map
         delete curr_map;
     };
