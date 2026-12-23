@@ -364,10 +364,18 @@ void registerClockBreakpoints(NFcore::System& nfSystem, const bng::ast::Model& m
     }
 }
 
+class NullStreamBuf final : public std::streambuf {
+protected:
+    int overflow(int c) override { return c; }
+    std::streamsize xsputn(const char*, std::streamsize n) override { return n; }
+};
+
 struct CoutCaptureGuard {
-    std::ostringstream buf;
     std::streambuf* prev;
-    CoutCaptureGuard() : prev(std::cout.rdbuf(buf.rdbuf())) {}
+    CoutCaptureGuard() {
+        static NullStreamBuf nullBuf;
+        prev = std::cout.rdbuf(&nullBuf);
+    }
     ~CoutCaptureGuard() { std::cout.rdbuf(prev); }
 };
 
@@ -428,19 +436,19 @@ BNG_HOST_NOINLINE HostResponse handleNfRun(const JsonValue& req) {
     prov.solver = "nfcore";
     prov.phasesRequested = 1;
 
-    std::string bnglSource;
-    if (!getOptionalString(req, "bngl_source", bnglSource) || bnglSource.empty()) {
+    const std::string* bnglSourcePtr = getOptionalStringPtr(req, "bngl_source");
+    if (!bnglSourcePtr || bnglSourcePtr->empty()) {
         return makeJsonResponse(buildErrorJson(
             "nf_run", "failed", "transport", "MISSING_SOURCE",
             "Request field 'bngl_source' must be a non-empty BNGL string", prov));
     }
+    const std::string& bnglSource = *bnglSourcePtr;
 
     std::string sourceName = "inline.bngl";
     getOptionalString(req, "source_name", sourceName);
 
-    std::string engine = "nfcore";
-    if (getOptionalString(req, "engine", engine)) {
-        engine = lowercase(engine);
+    if (const std::string* enginePtr = getOptionalStringPtr(req, "engine")) {
+        const std::string engine = lowercase(*enginePtr);
         if (engine == "nfnext") {
             return makeJsonResponse(buildErrorJson(
                 "nf_run", "unsupported", "capability", "UNSUPPORTED_ENGINE",
@@ -789,15 +797,20 @@ BNG_HOST_NOINLINE HostResponse handleNfRun(const JsonValue& req) {
             nfSystem->equilibrate(equil);
         }
 
-        for (auto* obs : nfSystem->getObsToOutput()) {
+        const auto& obsList = nfSystem->getObsToOutput();
+        obsNames.reserve(obsList.size());
+        for (auto* obs : obsList) {
             if (obs) obsNames.push_back(obs->getName());
         }
         const std::size_t nObs = obsNames.size();
         obsSeries.resize(nObs);
+        for (auto& col : obsSeries) {
+            col.reserve(nSteps + 1);
+        }
 
         const auto recordObservables = [&]() {
             std::size_t idx = 0;
-            for (auto* obs : nfSystem->getObsToOutput()) {
+            for (auto* obs : obsList) {
                 if (obs) {
                     obsSeries[idx].push_back(static_cast<double>(obs->getCount()));
                     ++idx;

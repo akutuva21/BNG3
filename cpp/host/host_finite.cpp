@@ -1039,7 +1039,12 @@ HostResponse packExecutionResult(
 
     // Aggregate time points, species concentrations, observables, and functions across phases,
     // deduplicating the initial overlapping t == t_start row on continue=>1 phases (matching OdeIntegrator::writeOutputFiles).
+    std::size_t estimatedRows = 0;
+    for (const auto& phase : res.phases) {
+        estimatedRows += phase.odeResult.timePoints.size();
+    }
     std::vector<double> allTimePoints;
+    allTimePoints.reserve(estimatedRows);
     std::size_t maxSpeciesCols = 0;
     std::size_t maxObsCols = 0;
     std::size_t maxFuncCols = 0;
@@ -1165,6 +1170,7 @@ HostResponse packExecutionResult(
 
     HostResponse resp;
     resp.setBuffer0(HostBuffer{});  // placeholder for Buffer 0
+    resp.reserveTotal(5);
 
     struct BufMeta {
         uint32_t index;
@@ -1176,6 +1182,7 @@ HostResponse packExecutionResult(
         std::vector<std::string> headers;
     };
     std::vector<BufMeta> bufMetas;
+    bufMetas.reserve(5);
 
     {
         const uint32_t idx = resp.pushBuffer(HostBuffer::fromDoublesLE(std::move(allTimePoints)));
@@ -1205,7 +1212,7 @@ HostResponse packExecutionResult(
     const auto& netOpt = sess.executor->state().network;
     const std::size_t reactionCount = netOpt.has_value() ? netOpt->reactions.size() : 0;
 
-    JsonWriter oss;
+    JsonWriter oss(1024);
     oss << "{"
         << "\"ok\":true,"
         << "\"status\":" << jsonString(status) << ","
