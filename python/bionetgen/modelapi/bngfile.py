@@ -49,6 +49,18 @@ def _compact_bngl_expr(text: str) -> str:
     return re.sub(r"\s+", "", str(text).strip())
 
 
+def _read_bngl_text(path) -> str:
+    """Read a BNGL file as UTF-8, falling back to CP1252 for legacy comments."""
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
 def _split_top_level_call_args(rate_text: str) -> Optional[List[str]]:
     text = str(rate_text).strip()
     open_idx = text.find("(")
@@ -347,62 +359,60 @@ class BNGFile:
         # Get model name and setup path stuff
         path, model_file = os.path.split(model_path)
         # open model and strip actions
-        with open(model_path, "r", encoding="UTF-8") as mf:
-            # read and strip actions
-            mstr = mf.read()
-            # Collapse `\`+newline live-line continuations so the action parser
-            # sees the same logical lines as BNG2.pl. A marker at or after a
-            # `#` is part of the comment (BNG2.pl does not continue from it), so
-            # it must be left alone; otherwise the following physical line --
-            # often a live definition -- is glued into the comment and lost.
-            # Trailing whitespace between the `\` and the newline is tolerated,
-            # matching the pinned PyBioNetGen 28bf351 / BNG2.pl behavior.
-            mstr = re.sub(r"^([^#\n]*)\\[ \t]*\n", r"\1", mstr, flags=re.MULTILINE)
-            mlines = mstr.split("\n")
+        mstr = _read_bngl_text(model_path)
+        # Collapse `\`+newline live-line continuations so the action parser
+        # sees the same logical lines as BNG2.pl. A marker at or after a
+        # `#` is part of the comment (BNG2.pl does not continue from it), so
+        # it must be left alone; otherwise the following physical line --
+        # often a live definition -- is glued into the comment and lost.
+        # Trailing whitespace between the `\` and the newline is tolerated,
+        # matching the pinned PyBioNetGen 28bf351 / BNG2.pl behavior.
+        mstr = re.sub(r"^([^#\n]*)\\[ \t]*\n", r"\1", mstr, flags=re.MULTILINE)
+        mlines = mstr.split("\n")
 
-            stripped_lines = []
-            self.parsed_actions = []
-            self.parsed_protocol_actions = []
-            in_protocol = False
-            for line in mlines:
-                if re.match(r"\s*begin\s+protocol\b", line, flags=re.IGNORECASE):
-                    in_protocol = True
-                    continue
-                if re.match(r"\s*end\s+protocol\b", line, flags=re.IGNORECASE):
-                    in_protocol = False
-                    continue
-                if in_protocol:
-                    # protocol contains actions; collect them for modelapi protocol block
-                    if not self._not_action(line) or line.strip():
-                        cleaned = _compact_action(line, keep_comment=True)
-                        if cleaned:
-                            self.parsed_protocol_actions.append(cleaned)
-                    continue
-                if self._not_action(line):
-                    stripped_lines.append(line)
-                else:
-                    self.parsed_actions.append(_compact_action(line, keep_comment=True))
+        stripped_lines = []
+        self.parsed_actions = []
+        self.parsed_protocol_actions = []
+        in_protocol = False
+        for line in mlines:
+            if re.match(r"\s*begin\s+protocol\b", line, flags=re.IGNORECASE):
+                in_protocol = True
+                continue
+            if re.match(r"\s*end\s+protocol\b", line, flags=re.IGNORECASE):
+                in_protocol = False
+                continue
+            if in_protocol:
+                # protocol contains actions; collect them for modelapi protocol block
+                if not self._not_action(line) or line.strip():
+                    cleaned = _compact_action(line, keep_comment=True)
+                    if cleaned:
+                        self.parsed_protocol_actions.append(cleaned)
+                continue
+            if self._not_action(line):
+                stripped_lines.append(line)
+            else:
+                self.parsed_actions.append(_compact_action(line, keep_comment=True))
 
-            # let's remove begin/end actions, rarely used but should be removed
-            remove_from = -1
-            remove_to = -1
-            for iline, line in enumerate(stripped_lines):
-                if re.match(r"\s*(begin)\s+(actions)\s*", line):
-                    remove_from = iline
-                elif re.match(r"\s*(end)\s+(actions)\s*", line):
-                    remove_to = iline
+        # let's remove begin/end actions, rarely used but should be removed
+        remove_from = -1
+        remove_to = -1
+        for iline, line in enumerate(stripped_lines):
+            if re.match(r"\s*(begin)\s+(actions)\s*", line):
+                remove_from = iline
+            elif re.match(r"\s*(end)\s+(actions)\s*", line):
+                remove_to = iline
 
-            if remove_from >= 0:
-                # we have a begin/end actions block
-                if remove_to < 0:
-                    msg = f'There is a "begin actions" statement at line {remove_from} without a matching "end actions" statement'
-                    raise BNGFileError(model_path, message=msg)
-                stripped_lines = (
-                    stripped_lines[:remove_from] + stripped_lines[remove_to + 1 :]
-                )
-            elif remove_to >= 0:
-                msg = f'There is an "end actions" statement at line {remove_to} without a matching "begin actions" statement'
+        if remove_from >= 0:
+            # we have a begin/end actions block
+            if remove_to < 0:
+                msg = f'There is a "begin actions" statement at line {remove_from} without a matching "end actions" statement'
                 raise BNGFileError(model_path, message=msg)
+            stripped_lines = (
+                stripped_lines[:remove_from] + stripped_lines[remove_to + 1 :]
+            )
+        elif remove_to >= 0:
+            msg = f'There is an "end actions" statement at line {remove_to} without a matching "begin actions" statement'
+            raise BNGFileError(model_path, message=msg)
 
         # open new file and write just the model
         stripped_model = os.path.join(folder, model_file)
@@ -435,8 +445,7 @@ class BNGFile:
         """
         if bngl_str is None:
             try:
-                with open(self.path, "r", encoding="UTF-8") as model_file:
-                    bngl_str = model_file.read()
+                bngl_str = _read_bngl_text(self.path)
             except OSError as exc:
                 raise BNGFileError(
                     self.path, message=f"Could not read BNGL file: {exc}"

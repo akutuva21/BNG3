@@ -892,6 +892,9 @@ TEST_CASE("non-UTF-8 CP1252 comments and UTF-8 BOM parse cleanly") {
     REQUIRE(model != nullptr);
     REQUIRE(model->getParameters().contains("k1"));
     REQUIRE(model->getReactionRules().size() == 1);
+    const auto* k1Comment = model->findParameterComment("k1");
+    REQUIRE(k1Comment != nullptr);
+    CHECK(*k1Comment == "# 10 \xC2\xB5M^-1 s^-1");
 }
 
 TEST_CASE("bidirectional reaction rules reject whitespace-separated rate laws without comma") {

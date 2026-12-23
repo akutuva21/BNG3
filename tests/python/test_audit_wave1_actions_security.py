@@ -446,6 +446,76 @@ simulate({method=>"ode", t_end=>1, n_steps=>2})
     assert gdat["M_obs"][0] == pytest.approx(40.0)
 
 
+def test_issue14_non_utf8_comments_in_load_and_bngmodel(tmp_path: Path):
+    """Issue #14: Windows-1252 bytes in comments must work in load() and bngmodel()."""
+    bngl = tmp_path / "cp1252_comments.bngl"
+    bngl.write_bytes(
+        b"# Author: Paulina Szyma\xf1ska \x93quoted\x94\n"
+        b"begin model\n"
+        b"begin parameters\n"
+        b"  k1 0.1 # Szyma\xf1ska\n"
+        b"end parameters\n"
+        b"begin molecule types\n"
+        b"  A()\n"
+        b"end molecule types\n"
+        b"begin seed species\n"
+        b"  A() 10\n"
+        b"end seed species\n"
+        b"begin observables\n"
+        b"  Molecules A_tot A()\n"
+        b"end observables\n"
+        b"begin reaction rules\n"
+        b"  A() -> 0 k1\n"
+        b"end reaction rules\n"
+        b"end model\n"
+    )
+    model = bionetgen.load(str(bngl))
+    assert "k1" in [p.name for p in model.parameters]
+    res = model.simulate(method="ode", t_end=1.0, n_steps=2)
+    assert res.time[-1] == pytest.approx(1.0)
+
+    compat_model = bionetgen.bngmodel(str(bngl))
+    assert "k1" in compat_model.parameters
+
+
+def test_issue14_add_concentration_uncanonicalized_between_phases(tmp_path: Path):
+    """Issue #14: addConcentration canonicalizes component order between simulate phases."""
+    bngl = tmp_path / "addconc_phases.bngl"
+    bngl.write_text(
+        """begin model
+begin molecule types
+  X(b,a~O~P)
+  AMPK(ulk1,T172~O~P,ST~O~P)
+end molecule types
+begin seed species
+  X(b,a~O) 10
+  AMPK(ulk1,T172~O,ST~O) 20
+end seed species
+begin observables
+  Molecules X_tot X()
+  Molecules AMPK_P AMPK(T172~P)
+end observables
+begin reaction rules
+  X(a~O) -> X(a~P) 0.1
+  AMPK(T172~O) -> AMPK(T172~P) 0.1
+end reaction rules
+end model
+
+generate_network({overwrite=>1});
+simulate_ode({suffix=>"p1", t_end=>10, n_steps=>10});
+addConcentration("X(b,a~O)", "5");
+addConcentration("AMPK(ulk1,T172~P,ST~O)", "7");
+simulate_ode({suffix=>"p2", t_end=>10, n_steps=>10});
+""",
+        encoding="utf-8",
+    )
+    bionetgen.load(str(bngl)).execute()
+    gdat_p1 = _read_gdat(tmp_path / "addconc_phases_p1.gdat")
+    gdat_p2 = _read_gdat(tmp_path / "addconc_phases_p2.gdat")
+    assert gdat_p2["X_tot"][0] == pytest.approx(gdat_p1["X_tot"][-1] + 5.0, rel=1e-6)
+    assert gdat_p2["AMPK_P"][0] == pytest.approx(gdat_p1["AMPK_P"][-1] + 7.0, rel=1e-6)
+
+
 # ---------------------------------------------------------------------------
 # 8. EXPR-18: Unknown / misspelled actions fail cleanly
 # ---------------------------------------------------------------------------

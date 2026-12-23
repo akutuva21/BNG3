@@ -6631,7 +6631,7 @@ std::unique_ptr<ast::Model> parseModelSource(const std::string& sourceText,
         model->setSourcePath(sourceName);
     }
     timer.lap("finalize");
-    captureParameterComments(sourceText, *model);
+    captureParameterComments(normalizeToValidUtf8(sourceText), *model);
     timer.lap("param_comments");
     return model;
 }
