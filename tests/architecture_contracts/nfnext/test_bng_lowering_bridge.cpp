@@ -3043,6 +3043,75 @@ end model
     }
 }
 
+void executesCompiledSimpleEnergyPatternArrheniusParity() {
+    // Exercises compiled local 1-node + asymmetric 2-node + symmetric (aut=2) 2-node
+    // static energy-pattern ΔG evaluation and per-rule Arrhenius exp-rate caching.
+    // Exact Boltzmann weights for a single dimer M(b!1,sp).M(b!1,sp):
+    //   (dn,dn): G = 0
+    //   (dn,up) and (up,dn): G = Gf_up + Gf_mis = 1.1  (2 microstates)
+    //   (up,up): G = 2*Gf_up + Gf_pair = 2.0            (1 microstate, aut=2 divides 2 embeddings -> 1)
+    const auto ast = bng::parser::parseModel(R"BNGL(
+begin parameters
+  Gf_up   0.4
+  Gf_mis  0.7
+  Gf_pair 1.2
+  Ea      0.5
+  phi     0.5
+end parameters
+begin molecule types
+  M(b,sp~dn~up)
+end molecule types
+begin seed species
+  M(b!1,sp~dn).M(b!1,sp~dn) 1
+end seed species
+begin observables
+  Molecules M_up M(sp~up)
+  Molecules PairUp M(b!1,sp~up).M(b!1,sp~up)
+end observables
+begin energy patterns
+  M(sp~up)                   Gf_up
+  M(b!1,sp~dn).M(b!1,sp~up)  Gf_mis
+  M(b!1,sp~up).M(b!1,sp~up)  Gf_pair
+end energy patterns
+begin reaction rules
+  M(sp~dn) <-> M(sp~up) Arrhenius(phi, Ea)
+end reaction rules
+)BNGL");
+    assert(ast);
+    const bng::compile::CompiledModel semantic(*ast);
+    assert(semantic.valid());
+
+    const double w0 = 1.0;
+    const double w1 = 2.0 * std::exp(-1.1);
+    const double w2 = std::exp(-2.0);
+    const double Z = w0 + w1 + w2;
+    const double expectedMeanUp = (1.0 * w1 + 2.0 * w2) / Z;
+    const double expectedPairUp = (2.0 * w2) / Z; // Molecules observable counts aut=2 embeddings
+
+    constexpr std::size_t nRuns = 200;
+    double sumUp = 0.0;
+    double sumPairUp = 0.0;
+    nfnext::BngExecutionRequest req;
+    req.sample_times = {0.0, 40.0};
+    for (std::size_t i = 0; i < nRuns; ++i) {
+        req.seed = 900100 + i;
+        const auto res = nfnext::executeFromBioNetGen(semantic, req);
+        assert(res.rows.size() == 2);
+        sumUp += res.rows.back()[1];
+        sumPairUp += res.rows.back()[2];
+    }
+    const double meanUp = sumUp / static_cast<double>(nRuns);
+    const double meanPairUp = sumPairUp / static_cast<double>(nRuns);
+    assert(std::abs(meanUp - expectedMeanUp) < 0.15);
+    assert(std::abs(meanPairUp - expectedPairUp) < 0.15);
+
+    // Deterministic reproducibility for fixed seed.
+    req.seed = 900100;
+    const auto rA = nfnext::executeFromBioNetGen(semantic, req);
+    const auto rB = nfnext::executeFromBioNetGen(semantic, req);
+    assert(rA.event_count == rB.event_count && rA.rows == rB.rows);
+}
+
 int main() {
     // Mirror the worked typed-semantic fixture in formal/lean/BNG/Examples.lean.
     // The production side deliberately starts from BNGL so this test crosses
@@ -3184,6 +3253,7 @@ end reaction rules
     executesPhysicalUnitsTimeBasisHigherOrderAndConcentrationSeeds();
     executesConnectedLocalFunctionAndCyclicSameComplexUnbind();
     executesMultiNodeSingleUnbindProductMolecularityFastPaths();
+    executesCompiledSimpleEnergyPatternArrheniusParity();
 
     std::cout << "BNG -> NFnext lowering bridge: PASS\n";
     return 0;

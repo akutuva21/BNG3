@@ -7354,6 +7354,119 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
         }
     };
     FlatArrCache arrDeltaGCache;
+    struct CompiledSimpleEnergyPattern {
+        std::uint8_t kind{0}; // 1 = single-node, 2 = two-node single-bond
+        const PatternIR::Node* n0{nullptr};
+        const PatternIR::Node* n1{nullptr};
+        std::uint16_t s0{0};
+        std::uint16_t s1{0};
+        std::uint64_t n0StateMask{0};
+        std::uint64_t n1StateMask{0};
+        double unitEnergy{0.0};
+    };
+    std::vector<CompiledSimpleEnergyPattern> compiledSimpleEnergyPatterns;
+    bool allEnergyPatternsCompiledSimple = false;
+    if (anyRuntimeArrhenius && allEnergyPatternsLocal && allEnergyPatternsStatic &&
+        !preparedEnergyPatterns.empty()) {
+        allEnergyPatternsCompiledSimple = true;
+        compiledSimpleEnergyPatterns.reserve(preparedEnergyPatterns.size());
+        auto buildStateMask = [](const PatternIR::Node& nd) -> std::uint64_t {
+            std::uint64_t m = 0;
+            for (const auto& c : nd.constraints) {
+                if (c.kind == PatternIR::SiteConstraintKind::State ||
+                    c.kind == PatternIR::SiteConstraintKind::StateSet) {
+                    m |= (c.site < 63) ? (1ULL << c.site) : (1ULL << 63);
+                }
+            }
+            return m;
+        };
+        for (const auto& pep : preparedEnergyPatterns) {
+            if (pep.staticEnergy == 0.0) continue;
+            const auto& pat = pep.pattern;
+            bool ok = pat.aliases.empty() && pat.connected_to.empty() &&
+                      pat.species_compartments.empty() && pat.interchangeable.empty();
+            if (ok) {
+                for (const auto& mc : pat.molecularity) {
+                    if (mc.kind != MolecularityKind::SameComplex) { ok = false; break; }
+                }
+            }
+            if (ok) {
+                for (const auto& nd : pat.nodes) {
+                    if (nd.molecule_type >= modelTypeHasDup.size() || modelTypeHasDup[nd.molecule_type]) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (ok && pat.nodes.size() == 1 && pat.bonds.empty()) {
+                CompiledSimpleEnergyPattern cep;
+                cep.kind = 1;
+                cep.n0 = &pat.nodes[0];
+                cep.n0StateMask = buildStateMask(pat.nodes[0]);
+                cep.unitEnergy = pep.staticEnergy / pep.aut;
+                compiledSimpleEnergyPatterns.push_back(cep);
+            } else if (ok && pat.nodes.size() == 2 && pat.bonds.size() == 1 &&
+                       pat.bonds[0].first != pat.bonds[0].second) {
+                const auto& b = pat.bonds[0];
+                CompiledSimpleEnergyPattern cep;
+                cep.kind = 2;
+                cep.n0 = &pat.nodes[0];
+                cep.n1 = &pat.nodes[1];
+                cep.s0 = static_cast<std::uint16_t>(b.first == 0 ? b.first_site : b.second_site);
+                cep.s1 = static_cast<std::uint16_t>(b.first == 0 ? b.second_site : b.first_site);
+                cep.n0StateMask = buildStateMask(pat.nodes[0]);
+                cep.n1StateMask = buildStateMask(pat.nodes[1]);
+                cep.unitEnergy = pep.staticEnergy / pep.aut;
+                compiledSimpleEnergyPatterns.push_back(cep);
+            } else {
+                allEnergyPatternsCompiledSimple = false;
+                compiledSimpleEnergyPatterns.clear();
+                break;
+            }
+        }
+    }
+    struct ArrRateCacheSlot {
+        std::uint64_t deltaGBits{0};
+        double rate{0.0};
+        bool valid{false};
+    };
+    std::vector<std::array<ArrRateCacheSlot, 64>> arrRuleExpCache;
+    if (anyRuntimeArrhenius) {
+        arrRuleExpCache.resize(model.expanded_rules.size());
+    }
+    auto localNodeMatchesWithStateOverride = [&](const PatternIR::Node& node,
+                                                 std::uint32_t slot,
+                                                 std::uint16_t ovSite,
+                                                 std::int32_t ovVal) -> bool {
+        if (node.compartment.has_value() && state.compartmentAtSlot(slot) != *node.compartment) {
+            return false;
+        }
+        if (node.constraints.empty()) return true;
+        const std::size_t base = state.slotBase(slot);
+        for (const auto& c : node.constraints) {
+            const std::size_t off = base + c.site;
+            switch (c.kind) {
+                case PatternIR::SiteConstraintKind::State: {
+                    const std::int32_t cur = (c.site == ovSite) ? ovVal : state.siteStateAtOffset(off);
+                    if (cur != c.state) return false;
+                    break;
+                }
+                case PatternIR::SiteConstraintKind::StateSet: {
+                    const std::int32_t cur = (c.site == ovSite) ? ovVal : state.siteStateAtOffset(off);
+                    if (std::find(c.states.begin(), c.states.end(), cur) == c.states.end())
+                        return false;
+                    break;
+                }
+                case PatternIR::SiteConstraintKind::Free:
+                    if (state.boundAtOffset(off)) return false;
+                    break;
+                case PatternIR::SiteConstraintKind::Bound:
+                    if (!state.boundAtOffset(off)) return false;
+                    break;
+            }
+        }
+        return true;
+    };
     std::vector<std::uint32_t> arrRuleSingleList(model.expanded_rules.size(), IncrementalRuleIndex::kNone);
     std::vector<std::vector<double>> arrSlotRateCache;
     std::vector<std::vector<std::uint8_t>> arrSlotRateValid;
@@ -7419,7 +7532,63 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
         }
 
         double deltaG = 0.0;
-        if (canUseLocalFast) {
+        if (allEnergyPatternsCompiledSimple && canUseLocalFast &&
+            rule.actions.size() == 1 && rule.actions[0].kind == ActionKind::SetSiteState) {
+            const auto& act = rule.actions[0];
+            const auto p = match.particle(act.target_node);
+            const std::uint32_t slot = p.index;
+            const TypeId pType = state.typeAtSlot(slot);
+            const std::uint16_t actSite = match.mappedSite(act.target_node, act.site);
+            const std::int32_t oldVal = state.siteStateAtSlot(slot, actSite);
+            const std::int32_t newVal = act.value;
+            if (oldVal != newVal) {
+                const std::uint64_t siteBit = (actSite < 63) ? (1ULL << actSite) : (1ULL << 63);
+                const bool anyBound = state.anySiteBoundAtSlot(slot);
+                const std::size_t base = state.slotBase(slot);
+                double gBeforeDelta = 0.0;
+                double gAfterDelta = 0.0;
+                for (const auto& cep : compiledSimpleEnergyPatterns) {
+                    if (cep.kind == 1) {
+                        if (cep.n0->molecule_type == pType && (cep.n0StateMask & siteBit) != 0) {
+                            const bool b = localNodeMatchesKnownType(*cep.n0, slot);
+                            const bool a = localNodeMatchesWithStateOverride(*cep.n0, slot, actSite, newVal);
+                            if (b != a) {
+                                if (b) gBeforeDelta += cep.unitEnergy;
+                                else gAfterDelta += cep.unitEnergy;
+                            }
+                        }
+                    } else if (anyBound) {
+                        if (cep.n0->molecule_type == pType && (cep.n0StateMask & siteBit) != 0) {
+                            const auto bi = state.bondAtOffset(base + cep.s0);
+                            if (bi.particle.valid() && bi.particle.index != slot &&
+                                bi.site == cep.s1 && state.alive(bi.particle) &&
+                                state.typeAtSlot(bi.particle.index) == cep.n1->molecule_type) {
+                                const bool b = localNodeMatchesKnownType(*cep.n0, slot);
+                                const bool a = localNodeMatchesWithStateOverride(*cep.n0, slot, actSite, newVal);
+                                if (b != a && localNodeMatchesKnownType(*cep.n1, bi.particle.index)) {
+                                    if (b) gBeforeDelta += cep.unitEnergy;
+                                    else gAfterDelta += cep.unitEnergy;
+                                }
+                            }
+                        }
+                        if (cep.n1->molecule_type == pType && (cep.n1StateMask & siteBit) != 0) {
+                            const auto bi = state.bondAtOffset(base + cep.s1);
+                            if (bi.particle.valid() && bi.particle.index != slot &&
+                                bi.site == cep.s0 && state.alive(bi.particle) &&
+                                state.typeAtSlot(bi.particle.index) == cep.n0->molecule_type) {
+                                const bool b = localNodeMatchesKnownType(*cep.n1, slot);
+                                const bool a = localNodeMatchesWithStateOverride(*cep.n1, slot, actSite, newVal);
+                                if (b != a && localNodeMatchesKnownType(*cep.n0, bi.particle.index)) {
+                                    if (b) gBeforeDelta += cep.unitEnergy;
+                                    else gAfterDelta += cep.unitEnergy;
+                                }
+                            }
+                        }
+                    }
+                }
+                deltaG = gAfterDelta - gBeforeDelta;
+            }
+        } else if (canUseLocalFast) {
             const std::size_t cap = state.capacity();
             if (arrVisitEpoch.size() < cap) {
                 arrVisitEpoch.resize(cap, 0);
@@ -7742,6 +7911,14 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
             }
         }
 
+        std::uint64_t dgBits = 0;
+        std::memcpy(&dgBits, &deltaG, sizeof(double));
+        const std::size_t cacheSlot =
+            static_cast<std::size_t>(dgBits ^ (dgBits >> 32) ^ (dgBits >> 17)) & 63u;
+        auto& expSlot = arrRuleExpCache[ruleIdx][cacheSlot];
+        if (expSlot.valid && expSlot.deltaGBits == dgBits) {
+            return expSlot.rate;
+        }
         const auto& info = rule.runtime_arrhenius;
         const double phiEff = info.reverse ? (1.0 - info.phi) : info.phi;
         const double exponent = info.ea + info.barrier + phiEff * deltaG +
@@ -7749,6 +7926,9 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
         if (!std::isfinite(exponent)) refuse("runtime Arrhenius rate exponent is nonfinite");
         const double k = std::exp(-exponent);
         if (!std::isfinite(k) || k < 0.0) refuse("runtime Arrhenius rate is invalid");
+        expSlot.deltaGBits = dgBits;
+        expSlot.rate = k;
+        expSlot.valid = true;
         return k;
     };
 
