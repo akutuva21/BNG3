@@ -137,6 +137,54 @@ def test_algebraic_parameter_without_initial_value_is_not_seeded_as_zero():
     assert "no defined time-zero value" in converted.error
 
 
+def _variable_coefficient_sbml(coefficient):
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="variable_coefficient">
+  <listOfCompartments><compartment id="C" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies>
+   <species id="X" compartment="C" initialAmount="2" hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+  </listOfSpecies>
+  <listOfParameters><parameter id="q" constant="false"/></listOfParameters>
+  <listOfRules>
+   <rateRule variable="X"><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>1</cn></math></rateRule>
+   <algebraicRule><math xmlns="http://www.w3.org/1998/Math/MathML">
+    <apply><minus/><apply><times/><ci>q</ci>{coefficient}</apply><cn>1</cn></apply>
+   </math></algebraicRule>
+  </listOfRules>
+ </model>
+</sbml>"""
+
+
+def test_algebraic_parameter_with_variable_coefficient(tmp_path):
+    source = _variable_coefficient_sbml("<ci>X</ci>")
+    _assert_libsbml_error_free(source)
+    path = tmp_path / "variable.xml"
+    path.write_text(source, encoding="utf-8")
+    model = bionetgen.from_sbml(str(path), atomize=False)
+    result = model.simulate(method="ode", t_end=2.0, n_steps=8)
+    # X' = 1, X(0) = 2 and q X = 1 determine both the seed and the trajectory.
+    assert result.observables["q_amt"] == pytest.approx(
+        [1 / (2 + t) for t in result.time], abs=2e-7
+    )
+
+
+@pytest.mark.parametrize(
+    "coefficient",
+    ["<apply><minus/><ci>X</ci><cn>2</cn></apply>", "<ci>q</ci>"],
+)
+def test_algebraic_parameter_requires_unique_linear_seed(coefficient):
+    from bionetgen.atomizer.modern import Atomizer
+
+    source = _variable_coefficient_sbml(coefficient)
+    _assert_libsbml_error_free(source)
+    converted = Atomizer(
+        atomize=False, quiet_mode=True, native_dae_runtime=True
+    ).atomize(source)
+    assert not converted.success
+    assert "no defined time-zero value" in converted.error
+
+
 def test_algebraic_target_selection_preserves_case_sensitive_sbml_sids():
     from bionetgen.atomizer.modern.parser import SBMLParser
     from bionetgen.sbml import BioNetGenError, _native_algebraic_rules

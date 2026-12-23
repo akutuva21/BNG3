@@ -1076,6 +1076,54 @@ bool set_seed_symbol_if_changed(std::unordered_map<std::string, double>& symbols
     return changed;
 }
 
+// Resolve a single residual a*q + b at t=0. Its coefficients may change
+// during integration, so the original residual must still be enforced by IDA.
+struct AffineSeed {
+    double slope;
+    double offset;
+};
+
+std::optional<AffineSeed> affine_seed(
+    const MathExprPtr& expr, const std::string& target,
+    const std::unordered_map<std::string, double>& values) {
+    if (!expr) return std::nullopt;
+    if (const auto* n = std::get_if<NumberExpr>(&expr->node)) {
+        return AffineSeed{0, n->value};
+    }
+    if (const auto* s = std::get_if<SymbolExpr>(&expr->node)) {
+        if (s->name == target) return AffineSeed{1, 0};
+        auto it = values.find(s->name);
+        if (it == values.end()) return std::nullopt;
+        return AffineSeed{0, it->second};
+    }
+    if (const auto* u = std::get_if<UnaryOpExpr>(&expr->node)) {
+        auto a = affine_seed(u->operand, target, values);
+        if (!a || u->op == UnaryOpKind::Not) return std::nullopt;
+        if (u->op == UnaryOpKind::Plus) return a;
+        return AffineSeed{-a->slope, -a->offset};
+    }
+    const auto* op = std::get_if<BinOpExpr>(&expr->node);
+    if (!op) return std::nullopt;
+    auto a = affine_seed(op->left, target, values);
+    auto b = affine_seed(op->right, target, values);
+    if (!a || !b) return std::nullopt;
+    switch (op->op) {
+        case BinOpKind::Add:
+            return AffineSeed{a->slope + b->slope, a->offset + b->offset};
+        case BinOpKind::Sub:
+            return AffineSeed{a->slope - b->slope, a->offset - b->offset};
+        case BinOpKind::Mul:
+            if (a->slope != 0 && b->slope != 0) return std::nullopt;
+            return AffineSeed{a->slope * b->offset + a->offset * b->slope,
+                              a->offset * b->offset};
+        case BinOpKind::Div:
+            if (b->slope != 0 || b->offset == 0) return std::nullopt;
+            return AffineSeed{a->slope / b->offset, a->offset / b->offset};
+        default:
+            return std::nullopt;
+    }
+}
+
 std::string prepare_seed_expression(std::string_view expression, const SBMLModel& model) {
     std::string result(expression);
     if (trim_copy(result).empty()) {
@@ -2729,7 +2777,8 @@ std::vector<std::string> write_molecule_types(const std::vector<Molecule>& molec
 
 std::pair<std::unordered_map<std::string, double>, std::unordered_map<std::string, double>>
 _seed_symbol_values(const SBMLModel& model,
-                    const std::vector<CoreSeedSpeciesEntry>& seed_species) {
+                    const std::vector<CoreSeedSpeciesEntry>& seed_species,
+                    const std::set<std::string>& algebraic_targets) {
     std::unordered_map<std::string, double> symbols;
     std::unordered_map<std::string, double> rule_values;
     std::unordered_map<std::string, double> ia_values;
@@ -2750,9 +2799,23 @@ _seed_symbol_values(const SBMLModel& model,
     for (const auto& s : initial_assignment_symbols) overridden_t0_keys.insert(standardize_name(s));
     for (const auto& s : assignment_rule_symbols) overridden_t0_keys.insert(standardize_name(s));
 
+    std::string target;
+    MathExprPtr residual;
+    if (algebraic_targets.size() == 1) {
+        const auto& id = *algebraic_targets.begin();
+        auto param = model.parameters.find(id);
+        if (param != model.parameters.end() && !param->second.value_set &&
+            !initial_assignment_symbols.contains(id)) {
+            target = id;
+        }
+    }
     std::set<std::string> alg_symbol_keys;
     for (const auto& rule : model.rules) {
-        if (rule.type == "algebraic" && !rule.math.empty()) {
+        if (rule.type != "algebraic" || rule.math.empty()) continue;
+        if (!target.empty()) {
+            // All species in this scalar constraint are inputs, not DAE targets.
+            residual = parse_math_expr(prepare_seed_expression(rule.math, model));
+        } else {
             for (const auto& tok : find_plain_identifiers(rule.math)) {
                 alg_symbol_keys.insert(standardize_name(tok));
             }
@@ -2891,6 +2954,15 @@ _seed_symbol_values(const SBMLModel& model,
                 add_seed_symbol(symbols, "_c_" + standardize_name(identifier), *val / size);
             }
         }
+        if (residual) {
+            auto form = affine_seed(residual, target, resolved_values());
+            if (form && std::isfinite(form->slope) && form->slope != 0) {
+                double seed = -form->offset / form->slope;
+                if (std::isfinite(seed)) {
+                    changed = set_seed_symbol_if_changed(rule_values, target, seed) || changed;
+                }
+            }
+        }
         if (!changed) break;
     }
     return {resolved_values(), std::move(ia_values)};
@@ -2903,7 +2975,7 @@ WriteSeedSpeciesResult write_seed_species(
     const std::set<std::string>& algebraic_targets) {
     WriteSeedSpeciesResult out;
     OrderedMap<std::pair<bool, std::string>, std::pair<std::string, std::string>> grouped;
-    auto [seed_symbols, _ia_vals] = _seed_symbol_values(model, seed_species);
+    auto [seed_symbols, _ia_vals] = _seed_symbol_values(model, seed_species, algebraic_targets);
     std::set<std::string> rate_rule_targets;
     for (const auto& rule : model.rules) {
         if (rule.type == "rate" && rule.variable.has_value()) {
@@ -5031,7 +5103,7 @@ BNGLGenerationResult generate_bngl(
     CoreSCT augmented_sct = sct;
     std::vector<Molecule> augmented_molecule_types = molecule_types;
     std::vector<CoreSeedSpeciesEntry> augmented_seed_species = seed_species;
-    auto [seed_symbol_values, initial_values] = _seed_symbol_values(model, seed_species);
+    auto [seed_symbol_values, initial_values] = _seed_symbol_values(model, seed_species, algebraic_target_ids);
 
     std::set<std::string> delay_referenced_symbols;
     bool has_any_delay = false;
