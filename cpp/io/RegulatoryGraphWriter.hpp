@@ -1,14 +1,11 @@
 #pragma once
 
-#include <map>
-#include <set>
+#include <cstddef>
 #include <string>
 #include <vector>
 
-#include "compile/CompiledModel.hpp"
-
 namespace bng::ast { class Model; }
-
+namespace bng::compile { class CompiledModel; }
 namespace bng::engine { struct GeneratedNetwork; }
 
 namespace bng::io {

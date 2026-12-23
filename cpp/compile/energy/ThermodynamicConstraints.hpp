@@ -34,7 +34,6 @@
 //   * k_f / k_r = exp[-(dG - W) / RT], so reservoir work shifts local detailed
 //     balance and can sustain a nonzero cycle affinity.
 
-#include <cmath>
 #include <cstddef>
 #include <map>
 #include <string>

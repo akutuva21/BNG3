@@ -7,11 +7,16 @@
 #include <vector>
 
 #include "ast/Expression.hpp"
-#include "ast/Model.hpp"
-#include "NetworkGenerator.hpp"
-#include "OdeIntegrator.hpp"
+
+namespace bng::ast {
+class Model;
+}
 
 namespace bng::engine {
+
+struct GeneratedNetwork;
+struct OdeOptions;
+struct OdeResult;
 
 /**
  * PLA (Partitioned Leaping Algorithm) Configuration

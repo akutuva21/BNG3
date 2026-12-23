@@ -1,12 +1,11 @@
 #pragma once
 
-#include <string>
 #include <set>
-#include <map>
+#include <string>
 #include <vector>
-#include "compile/CompiledModel.hpp"
 
 namespace bng::ast { class Model; }
+namespace bng::compile { class CompiledModel; }
 
 namespace bng::io {
 

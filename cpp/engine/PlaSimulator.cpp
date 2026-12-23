@@ -1,6 +1,9 @@
 #include "PlaSimulator.hpp"
 #include "DelayedSemanticsGuard.hpp"
+#include "NetworkGenerator.hpp"
 #include "ObservableProjection.hpp"
+#include "OdeIntegrator.hpp"
+#include "ast/Model.hpp"
 
 #include <algorithm>
 #include <cctype>

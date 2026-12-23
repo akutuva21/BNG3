@@ -1,6 +1,6 @@
 #pragma once
 
-#include <set>
+#include <cstddef>
 #include <string>
 #include <vector>
 

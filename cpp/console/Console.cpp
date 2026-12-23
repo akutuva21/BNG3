@@ -7,6 +7,7 @@
 #include <string>
 
 #include "actions/ActionDispatch.hpp"
+#include "ast/Model.hpp"
 #include "parser/ParseBngl.hpp"
 
 namespace bng::console {

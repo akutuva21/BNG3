@@ -4,7 +4,9 @@
 #include <memory>
 #include <string>
 
-#include "ast/Model.hpp"
+namespace bng::ast {
+class Model;
+}
 
 namespace bng::actions {
 class ActionSession;
