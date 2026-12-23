@@ -2420,14 +2420,72 @@ bool System::replenishFixedSpeciesInFiring() {
 				return true;
 			};
 
+			const int target = spec.targetCount;
+
+			if (mt->isPopulationType()) {
+				Molecule *popMol = nullptr;
+				for (int j = 0; j < mt->getMoleculeCount(); j++) {
+					Molecule *cand = mt->getMolecule(j);
+					if (matchesSpec(cand)) {
+						popMol = cand;
+						break;
+					}
+				}
+				if (popMol != nullptr) {
+					if (popMol->getPopulation() != target) {
+						popMol->removeFromObservables();
+						if (useComplex && !speciesObservables.empty()) {
+							removeComplexFromSpeciesObservables(popMol->getComplex());
+						}
+						popMol->setPopulation(target);
+						popMol->addToObservables();
+						mt->updateRxnMembership(popMol);
+						if (useComplex && !speciesObservables.empty()) {
+							addComplexToSpeciesObservables(popMol->getComplex());
+						}
+						for (int f = 0; f < mt->getNumOfTypeIFunctions(); f++) {
+							LocalFunction *lf = mt->getTypeILocalFunction(f);
+							if (lf != 0 && lf->getEvaluateComplexScope()) {
+								if (useComplex) lf->evaluateOn(popMol->getComplex());
+								else lf->evaluateOn(popMol, LocalFunction::SPECIES);
+							}
+						}
+						updated = true;
+					}
+				} else if (target > 0) {
+					Molecule *fresh = (spec.compartment != nullptr)
+						? mt->genDefaultMolecule(spec.compartment)
+						: mt->genDefaultMolecule();
+					for (int c = 0; c < nComps && c < static_cast<int>(spec.componentStates.size()); ++c) {
+						fresh->setComponentState(c, spec.componentStates[static_cast<size_t>(c)]);
+					}
+					fresh->setPopulation(target);
+					if (isUsingComplex()) {
+						Complex *complex = fresh->getComplex();
+						if (complex != nullptr) {
+							complex->unsetCanonical();
+						}
+					}
+					mt->addMoleculeToRunningSystem(fresh);
+					if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
+					for (int f = 0; f < mt->getNumOfTypeIFunctions(); f++) {
+						LocalFunction *lf = mt->getTypeILocalFunction(f);
+						if (lf != 0 && lf->getEvaluateComplexScope()) {
+							if (useComplex) lf->evaluateOn(fresh->getComplex());
+							else lf->evaluateOn(fresh, LocalFunction::SPECIES);
+						}
+					}
+					updated = true;
+				}
+				continue;
+			}
+
 			int current = 0;
 			for (int j = 0; j < mt->getMoleculeCount(); j++) {
 				if (matchesSpec(mt->getMolecule(j))) {
 					current++;
 				}
 			}
-
-			const int target = spec.targetCount;
 
 			// Replenish: create new molecules with exact fixed component states & compartment
 			while (current < target) {
