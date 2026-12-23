@@ -27,6 +27,8 @@ public:
     void reserve(std::size_t expected_particles);
     void reserveType(TypeId type, std::size_t expected_count);
     ParticleId create(TypeId type, CompartmentId comp = 0);
+    void createMonomerBatch(TypeId type, CompartmentId comp, std::size_t count,
+                            const std::vector<std::pair<std::uint16_t, std::int32_t>>& site_states);
     void destroy(ParticleId id);
     bool alive(ParticleId id) const noexcept {
         return id.index < alive_.size() && alive_[id.index] != 0 && generations_[id.index] == id.generation;
@@ -155,6 +157,7 @@ public:
                                            PredicateKind kind, std::int32_t value) const;
 
     std::size_t liveCount() const noexcept { return live_count_; }
+    bool hasNoBonds() const noexcept { return total_bound_sites_ == 0; }
     std::size_t capacity() const noexcept { return types_.size(); }
     std::uint16_t stride() const noexcept { return stride_; }
     const ModelIR& model() const noexcept { return *model_; }

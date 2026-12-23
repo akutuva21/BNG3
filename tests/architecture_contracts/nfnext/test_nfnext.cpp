@@ -1146,6 +1146,37 @@ int main() {
         st2.setCompartment(a, 1);
         assert(st2.complexMutEpochAtSlot(a.index) > mutA1);
         assert(st2.complexMutEpochAtSlot(c.index) == mutC0);
+
+        // Verify GenericGraphState::createMonomerBatch matches sequential create() in both
+        // fresh-state fast path and fallback path (with complex tracking / reused slots).
+        ModelIR mbModel;
+        MoleculeTypeIR mbA;
+        mbA.id = 0; mbA.name = "M";
+        mbA.sites = {{"s0", {"u", "p"}}, {"s1", {"a", "b"}}};
+        mbModel.molecule_types.push_back(mbA);
+        GenericGraphState stBatch(mbModel);
+        stBatch.reserve(10);
+        stBatch.reserveType(0, 10);
+        stBatch.createMonomerBatch(0, 2, 6, {{0, 1}, {1, 0}});
+        assert(stBatch.liveCount() == 6);
+        assert(stBatch.hasNoBonds());
+        assert(stBatch.liveSlotsOfType(0).size() == 6);
+        for (std::uint32_t s = 0; s < 6; ++s) {
+            const auto pid = stBatch.particleAtSlot(s);
+            assert(stBatch.alive(pid));
+            assert(stBatch.compartment(pid) == 2);
+            assert(stBatch.siteState(pid, 0) == 1);
+            assert(stBatch.siteState(pid, 1) == 0);
+            assert(!stBatch.bound(pid, 0) && !stBatch.bound(pid, 1));
+        }
+        // Exercise fallback path after enabling complex tracking + destroying a slot.
+        stBatch.ensureComplexTrackingReady();
+        stBatch.destroy(stBatch.particleAtSlot(2));
+        stBatch.createMonomerBatch(0, 3, 2, {{1, 1}});
+        assert(stBatch.liveCount() == 7);
+        assert(stBatch.compartment(stBatch.particleAtSlot(2)) == 3);
+        assert(stBatch.siteState(stBatch.particleAtSlot(2), 0) == 0);
+        assert(stBatch.siteState(stBatch.particleAtSlot(2), 1) == 1);
     }
     std::cout << "nfnext tests: PASS\n";
     return 0;

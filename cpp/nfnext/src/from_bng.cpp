@@ -4813,6 +4813,14 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
         std::size_t target_count{0};
     };
     std::vector<ConstantSeedSpec> constantSeeds;
+    struct PendingParticleSeed {
+        PatternIR pattern;
+        CompartmentId default_compartment{0};
+        std::size_t copy_count{0};
+    };
+    std::vector<PendingParticleSeed> pendingParticleSeeds;
+    std::size_t totalPendingParticles = 0;
+    std::vector<std::size_t> pendingTypeCounts(model.molecule_types.size(), 0);
 
     for (const auto& seed : source.seeds()) {
         if (continuation && !seed.constant) continue;
@@ -4934,7 +4942,7 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
         std::size_t copy_count = 0;
         if (!continuation) {
             const std::size_t available_particles =
-                request.max_particles - state.liveCount();
+                request.max_particles - (state.liveCount() + totalPendingParticles);
             if (*amount > static_cast<double>(available_particles))
                 refuse("particle budget exceeded by seeds");
             copy_count = static_cast<std::size_t>(*amount);
@@ -4942,31 +4950,14 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                 copy_count > available_particles / pat.nodes.size())
                 refuse("particle budget exceeded by seeds");
 
-            state.reserve(state.liveCount() + copy_count * pat.nodes.size());
+            totalPendingParticles += copy_count * pat.nodes.size();
             for (const auto& node : pat.nodes) {
-                state.reserveType(node.molecule_type,
-                                  state.liveSlotsOfType(node.molecule_type).size() + copy_count);
-            }
-            std::vector<ParticleId> particles;
-            particles.reserve(pat.nodes.size());
-            for (std::size_t count = 0; count < copy_count; ++count) {
-                particles.clear();
-                for (std::size_t nodeIdx = 0; nodeIdx < pat.nodes.size(); ++nodeIdx) {
-                    const auto& node = pat.nodes[nodeIdx];
-                    const CompartmentId comp = node.compartment.value_or(seedDefaultComp);
-                    const auto particle = state.create(node.molecule_type, comp);
-                    particles.push_back(particle);
-                    for (const auto& constraint : node.constraints) {
-                        if (constraint.kind == PatternIR::SiteConstraintKind::State) {
-                            state.setSiteStateUnchecked(particle, static_cast<std::uint16_t>(constraint.site), constraint.state);
-                        }
-                    }
+                if (node.molecule_type >= pendingTypeCounts.size()) {
+                    pendingTypeCounts.resize(static_cast<std::size_t>(node.molecule_type) + 1, 0);
                 }
-                for (const auto& bond : pat.bonds) {
-                    state.bind(particles.at(bond.first), static_cast<std::uint16_t>(bond.first_site),
-                               particles.at(bond.second), static_cast<std::uint16_t>(bond.second_site));
-                }
+                pendingTypeCounts[node.molecule_type] += copy_count;
             }
+            pendingParticleSeeds.push_back(PendingParticleSeed{pat, seedDefaultComp, copy_count});
         }
 
         // NFN-05: Track constant ($) particle seed species so their copy number is
@@ -5009,6 +5000,53 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
             spec.default_compartment = seedDefaultComp;
             spec.target_count = copy_count;
             constantSeeds.push_back(std::move(spec));
+        }
+    }
+    if (!pendingParticleSeeds.empty()) {
+        state.reserve(state.liveCount() + totalPendingParticles);
+        for (TypeId t = 0; t < static_cast<TypeId>(pendingTypeCounts.size()); ++t) {
+            if (pendingTypeCounts[t] > 0) {
+                state.reserveType(t, state.liveSlotsOfType(t).size() + pendingTypeCounts[t]);
+            }
+        }
+        std::vector<ParticleId> particles;
+        std::vector<std::pair<std::uint16_t, std::int32_t>> monoStates;
+        for (const auto& ps : pendingParticleSeeds) {
+            if (ps.copy_count == 0) continue;
+            const auto& pat = ps.pattern;
+            if (pat.nodes.size() == 1 && pat.bonds.empty()) {
+                const auto& node = pat.nodes.front();
+                const CompartmentId comp = node.compartment.value_or(ps.default_compartment);
+                monoStates.clear();
+                for (const auto& constraint : node.constraints) {
+                    if (constraint.kind == PatternIR::SiteConstraintKind::State) {
+                        monoStates.emplace_back(
+                            static_cast<std::uint16_t>(constraint.site), constraint.state);
+                    }
+                }
+                state.createMonomerBatch(node.molecule_type, comp, ps.copy_count, monoStates);
+                continue;
+            }
+            particles.reserve(pat.nodes.size());
+            for (std::size_t count = 0; count < ps.copy_count; ++count) {
+                particles.clear();
+                for (std::size_t nodeIdx = 0; nodeIdx < pat.nodes.size(); ++nodeIdx) {
+                    const auto& node = pat.nodes[nodeIdx];
+                    const CompartmentId comp = node.compartment.value_or(ps.default_compartment);
+                    const auto particle = state.create(node.molecule_type, comp);
+                    particles.push_back(particle);
+                    for (const auto& constraint : node.constraints) {
+                        if (constraint.kind == PatternIR::SiteConstraintKind::State) {
+                            state.setSiteStateUnchecked(
+                                particle, static_cast<std::uint16_t>(constraint.site), constraint.state);
+                        }
+                    }
+                }
+                for (const auto& bond : pat.bonds) {
+                    state.bind(particles.at(bond.first), static_cast<std::uint16_t>(bond.first_site),
+                               particles.at(bond.second), static_cast<std::uint16_t>(bond.second_site));
+                }
+            }
         }
     }
     struct ObservableTermDef {
