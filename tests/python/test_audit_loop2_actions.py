@@ -708,6 +708,45 @@ simulate_ode({t_end=>40,n_steps=>2,continue=>1})
     assert rows[-1][1] == pytest.approx(40.0, rel=1e-4)
 
 
+@pytest.mark.parametrize("action", ["simulate_ode", "simulate_ssa"])
+def test_issue13_continue_multiphase_absolute_tend_ode_and_ssa(
+    tmp_path: Path, action: str
+) -> None:
+    """Issue #13: multi-phase continue=>1 treats t_end as absolute end time."""
+    bngl = tmp_path / f"cont_{action}.bngl"
+    seed_arg = ", seed=>42" if action == "simulate_ssa" else ""
+    bngl.write_text(
+        f"""begin model
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 100
+end seed species
+begin observables
+  Molecules A_tot A()
+end observables
+begin reaction rules
+  A() -> 0 0.01
+end reaction rules
+end model
+
+generate_network({{overwrite=>1}});
+{action}({{suffix=>"c", t_end=>10, n_steps=>10{seed_arg}}});
+{action}({{suffix=>"c", t_end=>20, n_steps=>10, continue=>1{seed_arg}}});
+{action}({{suffix=>"c", t_end=>30, n_steps=>10, continue=>1{seed_arg}}});
+""",
+        encoding="utf-8",
+    )
+    bionetgen.load(str(bngl)).execute()
+    _, rows = _read_table(tmp_path / f"cont_{action}_c.gdat")
+    assert len(rows) == 31
+    assert rows[0][0] == pytest.approx(0.0, abs=1e-12)
+    assert rows[10][0] == pytest.approx(10.0, rel=1e-6)
+    assert rows[20][0] == pytest.approx(20.0, rel=1e-6)
+    assert rows[-1][0] == pytest.approx(30.0, rel=1e-6)
+
+
 def test_l2_10_07a_simulate_nf_negative_t_start(tmp_path: Path) -> None:
     bngl = tmp_path / "nf_neg_tstart.bngl"
     bngl.write_text(
