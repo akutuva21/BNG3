@@ -346,6 +346,12 @@ if(BNG3_BUILD_HOSTED)
         set_source_files_properties(${BNG_AST_SOURCES}
             PROPERTIES COMPILE_OPTIONS "-fno-rtti"
         )
+        # Non-visitor bng_parser TUs have zero RTTI/dynamic_cast usage.
+        set_source_files_properties(
+            parser/ThermoSourceNormalization.cpp
+            parser/ThermoModelFinalize.cpp
+            PROPERTIES COMPILE_OPTIONS "-fno-rtti"
+        )
     endif()
 endif()
 
@@ -353,7 +359,10 @@ if(BNG3_BUILD_HOSTED OR BUILD_TESTS)
     include(${CMAKE_SOURCE_DIR}/cmake/HostedProfile.cmake)
     add_subdirectory(host)
     if(BNG3_BUILD_HOSTED AND EMSCRIPTEN)
-        foreach(_host_lib IN ITEMS bng3_host_smoke_lib bng3_finite_lib bng3_nf_lib)
+        foreach(_host_lib IN ITEMS
+            bng3_host_smoke_lib bng3_finite_lib bng3_nf_lib
+            bng3_host_wasm bng3_finite bng3_nf bng3_interchange
+        )
             if(TARGET ${_host_lib})
                 bng3_apply_hosted_wasm_size_flags(${_host_lib})
                 bng3_apply_hosted_wasm_no_rtti(${_host_lib})

@@ -50,7 +50,11 @@ public:
 
 private:
     void addAction(const std::string& name, BNGParser::Action_argsContext* args);
+    void dispatchSubtree(antlr4::tree::ParseTree* node);
     void predeclareMoleculeTypes(BNGParser::ProgContext* ctx);
+    void predeclareMoleculeTypesFromScan(
+        const std::vector<BNGParser::Molecule_type_defContext*>& explicitDefinitions,
+        const std::vector<BNGParser::Molecule_patternContext*>& patterns);
 
     std::unique_ptr<ast::Model> currentModel_;
     std::unordered_set<const BNGParser::Molecule_type_defContext*> predeclaredMoleculeTypes_;
