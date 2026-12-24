@@ -904,7 +904,7 @@ def test_slice_inventory_allowlist_files():
         for line in allowlist_path.read_text().splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
-    assert len(lines) == 48, f"Expected 48 compatibility files, got {len(lines)}"
+    assert len(lines) == 52, f"Expected 52 compatibility files, got {len(lines)}"
     for entry in lines:
         target = REPO_ROOT / entry
         assert target.is_file(), f"Allowlist entry {entry} does not exist at {target}"

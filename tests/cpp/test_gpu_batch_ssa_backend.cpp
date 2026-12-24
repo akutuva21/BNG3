@@ -266,3 +266,166 @@ end reaction rules
         CHECK(std::abs(gpuMeanE - cpuMeanE) <= 10.0);
     }
 }
+
+TEST_CASE("metal finite batch SSA specialized kernels preserve exactness, parity, and fail-closed guards",
+          "[gpu][metal]") {
+    if (!gpuBackendAvailable(GpuBackendKind::Metal)) {
+        SUCCEED("Metal device not available on this host; skipping Metal kernel contract test");
+        return;
+    }
+
+    auto makeComb = [](int nSites) -> std::string {
+        std::string s = "begin model\nbegin parameters\n  kp 0.25\n  kd 0.15\nend parameters\n"
+                        "begin molecule types\n  R(";
+        for (int i = 0; i < nSites; ++i) {
+            if (i) s += ",";
+            s += "s" + std::to_string(i) + "~u~p";
+        }
+        s += ")\nend molecule types\nbegin seed species\n  R(";
+        for (int i = 0; i < nSites; ++i) {
+            if (i) s += ",";
+            s += "s" + std::to_string(i) + "~u";
+        }
+        s += ") 100\nend seed species\nbegin observables\n  Molecules R_tot R()\n"
+             "  Molecules P0 R(s0~p)\nend observables\nbegin reaction rules\n";
+        for (int i = 0; i < nSites; ++i) {
+            s += "  R(s" + std::to_string(i) + "~u) <-> R(s" + std::to_string(i) + "~p) kp, kd\n";
+        }
+        s += "end reaction rules\nend model\n";
+        return s;
+    };
+
+    // 1. Large mass-action kernel (S=128 > 64, M=896): conservation, determinism, scratch reuse across batch sizes
+    {
+        auto model = bng::parser::parseModel(makeComb(7));
+        REQUIRE(model);
+        NetworkGenerator gen(*model);
+        auto net = gen.generateNative();
+        auto flat = FlattenedReactionNetwork::fromModelAndNetwork(*model, net, true);
+        auto backend = makeGpuSsaBackend(GpuBackendKind::Metal, flat);
+        REQUIRE(backend);
+
+        BatchSsaOptions opts;
+        opts.tStart = 0.0;
+        opts.tEnd = 1.5;
+        opts.nSteps = 5;
+        opts.baseSeed = 6101;
+        opts.batchSize = 256;
+
+        const auto r1 = backend->simulate(flat, opts);
+        const auto r2 = backend->simulate(flat, opts);
+        REQUIRE(r1.trajectoryEventCounts == r2.trajectoryEventCounts);
+        REQUIRE(r1.finalSpecies == r2.finalSpecies);
+        REQUIRE(r1.meanObservables == r2.meanObservables);
+        REQUIRE(r1.stdObservables == r2.stdObservables);
+        REQUIRE(r1.totalEvents > 0);
+        for (std::size_t t = 0; t < r1.meanObservables.size(); ++t) {
+            CHECK(std::abs(r1.meanObservables[t][0] - 100.0) < 1e-6);
+            CHECK(r1.stdObservables[t][0] < 1e-6);
+        }
+
+        // Reuse same backend across shrinking and growing batch sizes
+        opts.batchSize = 64;
+        const auto rSmall = backend->simulate(flat, opts);
+        CHECK(rSmall.batchSize == 64);
+        CHECK(std::abs(rSmall.meanObservables.back()[0] - 100.0) < 1e-6);
+
+        opts.batchSize = 512;
+        const auto rGrow = backend->simulate(flat, opts);
+        CHECK(rGrow.batchSize == 512);
+        CHECK(std::abs(rGrow.meanObservables.back()[0] - 100.0) < 1e-6);
+
+        // Statistical parity vs CPU pool on P0
+        CpuBatchSsaSimulator cpuSim(*model, net);
+        const auto cpuRes = cpuSim.simulateMultiCore(opts, 4);
+        const double se = std::sqrt(
+            (rGrow.stdObservables.back()[1] * rGrow.stdObservables.back()[1] +
+             cpuRes.stdObservables.back()[1] * cpuRes.stdObservables.back()[1]) / 512.0);
+        CHECK(std::abs(rGrow.meanObservables.back()[1] - cpuRes.meanObservables.back()[1]) < 4.0 * std::max(se, 1e-3));
+    }
+
+    // 2. Large functional kernel (S=80 > 64, O=80 > 64): incremental rxnObsDelta + MM/Hill fast-forms
+    {
+        std::string src = "begin model\nbegin parameters\n  Vmax 10.0\n  Km 15.0\n  Kh 12.0\n  k_rev 0.15\nend parameters\n"
+                          "begin molecule types\n";
+        for (int i = 0; i < 40; ++i) src += "  M" + std::to_string(i) + "(p~u~p)\n";
+        src += "end molecule types\nbegin seed species\n";
+        for (int i = 0; i < 40; ++i) src += "  M" + std::to_string(i) + "(p~u) 30\n  M" + std::to_string(i) + "(p~p) 5\n";
+        src += "end seed species\nbegin observables\n";
+        for (int i = 0; i < 40; ++i) {
+            src += "  Molecules U" + std::to_string(i) + " M" + std::to_string(i) + "(p~u)\n";
+            src += "  Molecules P" + std::to_string(i) + " M" + std::to_string(i) + "(p~p)\n";
+        }
+        src += "end observables\nbegin functions\n";
+        for (int i = 0; i < 40; ++i) {
+            int prev = (i + 39) % 40;
+            src += "  mm" + std::to_string(i) + "() = Vmax / (Km + U" + std::to_string(i) + ")\n";
+            src += "  hill" + std::to_string(i) + "() = k_rev + 0.3 * (P" + std::to_string(prev) + "^2) / (Kh^2 + P" + std::to_string(prev) + "^2)\n";
+        }
+        src += "end functions\nbegin reaction rules\n";
+        for (int i = 0; i < 40; ++i) {
+            src += "  M" + std::to_string(i) + "(p~u) -> M" + std::to_string(i) + "(p~p) mm" + std::to_string(i) + "()\n";
+            src += "  M" + std::to_string(i) + "(p~p) -> M" + std::to_string(i) + "(p~u) hill" + std::to_string(i) + "()\n";
+        }
+        src += "end reaction rules\nend model\n";
+
+        auto model = bng::parser::parseModel(src);
+        REQUIRE(model);
+        NetworkGenerator gen(*model);
+        auto net = gen.generateNative();
+        auto flat = FlattenedReactionNetwork::fromModelAndNetwork(*model, net, true);
+        REQUIRE(flat.numSpecies == 80u);
+        REQUIRE(flat.numObservables == 80u);
+        auto backend = makeGpuSsaBackend(GpuBackendKind::Metal, flat);
+        REQUIRE(backend);
+
+        BatchSsaOptions opts;
+        opts.tStart = 0.0;
+        opts.tEnd = 1.0;
+        opts.nSteps = 4;
+        opts.baseSeed = 6202;
+        opts.batchSize = 256;
+
+        const auto g1 = backend->simulate(flat, opts);
+        const auto g2 = backend->simulate(flat, opts);
+        REQUIRE(g1.trajectoryEventCounts == g2.trajectoryEventCounts);
+        REQUIRE(g1.finalSpecies == g2.finalSpecies);
+        REQUIRE(g1.totalEvents > 0);
+        // Every module conserves U_i + P_i == 35
+        for (int i = 0; i < 40; ++i) {
+            const double tot = g1.meanObservables.back()[2 * i] + g1.meanObservables.back()[2 * i + 1];
+            CHECK(std::abs(tot - 35.0) < 1e-5);
+        }
+    }
+
+    // 3. Fail-closed runtime guards: dynamic range (>1e5), int32 overflow, >2^24 functional obs
+    {
+        auto runSrc = [](const std::string& src, double tEnd) {
+            auto model = bng::parser::parseModel(src);
+            NetworkGenerator gen(*model);
+            auto net = gen.generateNative();
+            auto flat = FlattenedReactionNetwork::fromModelAndNetwork(*model, net, true);
+            auto backend = makeGpuSsaBackend(GpuBackendKind::Metal, flat);
+            BatchSsaOptions opts;
+            opts.batchSize = 8;
+            opts.tEnd = tEnd;
+            opts.nSteps = 2;
+            opts.baseSeed = 6303;
+            return backend->simulate(flat, opts);
+        };
+
+        CHECK_THROWS_WITH(
+            runSrc("begin model\nbegin molecule types\nA()\nB()\nC()\nend molecule types\n"
+                   "begin seed species\nA() 1000\nB() 0\nC() 0\nend seed species\n"
+                   "begin reaction rules\nA() -> B() 1000.0\nB() -> C() 1e-4\nend reaction rules\nend model\n", 0.01),
+            Catch::Matchers::ContainsSubstring("dynamic range"));
+
+        CHECK_THROWS_WITH(
+            runSrc("begin model\nbegin molecule types\nA()\nend molecule types\n"
+                   "begin seed species\nA() 16777214\nend seed species\n"
+                   "begin observables\nMolecules A_obs A()\nend observables\n"
+                   "begin functions\nf() = 100.0 + 0.0 * A_obs\nend functions\n"
+                   "begin reaction rules\n0 -> A() f()\nend reaction rules\nend model\n", 1.0),
+            Catch::Matchers::ContainsSubstring("2^24"));
+    }
+}

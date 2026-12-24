@@ -8,6 +8,7 @@
 
 #include "engine/NetworkGenerator.hpp"
 #include "engine/PsaSimulator.hpp"
+#include "engine/SsaSimulator.hpp"
 #include "parser/ParseBngl.hpp"
 
 TEST_CASE("PSA reaction selection samples competing channels by propensity",
@@ -833,4 +834,140 @@ end model
     CHECK((meanS / nRuns) == Catch::Approx(ref.observables.back()[0]).margin(15.0));
     CHECK((meanP / nRuns) == Catch::Approx(ref.observables.back()[2]).margin(15.0));
     CHECK((meanQ / nRuns) == Catch::Approx(ref.observables.back()[3]).margin(15.0));
+}
+
+TEST_CASE("SsaSimulator functional VM and PsaSimulator(poplevel=0) delegation are bit-exact",
+          "[SsaSimulator][PsaSimulator][issue-17]") {
+    const auto model = bng::parser::parseModel(R"BNGL(
+begin parameters
+    k_prod  2.5
+    k_deg   0.002
+    k_hill  1.5
+    Kh      20.0
+    h       2
+    k_cat   0.01
+    k_fix   0.5
+end parameters
+begin molecule types
+    A()
+    B()
+    E()
+    Src()
+end molecule types
+begin seed species
+    A()   35
+    B()   15
+    E()   10
+    $Src() 5
+end seed species
+begin observables
+    Molecules A_tot A()
+    Molecules B_tot B()
+    Molecules E_tot E()
+end observables
+begin functions
+    hill_act() (k_hill * A_tot^h) / (Kh^h + A_tot^h)
+    quad_deg() k_deg * B_tot^2
+end functions
+begin reaction rules
+    0 -> A()               k_prod * hill_act()
+    A() -> 0               quad_deg()
+    A() + E() -> B() + E() k_cat
+    B() -> A()             k_fix / (5.0 + A_tot)
+    Src() -> B()           k_fix
+end reaction rules
+)BNGL");
+    REQUIRE(model != nullptr);
+    bng::engine::NetworkGenerator gen(*model);
+    const auto net = gen.generateNative();
+
+    bng::engine::OdeOptions opts;
+    opts.method = "ssa";
+    opts.tEnd = 20.0;
+    opts.nSteps = 10;
+    opts.seed = 20261223;
+
+    bng::engine::SsaSimulator ssa(*model, net);
+    const auto ssaRes = ssa.simulate(opts);
+
+    bng::engine::OdeIntegrator ode(*model, net);
+    const auto odeSsaRes = ode.integrate(opts);
+
+    bng::engine::PsaSimulator psa(*model, net);
+    const auto psaZeroRes = psa.simulate(opts, 0.0, true);
+
+    REQUIRE(ssaRes.eventCount > 100);
+    REQUIRE(ssaRes.timePoints == odeSsaRes.timePoints);
+    REQUIRE(ssaRes.concentrations == odeSsaRes.concentrations);
+    REQUIRE(ssaRes.observables == odeSsaRes.observables);
+    REQUIRE(ssaRes.eventCount == odeSsaRes.eventCount);
+
+    REQUIRE(psaZeroRes.timePoints == ssaRes.timePoints);
+    REQUIRE(psaZeroRes.concentrations == ssaRes.concentrations);
+    REQUIRE(psaZeroRes.observables == ssaRes.observables);
+    REQUIRE(psaZeroRes.eventCount == ssaRes.eventCount);
+
+    // Catalyst E() must remain strictly conserved at 10.
+    for (const auto& obsRow : ssaRes.observables) {
+        CHECK(obsRow[2] == 10.0);
+    }
+
+    // Repeated poplevel=0 calls reuse the cached SsaSimulator delegate cleanly.
+    const auto psaZeroRes2 = psa.simulate(opts, 0.0, true);
+    REQUIRE(psaZeroRes2.observables == ssaRes.observables);
+    REQUIRE(psaZeroRes2.eventCount == ssaRes.eventCount);
+}
+
+TEST_CASE("SsaSimulator fast path preserves SBML event parameter mutations",
+          "[SsaSimulator][Events][issue-17]") {
+    const auto model = bng::parser::parseModel(R"BNGL(
+begin parameters
+    k_switch 0.0
+    k_deg    0.05
+end parameters
+begin molecule types
+    A()
+    B()
+end molecule types
+begin seed species
+    A() 20
+    B() 0
+end seed species
+begin observables
+    Molecules A_tot A()
+    Molecules B_tot B()
+end observables
+begin reaction rules
+    0 -> B()   k_switch * (1.0 + A_tot)
+    A() -> 0   k_deg * (1.0 + 0.01 * B_tot)
+end reaction rules
+begin bng3_events version 1
+  event "turn_on"
+    trigger: time >= 1.0
+    initial_value: false
+    persistent: true
+    use_values_from_trigger_time: true
+    assignment: k_switch = 5.0
+  end event
+end bng3_events
+)BNGL");
+    REQUIRE(model != nullptr);
+    bng::engine::NetworkGenerator gen(*model);
+    const auto net = gen.generateNative();
+
+    bng::engine::OdeOptions opts;
+    opts.method = "ssa";
+    opts.tEnd = 3.0;
+    opts.nSteps = 6;
+    opts.seed = 777;
+
+    bng::engine::SsaSimulator ssa(*model, net);
+    const auto res = ssa.simulate(opts);
+    REQUIRE(res.observables.size() == 7);
+    // Before t=1.0, k_switch == 0 so B must stay strictly 0.
+    CHECK(res.observables[0][1] == 0.0);
+    CHECK(res.observables[1][1] == 0.0);
+    CHECK(res.observables[2][1] == 0.0);
+    // After t=1.0, k_switch jumps to 5.0 so B must accumulate significantly.
+    CHECK(res.observables.back()[1] > 50.0);
 }

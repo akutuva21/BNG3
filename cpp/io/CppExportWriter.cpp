@@ -80,6 +80,17 @@ std::string wrapIfNeeded(const std::string& s) {
     return needsOuterParens(s) ? ("(" + s + ")") : s;
 }
 
+struct CppAffineStepSpec {
+    std::string slopeExpr;
+    std::string offsetExpr;
+    std::vector<double> jumpKnots;
+};
+
+struct CppStateStepRoot {
+    std::string counterExpr;
+    double knotValue = 0.0;
+};
+
 struct CppExportHelpers {
     bool needMratio = false;
     bool needHill = false;
@@ -92,6 +103,9 @@ struct CppExportHelpers {
     bool needRem = false;
     bool needArrhenius = false;
     std::vector<std::pair<std::vector<double>, std::vector<double>>> tfunTables;
+    std::vector<CppAffineStepSpec> tfunAffineStepSpecs;
+    std::vector<CppStateStepRoot> tfunStateStepRoots;
+    std::unordered_set<std::string> timeDependentParams;
     std::filesystem::path modelSourcePath;
     std::filesystem::path tfunBaseDir;
 };
@@ -281,8 +295,25 @@ std::string renderExprToCVode(
         }
         const std::size_t tableId = helpers.tfunTables.size();
         const std::size_t tableSize = xs.size();
+        const std::vector<double> stepJumps =
+            (expr.tableMethod() == "step") ? detail::collectStepJumpKnots(xs, ys)
+                                           : std::vector<double>{};
         helpers.tfunTables.emplace_back(std::move(xs), std::move(ys));
         const std::string counter = renderExprToCVode(expr.args().front(), paramIndex, obsIndex, helpers);
+        if (!stepJumps.empty()) {
+            if (auto affine = detail::tryExtractAffineTimeCounter(
+                    expr.args().front(), paramIndex, obsIndex, helpers.timeDependentParams)) {
+                CppAffineStepSpec spec;
+                spec.slopeExpr = renderExprToCVode(affine->slope, paramIndex, obsIndex, helpers);
+                spec.offsetExpr = renderExprToCVode(affine->offset, paramIndex, obsIndex, helpers);
+                spec.jumpKnots = stepJumps;
+                helpers.tfunAffineStepSpecs.push_back(std::move(spec));
+            } else {
+                for (double knotVal : stepJumps) {
+                    helpers.tfunStateStepRoots.push_back({counter, knotVal});
+                }
+            }
+        }
         return "bng_tfun(bng_tfun_x_" + std::to_string(tableId) + ", bng_tfun_y_" +
                std::to_string(tableId) + ", " + std::to_string(tableSize) + ", " +
                counter + ", " + (expr.tableMethod() == "step" ? "1" : "0") + ")";
@@ -497,6 +528,8 @@ std::string CppExportWriter::write(
     out << "/* Library headers */\n";
     out << "#include <stdlib.h>\n";
     out << "#include <math.h>\n";
+    out << "#include <algorithm>\n";
+    out << "#include <cmath>\n";
     out << "#include <iostream>\n";
     out << "#include <vector>\n\n";
     out << R"(#include <cvode/cvode.h>             /* prototypes for CVODE  */
@@ -535,6 +568,11 @@ using namespace std;
     CppExportHelpers helpers;
     helpers.modelSourcePath = model.getSourcePath();
     helpers.tfunBaseDir = opts.tfunBaseDir;
+    for (const auto& param : model.getParameters().all()) {
+        if (model.getParameters().isTimeDependent(param.getName())) {
+            helpers.timeDependentParams.insert(param.getName());
+        }
+    }
     std::ostringstream funcsOut;
 
     funcsOut << "/* Calculate expressions */\n";
@@ -966,37 +1004,129 @@ using namespace std;
     }
     out << funcsOut.str();
 
+    const bool hasAffineStepKnots = !helpers.tfunAffineStepSpecs.empty();
+    const bool hasStateStepRoots = !helpers.tfunStateStepRoots.empty();
+    const bool hasStepDiscontinuities = hasAffineStepKnots || hasStateStepRoots;
+
+    if (hasStepDiscontinuities) {
+        out << "struct BngCvodeData {\n";
+        out << "    N_Vector expressions;\n";
+        out << "    N_Vector observables;\n";
+        out << "    N_Vector ratelaws;\n";
+        out << "    double seg_a;\n";
+        out << "    double seg_b;\n";
+        out << "    bool use_seg_bounds;\n";
+        out << "};\n\n";
+    }
+
+    if (hasAffineStepKnots) {
+        out << "static inline vector<double> calc_step_tfun_knots(N_Vector expressions, double t_start, double t_end) {\n";
+        out << "    vector<double> raw;\n";
+        for (std::size_t si = 0; si < helpers.tfunAffineStepSpecs.size(); ++si) {
+            const auto& spec = helpers.tfunAffineStepSpecs[si];
+            out << "    {\n";
+            out << "        const double slope = (" << spec.slopeExpr << ");\n";
+            out << "        const double offset = (" << spec.offsetExpr << ");\n";
+            out << std::setprecision(17) << "        static const double xs[] = {";
+            for (std::size_t k = 0; k < spec.jumpKnots.size(); ++k) {
+                if (k > 0) out << ", ";
+                out << spec.jumpKnots[k];
+            }
+            out << "};\n";
+            out << "        if (std::isfinite(slope) && slope != 0.0 && std::isfinite(offset)) {\n";
+            out << "            for (double xk : xs) {\n";
+            out << "                const double tk = (xk - offset) / slope;\n";
+            out << "                if (std::isfinite(tk) && tk > t_start && tk < t_end) raw.push_back(tk);\n";
+            out << "            }\n";
+            out << "        }\n";
+            out << "    }\n";
+        }
+        out << "    std::sort(raw.begin(), raw.end());\n";
+        out << "    vector<double> uniq;\n";
+        out << "    const double tol = 1e-12 * std::max(1.0, std::max(std::fabs(t_start), std::fabs(t_end)));\n";
+        out << "    for (double tk : raw) {\n";
+        out << "        if (uniq.empty() || tk - uniq.back() > tol) uniq.push_back(tk);\n";
+        out << "    }\n";
+        out << "    return uniq;\n";
+        out << "}\n\n";
+    }
+
+    if (hasStateStepRoots) {
+        out << "#define __N_STEP_TFUN_ROOTS__ " << helpers.tfunStateStepRoots.size() << "\n";
+        out << std::setprecision(17) << "static const double bng_step_tfun_root_knots[] = {";
+        for (std::size_t ri = 0; ri < helpers.tfunStateStepRoots.size(); ++ri) {
+            if (ri > 0) out << ", ";
+            out << helpers.tfunStateStepRoots[ri].knotValue;
+        }
+        out << "};\n";
+        out << "int calc_step_tfun_roots(sunrealtype t, N_Vector species, sunrealtype *gout, void *user_data) {\n";
+        out << "    BngCvodeData *data = static_cast<BngCvodeData *>(user_data);\n";
+        out << "    N_Vector expressions = data->expressions;\n";
+        out << "    N_Vector observables = data->observables;\n";
+        if (hasTimeDependentParams) {
+            out << "    calc_time_expressions(expressions, t);\n";
+        }
+        out << "    calc_observables(observables, species, expressions);\n";
+        for (std::size_t ri = 0; ri < helpers.tfunStateStepRoots.size(); ++ri) {
+            out << std::setprecision(17) << "    gout[" << ri << "] = ("
+                << helpers.tfunStateStepRoots[ri].counterExpr << ") - ("
+                << helpers.tfunStateStepRoots[ri].knotValue << ");\n";
+        }
+        out << "    return 0;\n";
+        out << "}\n\n";
+    }
+
     // ===== calc_species_deriv =====
     out << "/* Calculate species derivatives */\n";
     out << "int\n";
     out << "calc_species_deriv ( sunrealtype time, N_Vector species, N_Vector Dspecies, void * f_data )\n";
     out << "{\n";
     out << "    int         return_val;\n";
-    out << "    N_Vector *  temp_data;\n";
-    out << "\n";
-    out << "    N_Vector    expressions;\n";
-    out << "    N_Vector    observables;\n";
-    out << "    N_Vector    ratelaws;\n";
-    out << "\n";
-    out << "    /* cast temp_data */\n";
-    out << "    temp_data = (N_Vector*)f_data;\n";
-    out << "\n";
-    out << "    /* sget ratelaws Vector */\n";
-    out << "    expressions = temp_data[0];\n";
-    out << "    observables = temp_data[1];\n";
-    out << "    ratelaws    = temp_data[2];\n";
-    out << "\n";
-    if (hasTimeDependentParams) {
-        out << "    /* update time-dependent expressions */\n";
-        out << "    calc_time_expressions( expressions, time );\n";
+    if (hasStepDiscontinuities) {
+        out << "    BngCvodeData *data = static_cast<BngCvodeData *>(f_data);\n";
+        out << "    N_Vector expressions = data->expressions;\n";
+        out << "    N_Vector observables = data->observables;\n";
+        out << "    N_Vector ratelaws    = data->ratelaws;\n";
+        out << "    sunrealtype eval_time = time;\n";
+        out << "    if (data->use_seg_bounds && data->seg_b > data->seg_a) {\n";
+        out << "        if (eval_time <= data->seg_a) eval_time = std::nextafter(data->seg_a, data->seg_b);\n";
+        out << "        else if (eval_time >= data->seg_b) eval_time = std::nextafter(data->seg_b, data->seg_a);\n";
+        out << "    }\n\n";
+        if (hasTimeDependentParams) {
+            out << "    /* update time-dependent expressions */\n";
+            out << "    calc_time_expressions( expressions, eval_time );\n\n";
+        }
+        out << "    /* calculate observables */\n";
+        out << "    calc_observables( observables, species, expressions );\n\n";
+        out << "    /* calculate ratelaws */\n";
+        out << "    calc_ratelaws( ratelaws, species, expressions, observables, eval_time );\n\n";
+    } else {
+        out << "    N_Vector *  temp_data;\n";
+        out << "\n";
+        out << "    N_Vector    expressions;\n";
+        out << "    N_Vector    observables;\n";
+        out << "    N_Vector    ratelaws;\n";
+        out << "\n";
+        out << "    /* cast temp_data */\n";
+        out << "    temp_data = (N_Vector*)f_data;\n";
+        out << "\n";
+        out << "    /* sget ratelaws Vector */\n";
+        out << "    expressions = temp_data[0];\n";
+        out << "    observables = temp_data[1];\n";
+        out << "    ratelaws    = temp_data[2];\n";
+        out << "\n";
+        if (hasTimeDependentParams) {
+            out << "    /* update time-dependent expressions */\n";
+            out << "    calc_time_expressions( expressions, time );\n";
+            out << "\n";
+        }
+        out << "    /* calculate observables */\n";
+        out << "    calc_observables( observables, species, expressions );\n";
+        out << "\n";
+        out << "    /* calculate ratelaws */\n";
+        out << "    calc_ratelaws( ratelaws, species, expressions, observables, time );\n";
         out << "\n";
     }
-    out << "    /* calculate observables */\n";
-    out << "    calc_observables( observables, species, expressions );\n";
-    out << "\n";
-    out << "    /* calculate ratelaws */\n";
-    out << "    calc_ratelaws( ratelaws, species, expressions, observables, time );\n";
-    out << "\n";
     out << "    /* calculate derivatives */\n";
 
     // Build derivative expressions from stoichiometry
@@ -1124,12 +1254,16 @@ using namespace std;
         N_Vector observables = nullptr;
         N_Vector ratelaws = nullptr;
         N_Vector species = nullptr;
+        N_Vector dspecies = nullptr;
+        N_Vector species_probe = nullptr;
 
         ~SolverResources() {
             if (cvode) CVodeFree(&cvode);
             if (nonlinear) SUNNonlinSolFree(nonlinear);
             if (linear) SUNLinSolFree(linear);
             if (matrix) SUNMatDestroy(matrix);
+            if (species_probe) N_VDestroy(species_probe);
+            if (dspecies) N_VDestroy(dspecies);
             if (species) N_VDestroy(species);
             if (ratelaws) N_VDestroy(ratelaws);
             if (observables) N_VDestroy(observables);
@@ -1238,10 +1372,25 @@ using namespace std;
     out << "        return failure();\n\n";
 
     // User data
-    out << "    /* pass params to rhs_func */\n";
-    out << "    flag = CVodeSetUserData(cvode_mem, &temp_data);\n";
-    out << "    if (check_flag(&flag, \"CVodeSetFdata\", 1))\n";
-    out << "        return failure();\n\n";
+    if (hasStepDiscontinuities) {
+        out << "    BngCvodeData cv_data{expressions, observables, ratelaws, timepoints[0], timepoints.back(), false};\n";
+        out << "    flag = CVodeSetUserData(cvode_mem, &cv_data);\n";
+        out << "    if (check_flag(&flag, \"CVodeSetUserData\", 1))\n";
+        out << "        return failure();\n\n";
+        if (hasStateStepRoots) {
+            out << "    resources.dspecies = N_VNew_Serial(__N_SPECIES__, resources.context);\n";
+            out << "    resources.species_probe = N_VNew_Serial(__N_SPECIES__, resources.context);\n";
+            out << "    if (!resources.dspecies || !resources.species_probe) return failure();\n";
+            out << "    flag = CVodeRootInit(cvode_mem, __N_STEP_TFUN_ROOTS__, calc_step_tfun_roots);\n";
+            out << "    if (check_flag(&flag, \"CVodeRootInit\", 1))\n";
+            out << "        return failure();\n\n";
+        }
+    } else {
+        out << "    /* pass params to rhs_func */\n";
+        out << "    flag = CVodeSetUserData(cvode_mem, &temp_data);\n";
+        out << "    if (check_flag(&flag, \"CVodeSetFdata\", 1))\n";
+        out << "        return failure();\n\n";
+    }
 
     // CVODE v7 uses explicit solver objects. Adams uses fixed-point
     // iteration and sparse BDF uses matrix-free SPGMR.
@@ -1267,19 +1416,108 @@ using namespace std;
     out << "        return failure();\n\n";
 
     // Integration loop
-    out << "    /* integrate to each timepoint */\n";
-    out << "    for ( i=1;  i < n_timepoints;  i++ )\n";
-    out << "    {\n";
-    out << "        flag = CVode(cvode_mem, timepoints[i], species, &time, CV_NORMAL);\n";
-    out << "        if (check_flag(&flag, \"CVode\", 1)) return failure();\n";
-    out << "        for ( j = 0; j < __N_SPECIES__; j++ )\n";
-    out << "        {   species_out[j][i] = NV_Ith_S(species,j);   }\n";
-    out << "\n";
-    out << "        /* copy observables output from nvector to output array */\n";
-    out << "        calc_observables( observables, species, expressions );\n";
-    out << "        for ( j = 0; j < __N_OBSERVABLES__; j++ )\n";
-    out << "        {   observables_out[j][i] = NV_Ith_S(observables,j);   }\n";
-    out << "    }\n\n";
+    if (hasStepDiscontinuities) {
+        out << "    /* integrate across step-TFUN segments and root crossings */\n";
+        out << "    vector<double> seg_knots;\n";
+        out << "    seg_knots.push_back(timepoints[0]);\n";
+        if (hasAffineStepKnots) {
+            out << "    for (double tk : calc_step_tfun_knots(expressions, timepoints[0], timepoints.back())) {\n";
+            out << "        seg_knots.push_back(tk);\n";
+            out << "    }\n";
+        }
+        out << "    if (timepoints.back() > timepoints[0]) seg_knots.push_back(timepoints.back());\n";
+        out << "    size_t out_idx = 1;\n";
+        out << "    time = timepoints[0];\n";
+        out << "    for (size_t seg_i = 0; seg_i + 1 < seg_knots.size(); ++seg_i) {\n";
+        out << "        const double seg_a = seg_knots[seg_i];\n";
+        out << "        const double seg_b = seg_knots[seg_i + 1];\n";
+        out << "        cv_data.seg_a = seg_a;\n";
+        out << "        cv_data.seg_b = seg_b;\n";
+        out << "        cv_data.use_seg_bounds = " << (hasAffineStepKnots ? "true" : "false") << ";\n";
+        out << "        flag = CVodeSetStopTime(cvode_mem, seg_b);\n";
+        out << "        if (check_flag(&flag, \"CVodeSetStopTime\", 1)) return failure();\n";
+        out << "        vector<pair<double, int>> targets;\n";
+        out << "        while (out_idx < static_cast<size_t>(n_timepoints) && timepoints[out_idx] <= seg_b) {\n";
+        out << "            targets.push_back({timepoints[out_idx], static_cast<int>(out_idx)});\n";
+        out << "            ++out_idx;\n";
+        out << "        }\n";
+        out << "        if (targets.empty() || targets.back().first < seg_b) {\n";
+        out << "            targets.push_back({seg_b, -1});\n";
+        out << "        }\n";
+        out << "        for (const auto& [t_goal, record_idx] : targets) {\n";
+        out << "            while (time < t_goal) {\n";
+        out << "                flag = CVode(cvode_mem, t_goal, species, &time, CV_NORMAL);\n";
+        if (hasStateStepRoots) {
+            out << "                if (flag == CV_ROOT_RETURN) {\n";
+            out << "                    int rootsfound[__N_STEP_TFUN_ROOTS__];\n";
+            out << "                    flag = CVodeGetRootInfo(cvode_mem, rootsfound);\n";
+            out << "                    if (check_flag(&flag, \"CVodeGetRootInfo\", 1)) return failure();\n";
+            out << "                    const double t_rem = t_goal - time;\n";
+            out << "                    if (t_rem <= 0.0) break;\n";
+            out << "                    calc_species_deriv(time, species, resources.dspecies, &cv_data);\n";
+            out << "                    sunrealtype g0[__N_STEP_TFUN_ROOTS__];\n";
+            out << "                    sunrealtype g1[__N_STEP_TFUN_ROOTS__];\n";
+            out << "                    calc_step_tfun_roots(time, species, g0, &cv_data);\n";
+            out << "                    const double h_probe = std::min(1e-8 * std::max(1.0, std::fabs(time)), 0.25 * t_rem);\n";
+            out << "                    for (j = 0; j < __N_SPECIES__; ++j) {\n";
+            out << "                        NV_Ith_S(resources.species_probe, j) = NV_Ith_S(species, j) + h_probe * NV_Ith_S(resources.dspecies, j);\n";
+            out << "                    }\n";
+            out << "                    calc_step_tfun_roots(time + h_probe, resources.species_probe, g1, &cv_data);\n";
+            out << "                    double dt_nudge = 1e-12 * std::max(1.0, std::fabs(time));\n";
+            out << "                    if (h_probe > 0.0) {\n";
+            out << "                        for (int ri = 0; ri < __N_STEP_TFUN_ROOTS__; ++ri) {\n";
+            out << "                            if (rootsfound[ri] == 0) continue;\n";
+            out << "                            const double dg_dt = (g1[ri] - g0[ri]) / h_probe;\n";
+            out << "                            if (std::isfinite(dg_dt) && std::fabs(dg_dt) > 1e-15) {\n";
+            out << "                                const double need = (std::fabs(g0[ri]) + 1e-10 * std::max(1.0, std::fabs(bng_step_tfun_root_knots[ri]))) / std::fabs(dg_dt);\n";
+            out << "                                if (std::isfinite(need) && need > dt_nudge) dt_nudge = need;\n";
+            out << "                            }\n";
+            out << "                        }\n";
+            out << "                    }\n";
+            out << "                    dt_nudge = std::min(dt_nudge, std::min(1e-7 * std::max(1.0, std::fabs(time)), t_rem));\n";
+            out << "                    for (j = 0; j < __N_SPECIES__; ++j) {\n";
+            out << "                        NV_Ith_S(species, j) += dt_nudge * NV_Ith_S(resources.dspecies, j);\n";
+            out << "                    }\n";
+            out << "                    time += dt_nudge;\n";
+            out << "                    flag = CVodeReInit(cvode_mem, time, species);\n";
+            out << "                    if (check_flag(&flag, \"CVodeReInit\", 1)) return failure();\n";
+            out << "                    flag = CVodeSetStopTime(cvode_mem, seg_b);\n";
+            out << "                    if (check_flag(&flag, \"CVodeSetStopTime\", 1)) return failure();\n";
+            out << "                    continue;\n";
+            out << "                }\n";
+        }
+        out << "                if (check_flag(&flag, \"CVode\", 1)) return failure();\n";
+        out << "                break;\n";
+        out << "            }\n";
+        out << "            if (record_idx >= 0) {\n";
+        out << "                for (j = 0; j < __N_SPECIES__; ++j) species_out[j][record_idx] = NV_Ith_S(species, j);\n";
+        if (hasTimeDependentParams) {
+            out << "                calc_time_expressions(expressions, time);\n";
+        }
+        out << "                calc_observables(observables, species, expressions);\n";
+        out << "                for (j = 0; j < __N_OBSERVABLES__; ++j) observables_out[j][record_idx] = NV_Ith_S(observables, j);\n";
+        out << "            }\n";
+        out << "        }\n";
+        out << "        if (seg_i + 2 < seg_knots.size()) {\n";
+        out << "            flag = CVodeReInit(cvode_mem, seg_b, species);\n";
+        out << "            if (check_flag(&flag, \"CVodeReInit\", 1)) return failure();\n";
+        out << "        }\n";
+        out << "    }\n\n";
+    } else {
+        out << "    /* integrate to each timepoint */\n";
+        out << "    for ( i=1;  i < n_timepoints;  i++ )\n";
+        out << "    {\n";
+        out << "        flag = CVode(cvode_mem, timepoints[i], species, &time, CV_NORMAL);\n";
+        out << "        if (check_flag(&flag, \"CVode\", 1)) return failure();\n";
+        out << "        for ( j = 0; j < __N_SPECIES__; j++ )\n";
+        out << "        {   species_out[j][i] = NV_Ith_S(species,j);   }\n";
+        out << "\n";
+        out << "        /* copy observables output from nvector to output array */\n";
+        out << "        calc_observables( observables, species, expressions );\n";
+        out << "        for ( j = 0; j < __N_OBSERVABLES__; j++ )\n";
+        out << "        {   observables_out[j][i] = NV_Ith_S(observables,j);   }\n";
+        out << "    }\n\n";
+    }
 
     out << "    return Result {0, species_out, observables_out};\n";
     out << "}\n";

@@ -17,6 +17,11 @@ cpp/engine/PlaSimulator.cpp
 cpp/engine/PlaSimulator.hpp
 cpp/engine/PsaSimulator.cpp
 cpp/engine/PsaSimulator.hpp
+# Extracted from OdeIntegrator.cpp for dedicated SSA execution and functional rate bytecode VM.
+cpp/engine/SsaFunctionalVm.cpp
+cpp/engine/SsaFunctionalVm.hpp
+cpp/engine/SsaSimulator.cpp
+cpp/engine/SsaSimulator.hpp
 cpp/io/BnglWriter.hpp
 cpp/io/CppExportWriter.cpp
 cpp/io/CppExportWriter.hpp

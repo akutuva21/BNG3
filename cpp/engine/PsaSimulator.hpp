@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <random>
 #include <string>
@@ -12,8 +13,11 @@
 #include "ast/ModelFunctionEvaluator.hpp"
 #include "NetworkGenerator.hpp"
 #include "OdeIntegrator.hpp"
+#include "engine/SsaFunctionalVm.hpp"
 
 namespace bng::engine {
+
+class SsaSimulator;
 
 /**
  * PsaSimulator - Partial Scaling Algorithm (PSA) / Partial Scaling Approximation Simulation
@@ -41,6 +45,7 @@ class PsaSimulator {
 public:
     PsaSimulator(const ast::Model& model, const GeneratedNetwork& network,
                  std::filesystem::path sourceDir = {});
+    ~PsaSimulator();
 
     /**
      * Run PSA simulation.
@@ -56,107 +61,9 @@ public:
                        bool pScaleChecker = true);
 
 private:
-    class PropensityTree {
-    public:
-        void assign(const std::vector<double>& values);
-        void add(std::size_t index, double delta) noexcept {
-            total_ += delta;
-            if (mode_ == 1) {
-                l1_[index >> 3] += delta;
-            } else if (mode_ == 2) {
-                l1_[index >> 4] += delta;
-                l2_[index >> 8] += delta;
-            }
-        }
-        double total() const noexcept { return total_; }
-        void setTotal(double t) noexcept { total_ = t; }
-        std::uint8_t mode() const noexcept { return mode_; }
-        double* l1Data() noexcept { return l1_.data(); }
-        double* l2Data() noexcept { return l2_.data(); }
-        const double* l1Data() const noexcept { return l1_.data(); }
-        const double* l2Data() const noexcept { return l2_.data(); }
-        std::size_t l1Size() const noexcept { return l1_.size(); }
-        std::size_t l2Size() const noexcept { return l2_.size(); }
-        std::size_t select(double target) const noexcept;
-
-    private:
-        const double* leaves_ = nullptr;
-        std::size_t count_ = 0;
-        std::vector<double> l1_;
-        std::vector<double> l2_;
-        double total_ = 0.0;
-        std::uint8_t mode_ = 0; // 0: direct <=32, 1: B=8 2-level <=128, 2: B=16 3-level >128
-    };
-
-    enum class VmOp : std::uint8_t {
-        Const,
-        Obs,
-        Add, Sub, Mul, Div, Mod, Pow,
-        Neg, Not,
-        Eq, Neq, Gt, Ge, Lt, Le, Xor,
-        Exp, Ln, Log10, Log2, Sqrt, Abs,
-        Sin, Cos, Tan, Asin, Acos, Atan,
-        Sinh, Cosh, Tanh, Asinh, Acosh, Atanh,
-        Rint, Floor, Ceil,
-        Min2, Max2,
-        JumpIfZero,
-        Jump,
-        AndShort,
-        OrShort,
-        ToBool,
-        Sat3,
-        MM4,
-        Hill4,
-    };
-
-    struct VmInstr {
-        VmOp op = VmOp::Const;
-        std::uint32_t idx = 0;
-        double imm = 0.0;
-    };
-
-    struct VmProgram {
-        enum class FastForm : std::uint8_t {
-            None = 0,
-            Const,
-            LinearObs,
-            InvLinearObs,
-            Hill1Obs,
-            Bytecode,
-        };
-        std::vector<VmInstr> code;
-        std::uint32_t maxStack = 0;
-        std::uint32_t obs0 = 0;
-        double c0 = 0.0;
-        double c1 = 0.0;
-        double c2 = 0.0;
-        FastForm form = FastForm::None;
-        bool valid = false;
-
-        bool eval(const double* obs, double& out) const noexcept {
-            switch (form) {
-                case FastForm::Const:
-                    out = c0;
-                    return true;
-                case FastForm::LinearObs:
-                    out = c0 * obs[obs0] + c1;
-                    return true;
-                case FastForm::InvLinearObs:
-                    out = c0 / (c1 + obs[obs0]);
-                    return true;
-                case FastForm::Hill1Obs: {
-                    const double x = obs[obs0];
-                    out = c0 + (c1 * x) / (c2 + x);
-                    return true;
-                }
-                case FastForm::Bytecode:
-                    return evalBytecode(obs, out);
-                default:
-                    return false;
-            }
-        }
-        bool evalBytecode(const double* obs, double& out) const noexcept;
-    };
+    using PropensityTree = SsaPropensityTree;
+    using VmProgram = SsaFunctionalVm;
+    using FastRxn = SsaFastRxn;
 
     enum class PsaRateLawKind {
         Elementary,
@@ -260,20 +167,6 @@ private:
     void updateObservables(const std::vector<double>& state,
                            std::vector<double>& obsValues) const;
 
-    struct alignas(32) FastRxn {
-        double rateConstant = 0.0;
-        std::uint32_t r0 = 0;
-        std::uint32_t r1 = 0;
-        std::uint32_t p0 = 0;
-        std::uint32_t p1 = 0;
-        // kind: 0=Zero, 1=Uni, 2=BiDistinct, 3=BiHomo, 4=General (fallback)
-        std::uint8_t kind = 4;
-        std::uint8_t nP = 0;        // 0, 1, 2, or 3 (>2 -> fallback)
-        std::uint8_t fixedMask = 0; // bit0:r0, bit1:r1, bit2:p0, bit3:p1
-        std::uint8_t flags = 0;     // bit0:usesObs, bit1:hasDelay
-    };
-    static_assert(sizeof(FastRxn) == 32);
-
     const ast::Model& model_;
     const GeneratedNetwork& network_;
     std::filesystem::path sourceDir_;
@@ -323,6 +216,7 @@ private:
     std::vector<double> rxnObsDeltas_;
     bool hasAnyFunctional_ = false;
     bool hasAnyDelays_ = false;
+    mutable std::unique_ptr<SsaSimulator> ssaDelegate_;
 };
 
 } // namespace bng::engine

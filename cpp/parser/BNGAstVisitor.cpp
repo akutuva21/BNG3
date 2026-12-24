@@ -4580,25 +4580,99 @@ std::string getComponentName(BNGParser::Component_defContext* ctx) {
     return unmangleKeywordIdent(ctx->getText());
 }
 
-template <typename Context>
-void collectParseContexts(antlr4::tree::ParseTree* node, std::vector<Context*>& contexts) {
-    if (node == nullptr) {
+struct ProgPrescan {
+    std::vector<BNGParser::Function_defContext*> functions;
+    std::vector<BNGParser::Observable_defContext*> observables;
+    std::vector<BNGParser::Compartment_defContext*> compartments;
+    std::vector<BNGParser::Molecule_type_defContext*> explicitMoleculeTypes;
+    std::vector<BNGParser::Molecule_patternContext*> moleculePatterns;
+};
+
+void prescanProgTree(antlr4::tree::ParseTree* node, ProgPrescan& out) {
+    if (node == nullptr || node->getTreeType() != antlr4::tree::ParseTreeType::RULE) {
         return;
     }
-    if (auto* context = dynamic_cast<Context*>(node)) {
-        contexts.push_back(context);
+    auto* rule = static_cast<antlr4::ParserRuleContext*>(node);
+    switch (rule->getRuleIndex()) {
+        case BNGParser::RuleFunction_def:
+            out.functions.push_back(static_cast<BNGParser::Function_defContext*>(rule));
+            return;
+        case BNGParser::RuleObservable_def:
+            out.observables.push_back(static_cast<BNGParser::Observable_defContext*>(rule));
+            break;
+        case BNGParser::RuleCompartment_def:
+            out.compartments.push_back(static_cast<BNGParser::Compartment_defContext*>(rule));
+            return;
+        case BNGParser::RuleMolecule_type_def:
+            out.explicitMoleculeTypes.push_back(
+                static_cast<BNGParser::Molecule_type_defContext*>(rule));
+            return;
+        case BNGParser::RuleMolecule_pattern:
+            out.moleculePatterns.push_back(static_cast<BNGParser::Molecule_patternContext*>(rule));
+            return;
+        case BNGParser::RuleParameters_block:
+        case BNGParser::RuleActions_block:
+        case BNGParser::RuleWrapped_actions_block:
+        case BNGParser::RuleBegin_actions_block:
+        case BNGParser::RuleProtocol_block:
+        case BNGParser::RuleVersion_def:
+        case BNGParser::RuleSubstance_def:
+        case BNGParser::RuleSet_option:
+        case BNGParser::RuleSet_model_name:
+        case BNGParser::RuleBng3_events_block:
+        case BNGParser::RuleExpression:
+        case BNGParser::RuleRate_law:
+            return;
+        default:
+            break;
     }
     for (auto* child : node->children) {
-        collectParseContexts(child, contexts);
+        prescanProgTree(child, out);
     }
 }
 
-template <typename ContextT, typename ChildT>
+std::string getMoleculePatternName(BNGParser::Molecule_patternContext* ctx) {
+    if (ctx->STRING() != nullptr) {
+        return unmangleKeywordIdent(ctx->STRING()->getText());
+    }
+    if (ctx->keyword_as_mol_name() != nullptr) {
+        return unmangleKeywordIdent(ctx->keyword_as_mol_name()->getText());
+    }
+    return unmangleKeywordIdent(ctx->getText());
+}
+
+void collectDirectRuleChildren(const std::vector<antlr4::tree::ParseTree*>& rawChildren,
+                               std::size_t ruleIndex,
+                               std::vector<antlr4::ParserRuleContext*>& out) {
+    out.clear();
+    out.reserve((rawChildren.size() + 1) / 2);
+    for (auto* node : rawChildren) {
+        if (node != nullptr && node->getTreeType() == antlr4::tree::ParseTreeType::RULE) {
+            auto* rule = static_cast<antlr4::ParserRuleContext*>(node);
+            if (rule->getRuleIndex() == ruleIndex) {
+                out.push_back(rule);
+            }
+        }
+    }
+}
+
+template <std::size_t ChildRuleIndex, typename ContextT, typename ChildT>
 ast::Expression buildLeftAssociativeExpression(
     ContextT* ctx,
-    const std::function<ast::Expression(ChildT*)>& buildChild) {
+    ast::Expression (*buildChild)(ChildT*)) {
 
-    auto children = ctx->template getRuleContexts<ChildT>();
+    const auto& rawChildren = ctx->children;
+    if (rawChildren.size() == 1) {
+        auto* node = rawChildren[0];
+        if (node != nullptr && node->getTreeType() == antlr4::tree::ParseTreeType::RULE &&
+            static_cast<antlr4::ParserRuleContext*>(node)->getRuleIndex() == ChildRuleIndex) {
+            return buildChild(static_cast<ChildT*>(node));
+        }
+        throw std::runtime_error("Empty binary expression");
+    }
+
+    std::vector<antlr4::ParserRuleContext*> children;
+    collectDirectRuleChildren(rawChildren, ChildRuleIndex, children);
     if (children.empty()) {
         throw std::runtime_error("Empty binary expression");
     }
@@ -4619,10 +4693,10 @@ ast::Expression buildLeftAssociativeExpression(
         }
     } chainGuard(opCount);
 
-    ast::Expression expr = buildChild(children.front());
-    for (std::size_t childIndex = 1, opIndex = 1; childIndex < ctx->children.size(); childIndex += 2, ++opIndex) {
-        const std::string op = ctx->children[childIndex]->getText();
-        expr = ast::Expression::binary(op, std::move(expr), buildChild(children[opIndex]));
+    ast::Expression expr = buildChild(static_cast<ChildT*>(children.front()));
+    for (std::size_t childIndex = 1, opIndex = 1; childIndex < rawChildren.size(); childIndex += 2, ++opIndex) {
+        const std::string op = rawChildren[childIndex]->getText();
+        expr = ast::Expression::binary(op, std::move(expr), buildChild(static_cast<ChildT*>(children[opIndex])));
     }
     return expr;
 }
@@ -4631,12 +4705,23 @@ ast::Expression buildLeftAssociativeExpression(
 // operators in a single flat tier. Fold relational operators tighter than
 // equality operators here so expressions like `0 == 1 < 0` group as
 // `0 == (1 < 0)` without requiring ANTLR grammar regeneration.
-template <typename ContextT, typename ChildT>
+template <std::size_t ChildRuleIndex, typename ContextT, typename ChildT>
 ast::Expression buildEqualityWithRelationalPrecedence(
     ContextT* ctx,
-    const std::function<ast::Expression(ChildT*)>& buildChild) {
+    ast::Expression (*buildChild)(ChildT*)) {
 
-    auto children = ctx->template getRuleContexts<ChildT>();
+    const auto& rawChildren = ctx->children;
+    if (rawChildren.size() == 1) {
+        auto* node = rawChildren[0];
+        if (node != nullptr && node->getTreeType() == antlr4::tree::ParseTreeType::RULE &&
+            static_cast<antlr4::ParserRuleContext*>(node)->getRuleIndex() == ChildRuleIndex) {
+            return buildChild(static_cast<ChildT*>(node));
+        }
+        throw std::runtime_error("Empty binary expression");
+    }
+
+    std::vector<antlr4::ParserRuleContext*> children;
+    collectDirectRuleChildren(rawChildren, ChildRuleIndex, children);
     if (children.empty()) {
         throw std::runtime_error("Empty binary expression");
     }
@@ -4659,12 +4744,12 @@ ast::Expression buildEqualityWithRelationalPrecedence(
 
     std::vector<ast::Expression> eqOperands;
     std::vector<std::string> eqOps;
-    ast::Expression current = buildChild(children.front());
+    ast::Expression current = buildChild(static_cast<ChildT*>(children.front()));
     for (std::size_t childIndex = 1, opIndex = 1;
-         childIndex < ctx->children.size();
+         childIndex < rawChildren.size();
          childIndex += 2, ++opIndex) {
-        const std::string op = ctx->children[childIndex]->getText();
-        ast::Expression rhs = buildChild(children[opIndex]);
+        const std::string op = rawChildren[childIndex]->getText();
+        ast::Expression rhs = buildChild(static_cast<ChildT*>(children[opIndex]));
         if (op == "<" || op == "<=" || op == ">" || op == ">=") {
             current = ast::Expression::binary(op, std::move(current), std::move(rhs));
         } else {
@@ -4939,38 +5024,42 @@ ast::Expression buildUnary(BNGParser::Unary_exprContext* ctx) {
 }
 
 ast::Expression buildPower(BNGParser::Power_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Power_exprContext, BNGParser::Unary_exprContext>(
-        ctx, [](auto* child) { return buildUnary(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleUnary_expr, BNGParser::Power_exprContext, BNGParser::Unary_exprContext>(
+        ctx, &buildUnary);
 }
 
 ast::Expression buildMultiplicative(BNGParser::Multiplicative_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Multiplicative_exprContext, BNGParser::Power_exprContext>(
-        ctx, [](auto* child) { return buildPower(child); });
+    return buildLeftAssociativeExpression<BNGParser::RulePower_expr, BNGParser::Multiplicative_exprContext, BNGParser::Power_exprContext>(
+        ctx, &buildPower);
 }
 
 ast::Expression buildAdditive(BNGParser::Additive_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Additive_exprContext, BNGParser::Multiplicative_exprContext>(
-        ctx, [](auto* child) { return buildMultiplicative(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleMultiplicative_expr, BNGParser::Additive_exprContext, BNGParser::Multiplicative_exprContext>(
+        ctx, &buildMultiplicative);
+}
+
+ast::Expression buildRelationalChild(BNGParser::Relational_exprContext* child) {
+    return buildAdditive(child->additive_expr());
 }
 
 ast::Expression buildEquality(BNGParser::Equality_exprContext* ctx) {
-    return buildEqualityWithRelationalPrecedence<BNGParser::Equality_exprContext, BNGParser::Relational_exprContext>(
-        ctx, [](auto* child) { return buildAdditive(child->additive_expr()); });
+    return buildEqualityWithRelationalPrecedence<BNGParser::RuleRelational_expr, BNGParser::Equality_exprContext, BNGParser::Relational_exprContext>(
+        ctx, &buildRelationalChild);
 }
 
 ast::Expression buildAnd(BNGParser::And_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::And_exprContext, BNGParser::Equality_exprContext>(
-        ctx, [](auto* child) { return buildEquality(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleEquality_expr, BNGParser::And_exprContext, BNGParser::Equality_exprContext>(
+        ctx, &buildEquality);
 }
 
 ast::Expression buildXor(BNGParser::Xor_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Xor_exprContext, BNGParser::And_exprContext>(
-        ctx, [](auto* child) { return buildAnd(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleAnd_expr, BNGParser::Xor_exprContext, BNGParser::And_exprContext>(
+        ctx, &buildAnd);
 }
 
 ast::Expression buildOr(BNGParser::Or_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Or_exprContext, BNGParser::Xor_exprContext>(
-        ctx, [](auto* child) { return buildXor(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleXor_expr, BNGParser::Or_exprContext, BNGParser::Xor_exprContext>(
+        ctx, &buildXor);
 }
 
 ast::Expression buildExpression(BNGParser::ExpressionContext* ctx) {
@@ -5010,38 +5099,38 @@ ast::Expression buildRateLawUnary(BNGParser::Rate_law_unary_exprContext* ctx) {
 }
 
 ast::Expression buildRateLawPower(BNGParser::Rate_law_pow_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Rate_law_pow_exprContext, BNGParser::Rate_law_unary_exprContext>(
-        ctx, [](auto* child) { return buildRateLawUnary(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleRate_law_unary_expr, BNGParser::Rate_law_pow_exprContext, BNGParser::Rate_law_unary_exprContext>(
+        ctx, &buildRateLawUnary);
 }
 
 ast::Expression buildRateLawMul(BNGParser::Rate_law_mul_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Rate_law_mul_exprContext, BNGParser::Rate_law_pow_exprContext>(
-        ctx, [](auto* child) { return buildRateLawPower(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleRate_law_pow_expr, BNGParser::Rate_law_mul_exprContext, BNGParser::Rate_law_pow_exprContext>(
+        ctx, &buildRateLawPower);
 }
 
 ast::Expression buildRateLawAdd(BNGParser::Rate_law_add_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Rate_law_add_exprContext, BNGParser::Rate_law_mul_exprContext>(
-        ctx, [](auto* child) { return buildRateLawMul(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleRate_law_mul_expr, BNGParser::Rate_law_add_exprContext, BNGParser::Rate_law_mul_exprContext>(
+        ctx, &buildRateLawMul);
 }
 
 ast::Expression buildRateLawEq(BNGParser::Rate_law_eq_exprContext* ctx) {
-    return buildEqualityWithRelationalPrecedence<BNGParser::Rate_law_eq_exprContext, BNGParser::Rate_law_add_exprContext>(
-        ctx, [](auto* child) { return buildRateLawAdd(child); });
+    return buildEqualityWithRelationalPrecedence<BNGParser::RuleRate_law_add_expr, BNGParser::Rate_law_eq_exprContext, BNGParser::Rate_law_add_exprContext>(
+        ctx, &buildRateLawAdd);
 }
 
 ast::Expression buildRateLawAnd(BNGParser::Rate_law_and_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Rate_law_and_exprContext, BNGParser::Rate_law_eq_exprContext>(
-        ctx, [](auto* child) { return buildRateLawEq(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleRate_law_eq_expr, BNGParser::Rate_law_and_exprContext, BNGParser::Rate_law_eq_exprContext>(
+        ctx, &buildRateLawEq);
 }
 
 ast::Expression buildRateLawXor(BNGParser::Rate_law_xor_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Rate_law_xor_exprContext, BNGParser::Rate_law_and_exprContext>(
-        ctx, [](auto* child) { return buildRateLawAnd(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleRate_law_and_expr, BNGParser::Rate_law_xor_exprContext, BNGParser::Rate_law_and_exprContext>(
+        ctx, &buildRateLawAnd);
 }
 
 ast::Expression buildRateLawOr(BNGParser::Rate_law_or_exprContext* ctx) {
-    return buildLeftAssociativeExpression<BNGParser::Rate_law_or_exprContext, BNGParser::Rate_law_xor_exprContext>(
-        ctx, [](auto* child) { return buildRateLawXor(child); });
+    return buildLeftAssociativeExpression<BNGParser::RuleRate_law_xor_expr, BNGParser::Rate_law_or_exprContext, BNGParser::Rate_law_xor_exprContext>(
+        ctx, &buildRateLawXor);
 }
 
 ast::Expression buildRateLawExpression(BNGParser::Rate_law_exprContext* ctx) {
@@ -5579,41 +5668,118 @@ std::unique_ptr<ast::Model> BNGAstVisitor::takeModel() {
     return std::move(currentModel_);
 }
 
+void BNGAstVisitor::dispatchSubtree(antlr4::tree::ParseTree* node) {
+    if (node == nullptr || node->getTreeType() != antlr4::tree::ParseTreeType::RULE) {
+        return;
+    }
+    auto* rule = static_cast<antlr4::ParserRuleContext*>(node);
+    switch (rule->getRuleIndex()) {
+        case BNGParser::RuleVersion_def:
+            visitVersion_def(static_cast<BNGParser::Version_defContext*>(rule));
+            return;
+        case BNGParser::RuleSubstance_def:
+            visitSubstance_def(static_cast<BNGParser::Substance_defContext*>(rule));
+            return;
+        case BNGParser::RuleSet_option:
+            visitSet_option(static_cast<BNGParser::Set_optionContext*>(rule));
+            return;
+        case BNGParser::RuleSet_model_name:
+            visitSet_model_name(static_cast<BNGParser::Set_model_nameContext*>(rule));
+            return;
+        case BNGParser::RuleParameter_def:
+            visitParameter_def(static_cast<BNGParser::Parameter_defContext*>(rule));
+            return;
+        case BNGParser::RuleFunction_def:
+            visitFunction_def(static_cast<BNGParser::Function_defContext*>(rule));
+            return;
+        case BNGParser::RuleCompartment_def:
+            visitCompartment_def(static_cast<BNGParser::Compartment_defContext*>(rule));
+            return;
+        case BNGParser::RuleMolecule_type_def:
+            visitMolecule_type_def(static_cast<BNGParser::Molecule_type_defContext*>(rule));
+            return;
+        case BNGParser::RuleSeed_species_def:
+            visitSeed_species_def(static_cast<BNGParser::Seed_species_defContext*>(rule));
+            return;
+        case BNGParser::RuleEnergy_pattern_def:
+            visitEnergy_pattern_def(static_cast<BNGParser::Energy_pattern_defContext*>(rule));
+            return;
+        case BNGParser::RuleObservable_def:
+            visitObservable_def(static_cast<BNGParser::Observable_defContext*>(rule));
+            return;
+        case BNGParser::RuleReaction_rule_def:
+            visitReaction_rule_def(static_cast<BNGParser::Reaction_rule_defContext*>(rule));
+            return;
+        case BNGParser::RuleGenerate_network_cmd:
+            visitGenerate_network_cmd(static_cast<BNGParser::Generate_network_cmdContext*>(rule));
+            return;
+        case BNGParser::RuleSimulate_cmd:
+            visitSimulate_cmd(static_cast<BNGParser::Simulate_cmdContext*>(rule));
+            return;
+        case BNGParser::RuleWrite_cmd:
+            visitWrite_cmd(static_cast<BNGParser::Write_cmdContext*>(rule));
+            return;
+        case BNGParser::RuleSet_cmd:
+            visitSet_cmd(static_cast<BNGParser::Set_cmdContext*>(rule));
+            return;
+        case BNGParser::RuleOther_action_cmd:
+            visitOther_action_cmd(static_cast<BNGParser::Other_action_cmdContext*>(rule));
+            return;
+        case BNGParser::RuleSimulate_protocol_cmd:
+            visitSimulate_protocol_cmd(static_cast<BNGParser::Simulate_protocol_cmdContext*>(rule));
+            return;
+        case BNGParser::RuleProtocol_block:
+            visitProtocol_block(static_cast<BNGParser::Protocol_blockContext*>(rule));
+            return;
+        case BNGParser::RulePopulation_map_def:
+            visitPopulation_map_def(static_cast<BNGParser::Population_map_defContext*>(rule));
+            return;
+        case BNGParser::RuleBng3_events_block:
+            visitBng3_events_block(static_cast<BNGParser::Bng3_events_blockContext*>(rule));
+            return;
+        case BNGParser::RuleEvent_def:
+            visitEvent_def(static_cast<BNGParser::Event_defContext*>(rule));
+            return;
+        default:
+            for (auto* child : node->children) {
+                dispatchSubtree(child);
+            }
+            return;
+    }
+}
+
 std::any BNGAstVisitor::visitProg(BNGParser::ProgContext* ctx) {
     seedUnitIndex_ = 0;
+    ProgPrescan scan;
+    prescanProgTree(ctx, scan);
+
     std::unordered_set<std::string> declaredUserCallables;
-    {
-        std::vector<BNGParser::Function_defContext*> functions;
-        collectParseContexts(ctx, functions);
-        for (auto* fn : functions) {
-            if (fn != nullptr && fn->function_name() != nullptr) {
-                declaredUserCallables.insert(unmangleKeywordIdent(fn->function_name()->getText()));
-            }
-        }
-        std::vector<BNGParser::Observable_defContext*> observables;
-        collectParseContexts(ctx, observables);
-        for (auto* obs : observables) {
-            if (obs != nullptr && obs->observable_name() != nullptr) {
-                declaredUserCallables.insert(unmangleKeywordIdent(obs->observable_name()->getText()));
-            }
+    declaredUserCallables.reserve(scan.functions.size() + scan.observables.size());
+    for (auto* fn : scan.functions) {
+        if (fn != nullptr && fn->function_name() != nullptr) {
+            declaredUserCallables.insert(unmangleKeywordIdent(fn->function_name()->getText()));
         }
     }
+    for (auto* obs : scan.observables) {
+        if (obs != nullptr && obs->observable_name() != nullptr) {
+            declaredUserCallables.insert(unmangleKeywordIdent(obs->observable_name()->getText()));
+        }
+    }
+
     std::vector<ast::Compartment> predeclaredCompartments;
-    {
-        std::vector<BNGParser::Compartment_defContext*> compartmentDefs;
-        collectParseContexts(ctx, compartmentDefs);
-        predeclaredCompartments.reserve(compartmentDefs.size());
-        for (auto* compDef : compartmentDefs) {
-            if (const auto header = extractCompartmentHeader(compDef, false)) {
-                predeclaredCompartments.emplace_back(
-                    header->name, 1.0, header->dimension, header->parent);
-            }
+    predeclaredCompartments.reserve(scan.compartments.size());
+    for (auto* compDef : scan.compartments) {
+        if (const auto header = extractCompartmentHeader(compDef, false)) {
+            predeclaredCompartments.emplace_back(
+                header->name, 1.0, header->dimension, header->parent);
         }
     }
     DeclaredUserCallablesGuard callablesGuard(declaredUserCallables);
     PredeclaredCompartmentsGuard compartmentsGuard(predeclaredCompartments);
-    predeclareMoleculeTypes(ctx);
-    visitChildren(ctx);
+    predeclareMoleculeTypesFromScan(scan.explicitMoleculeTypes, scan.moleculePatterns);
+    for (auto* child : ctx->children) {
+        dispatchSubtree(child);
+    }
     // Reject invalid same-dimension 2D-inside-2D compartment nesting.
     // (3D inside 3D is intentionally allowed for SBML/BioModels hierarchies.)
     {
@@ -5674,7 +5840,10 @@ std::any BNGAstVisitor::visitBng3_events_block(BNGParser::Bng3_events_blockConte
         throw std::runtime_error("A model may contain only one bng3_events block");
     }
     currentModel_->setEventFormatVersion(static_cast<unsigned>(version));
-    return visitChildren(ctx);
+    for (auto* child : ctx->children) {
+        dispatchSubtree(child);
+    }
+    return {};
 }
 
 std::any BNGAstVisitor::visitEvent_def(BNGParser::Event_defContext* ctx) {
@@ -5726,9 +5895,16 @@ std::any BNGAstVisitor::visitEvent_def(BNGParser::Event_defContext* ctx) {
 }
 
 void BNGAstVisitor::predeclareMoleculeTypes(BNGParser::ProgContext* ctx) {
-    std::vector<BNGParser::Molecule_type_defContext*> explicitDefinitions;
-    collectParseContexts(ctx, explicitDefinitions);
+    ProgPrescan scan;
+    prescanProgTree(ctx, scan);
+    predeclareMoleculeTypesFromScan(scan.explicitMoleculeTypes, scan.moleculePatterns);
+}
+
+void BNGAstVisitor::predeclareMoleculeTypesFromScan(
+    const std::vector<BNGParser::Molecule_type_defContext*>& explicitDefinitions,
+    const std::vector<BNGParser::Molecule_patternContext*>& patterns) {
     std::unordered_set<std::string> explicitNames;
+    explicitNames.reserve(explicitDefinitions.size());
     for (auto* definition : explicitDefinitions) {
         if (definition == nullptr || definition->molecule_def() == nullptr) continue;
         const auto name = getMoleculeName(definition->molecule_def());
@@ -5739,10 +5915,11 @@ void BNGAstVisitor::predeclareMoleculeTypes(BNGParser::ProgContext* ctx) {
         predeclaredMoleculeTypes_.insert(definition);
     }
 
-    std::vector<BNGParser::Molecule_patternContext*> patterns;
-    collectParseContexts(ctx, patterns);
-
     for (auto* pattern : patterns) {
+        if (!explicitNames.empty() &&
+            explicitNames.find(getMoleculePatternName(pattern)) != explicitNames.end()) {
+            continue;
+        }
         auto fragment = inferMoleculeTypeFromPattern(pattern);
         if (explicitNames.find(fragment.getName()) != explicitNames.end()) {
             continue;
@@ -6359,7 +6536,7 @@ std::any BNGAstVisitor::visitSimulate_protocol_cmd(BNGParser::Simulate_protocol_
 
 std::any BNGAstVisitor::visitProtocol_block(BNGParser::Protocol_blockContext* ctx) {
     for (auto* actionCmd : ctx->action_command()) {
-        visit(actionCmd);
+        dispatchSubtree(actionCmd);
         // Move the last added action from actions_ to simulationProtocol_
         auto& actions = currentModel_->getActions();
         if (!actions.empty()) {
@@ -6619,7 +6796,7 @@ std::unique_ptr<ast::Model> parseModelSource(const std::string& sourceText,
     }
 
     BNGAstVisitor visitor;
-    visitor.visit(tree);
+    visitor.visitProg(tree);
     timer.lap("visitor");
     // Post-visit lowering of the synthetic `begin barrier patterns` /
     // `driven_by()` metadata. Omitting it here is not a simplification: the

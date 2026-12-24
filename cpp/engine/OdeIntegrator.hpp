@@ -11,6 +11,7 @@
 #include "io/TfunReader.hpp"
 #include "ast/ModelFunctionEvaluator.hpp"
 #include "compile/CompiledRateLaw.hpp"
+#include "engine/SsaFunctionalVm.hpp"
 #include "NetworkGenerator.hpp"
 
 namespace bng::engine {
@@ -113,6 +114,7 @@ struct OdeResult {
 };
 
 class OdeIntegrator {
+    friend class SsaSimulator;
 public:
     OdeIntegrator(const ast::Model& model, const GeneratedNetwork& network);
 
@@ -335,6 +337,25 @@ private:
     std::vector<std::size_t> constantProductIndices_;          // Flattened product species indices
     bool useCompactConstantReactions_ = false;
     std::vector<std::size_t> functionalRxnIndices_;            // Indices of functional-rate reactions
+
+    // Immutable, thread-safe SSA fast plan built once during compile().
+    // Stores compiled bytecode VMs for non-time-dependent functional rates,
+    // per-reaction net observable deltas for O(nnz) incremental observable
+    // updates, and a pruned CSR reaction->reaction dependency graph.
+    struct SsaFastPlan {
+        std::vector<SsaFastRxn> fastRxns;
+        std::vector<SsaFunctionalVm> funcVms;
+        std::vector<std::uint32_t> rxnFuncVmIdx;
+        std::vector<std::size_t> fallbackFunctionalRxns;
+        std::vector<std::uint32_t> rxnObsOffsets;
+        std::vector<std::uint32_t> rxnObsIndices;
+        std::vector<double> rxnObsDeltas;
+        std::vector<std::uint32_t> depOffsets;
+        std::vector<std::uint32_t> depTargets;
+        std::unordered_set<std::string> eventMutatedParams;
+        bool valid = false;
+    };
+    SsaFastPlan ssaFastPlan_;
     SimulationSession* activeSimulationSession_ = nullptr;
     io::TfunRegistry tfunRegistry_;                            // Time-function tables for TFUN expressions
     std::vector<double> cvodeStateScale_;
@@ -706,6 +727,7 @@ private:
     std::vector<double> collectStepKnots(double tStart, double tEnd) const;
     void compile();
     void compileGroups();
+    void buildSsaFastPlan();
     // Evaluate the runtime rate coefficients of every functional-rate reaction
     // into `rates` (which must have one entry per compiled reaction).
     //
@@ -728,7 +750,9 @@ private:
                                             std::vector<double>& groupValues,
                                             bool failOnError = false,
                                             bool discreteReactantCounts = false,
-                                            bool preferLiveEventParameters = true) const;
+                                            bool preferLiveEventParameters = true,
+                                            const std::vector<std::size_t>* rxnSubset = nullptr,
+                                            bool skipUpdateGroups = false) const;
     void updateGroups(const double* y, std::vector<double>& groupValues) const;
     void correctAlgebraicState(std::vector<double>& state, double time,
                                double tolerance) const;
@@ -767,6 +791,9 @@ private:
         bool preferLiveEventParameters = false,
         const SimulationSession* sessionOverride = nullptr) const;
     void recordHistoryPoint(double time, const std::vector<double>& state);
+    void recordHistoryPointAtDerivTime(double time, double derivTime,
+                                       const std::vector<double>& state,
+                                       bool appendDuplicate = false);
     void recordHistoryJump(double time, const std::vector<double>& state);
     double reactionFlux(const CompiledReaction& reaction,
                         double rateCoefficient, const double* state) const;

@@ -401,3 +401,96 @@ Persistent log of daily adversarial bug-hunting and bug-fixing passes across `Ru
   - **NFcore / NFnext / RuleMonkey**: homodimer symmetry, 3D/2D surface-volume compartments, 2D homodimer, membrane-anchored 3-compartment complex, fixed particle/compartmental/state/complex species, partial `DeleteMolecules`, symmetric dimer deletion, `Arrhenius` in compartment, `Sat`/`MM`/`Hill` in compartments (NFcore/RM), time-indexed `tfun`, `{MatchOnce}` bimolecular, `MoveConnected`, multi-pattern `include_reactants`/`exclude_reactants`, bimolecular `include_products`, polyvalent homodimer & ring closure, 4-way bond exchange, 0th-order compartmental synthesis, bound complex synthesis, wildcard states/bonds (`~?`, `!+`), consuming & catalytic `NonConsuming` delayed reactions, `MoleculesObservables=CountUnique`, direct population species (`homodimer`, `comp3d`, `pop_to_pop`, `zero_order_synth`, `comp_transport`, `setConcentration` + `continue=>1`), and NFnext `setParameter`/`setConcentration`/`addConcentration`/`setVolume`/`saveConcentrations`/`resetConcentrations` + `continue=>1`.
   - **HPP (`generate_hybrid_model`)**: homodimer pop, zero-order synthesis pop, compartmental ligand-receptor pop, `DeleteMolecules`, local function on particle & on pop, `Arrhenius` in compartment (NFcore), `Species` count-relation observables, `MoveConnected` pop, `{MatchOnce}` pop.
 - **Targeted Lane 6 — SBML Atomizer vs `libRoadRunner` 2.10.0 & `libsbml` 5.21.1**: MathML `<log>` with `<logbase>`, cube `<root>`, `sec`/`coth`, model & species `conversionFactor`, `boundaryCondition="true"` + `rateRule`, dynamic compartment `rateRule` + `hasOnlySubstanceUnits="true"`.
+
+
+---
+
+## 2026-12-24
+
+- **Base**: `origin/main` (`3a7e2aa4`) in `akutuva21/BNG3` — fresh stack (`PREV_PR=none`, no open `fix/daily-redteam-*` PRs)
+- **Branch**: `fix/daily-redteam-2026-12-24`
+- **Hunted lanes**:
+  - **Lane 4**: ODE, DAE/IDA, Analytical Jacobians, Native Events (`bng3_events`), Delays (`delay=`, `delay()`), and TFUN (`cpp/engine/OdeIntegrator.cpp` vs exact closed-form laws and `libRoadRunner`)
+  - **Lane 7**: Exporters & Cross-Backend Serialization (`CppExportWriter.cpp` compiled & executed against SUNDIALS, `PythonExportWriter.cpp` executed via SciPy, `SbmlWriter.cpp` vs `libRoadRunner`, `NetWriter`/`NetReader`, `BnglWriter`, `XppOdeWriter`, `MatlabWriter`, `MexWriter`, and `python/bionetgen/jax_ode.py`)
+  - **Lane 3 & Lane 6 intersections**: Compartments with `bng3_events`/`substanceUnits("Concentration")` and SBML Atomizer DAE/`assignmentRule` round-tripping (`cpp/atomizer/writer.cpp` vs `libRoadRunner`)
+- **Open PRs deduplicated against**: `#23` (`perf/evolve-2026-12-23`: `MetalSsaBackend.mm`), `#22` (`perf/daily-wasm-2026-12-23`: WASM Host ABI & parser/atomizer perf), `#21`/`#19` (`perf/daily-netgen-nfnext-2026-12-23*`: NetGen/NFnext perf), `#18` (`perf/ssa-functional-vm`: `SsaSimulator`/`SsaFunctionalVm`/`PsaSimulator`), `#16` (`fix/parser-non-utf8-and-addconc`: `bngfile.py`), `#15` (`fix/continue-absolute-t-end`), `#12` (`chore/daily-code-health-2026-12-23`: `-Wshadow`).
+
+### Fixed Bugs
+
+1. **RT-2026-12-24-01 (High — `cpp/atomizer/writer.cpp`)**: SBML `<assignmentRule>` parameters whose RHS is an additive linear combination of species referencing a species eliminated into a BNGL function (by a species `<assignmentRule>` or a linearly-solved `<algebraicRule>`) were still lowered to `Molecules` observables matching that eliminated species's dead molecule pattern, evaluating permanently to `0.0` (`100%` error on `P = S2` and `P = 2 * S2`, `-66.7%` error on `P = S1 + S2`, and `100%` error on `write_sbml` -> `from_sbml` DAE round-trips).
+   - **Minimal reproducers**:
+     - Core SBML L3V2 with `S1(0)=10`, `S1 -> 0` at `0.5*S1`, `<assignmentRule variable="S2"> k * S1 </assignmentRule>` (or `<algebraicRule> S2 - k * S1 = 0 </algebraicRule>`), `<assignmentRule variable="P"> S2 | 2*S2 | S1+S2 </assignmentRule>`, and `0 -> S3` at rate `P`.
+     - BNG3 DAE `Ztot - 2 * Xtot = 0`, `X -> 0 0.5`, `0 -> W Ztot` exported via `write_sbml()` and re-imported via `from_sbml()`.
+   - **Independent oracle comparison (`libRoadRunner` 2.10.0 + exact closed-form `40*(1 - exp(-1)) = 25.284822`)**: `libRoadRunner` and closed-form analysis yield `S3(2) = 25.284822` (`P = S2`), `50.569645` (`P = 2*S2`), and `37.927234` (`P = S1 + S2`); before fix, BNG3 produced `0.0`, `0.0`, and `12.642411`, and `0.0` on the DAE SBML round-trip.
+   - **Root cause**: `write_observables()` in `cpp/atomizer/writer.cpp` fell back to `sct.entries` (`_pattern(entry->structure, species->compartment)`) whenever `species_to_pattern` omitted an eliminated species, without checking `species_assignment_targets.contains(species_id)`.
+   - **Fix commit**: `44a7afb6` (`fix(atomizer): skip observable lowering for assignment rules referencing eliminated species`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_24.py::test_sbml_assignment_rule_referencing_assigned_species` (`bare`, `scaled`, `sum`, cross-checked against `libRoadRunner`)
+     - `tests/python/test_redteam_2026_12_24.py::test_sbml_assignment_rule_referencing_algebraic_species_and_dae_roundtrip`
+
+2. **RT-2026-12-24-02 (High — `cpp/io/CppExportWriter.cpp`, `cpp/io/NetWriter.hpp`, `cpp/io/NetWriter.cpp`)**: Exported C++ CVODE headers (`writeCPPfile`) did not split CVODE integration at time-indexed or affine-time `step`-TFUN discontinuity knots (`time`, `time - 0.5`, `2*time`, `10 - time`, `k_scale * time - t_shift`) and did not register `CVodeRootInit` roots for state-indexed `step`-TFUN crossings (`Atot`), causing compiled SUNDIALS CVODE executables to step completely over narrow pulses (`0.0` vs exact `5.0`/`2.5`/`0.9995`, `100%` error).
+   - **Minimal reproducers**:
+     - `pulse() = tfun([0, 1, 1.05, 10], [0, 100, 0, 0], <counter>, method=>"step")`, `0 -> A() pulse()` for `<counter>` in `{time, time - 0.5, 2.0 * time, 10.0 - time, k_scale * time - t_shift}` with `t_end=10, n_steps=10`, both `stiff=>1` and `stiff=>0`.
+     - `pulse() = tfun([0, 5.0, 5.005, 20], [0, 1000, 0, 0], Atot, method=>"step")`, `A() -> 0 1.0`, `0 -> B() pulse()`, `t_end=3, n_steps=3`.
+   - **Independent oracle comparison (exact closed-form integrals + native CVODE)**: Exact integrals are `5.0`, `5.0`, `2.5`, `5.0`, `2.5`, and `1000 * ln(5.005 / 5.0) = 0.999500`; before fix, compiled `m_cvode.h` returned `0.0` on every case.
+   - **Root cause**: `CppExportWriter` embedded `bng_tfun` table arrays without collecting affine time step breakpoints (`CVodeSetStopTime` + left/right interior `std::nextafter` limits + `CVodeReInit`) or state-indexed step-TFUN roots (`CVodeRootInit` + finite-difference root clearing). Shared affine-time AST decomposition was placed in `bng::io::detail` (`NetWriter.hpp`/`.cpp`) to satisfy `architecture_layer_dependencies` while preserving full thread-safety via stack-local `BngCvodeData`.
+   - **Fix commits**: `360c76ae` (`fix(export): split C++ CVODE export at affine time and state step-TFUN knots`) and `5b63a4d9` (`refactor(export): move affine step-TFUN helpers into NetWriter::detail`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_24.py::test_cpp_export_respects_time_and_affine_step_tfun_knots` (10 cases: 5 counters x `stiff=1, 0`)
+     - `tests/python/test_redteam_2026_12_24.py::test_cpp_export_respects_observable_indexed_step_tfun_roots`
+
+3. **RT-2026-12-24-03 (High — `cpp/io/PythonExportWriter.cpp`)**: Exported Python ODE and DDE scripts (`writeCPYfile`) only split at step-TFUN knots when the counter was a bare `time` identifier, completely missing narrow pulses for affine time-indexed counters (`time - 0.5`, `2*time`, `10 - time`, `k_scale * time - t_shift`) and state-indexed counters (`Atot`, including alongside `Hill()`), returning `0.0` (`100%` error).
+   - **Minimal reproducers**:
+     - ODE (`stiff=>1` and `stiff=>0`) with affine counters (`time - 0.5`, `2.0 * time`, `10.0 - time`, and parameterized `k_scale * time - t_shift` including runtime `parameters=` override).
+     - DDE with `pulse() = tfun(..., time - 0.5, method=>"step")`, `0 -> A() pulse()`, `A() -> B() 0.5 delay=1.0`.
+     - State-indexed `tfun([0, 5.0, 5.1, 20], [0, 100, 0, 0], Atot, method=>"step")` alone and combined with `B() -> C() Hill(Vmax, Kh, nh)`.
+   - **Independent oracle comparison (exact closed-form integrals + native CVODE)**: Exact solutions are `5.0`, `2.5`, `5.0`, `2.5` (`1.25` with `k_scale=4`), DDE `B(10) = 4.880929`, and `100 * ln(5.1 / 5.0) = 1.980263`; before fix, exported Python scripts returned `0.0` (`100%` error).
+   - **Root cause**: `PythonExportWriter` checked only `counterExpr.name() == "time" || "t"`, baked static `_TFUN_STEP_KNOTS` literals without affine runtime parameter mapping or right-limit `nextafter(seg_a, seg_b)`, and registered no `solve_ivp` root events for non-affine/state-indexed step-TFUN counters.
+   - **Fix commit**: `a975e052` (`fix(export): handle affine time and state step-TFUN knots in Python export`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_24.py::test_python_export_affine_time_step_tfun_matches_analytical` (8 cases + runtime param override)
+     - `tests/python/test_redteam_2026_12_24.py::test_python_export_dde_affine_time_step_tfun`
+     - `tests/python/test_redteam_2026_12_24.py::test_python_export_observable_indexed_step_tfun_matches_analytical` (`stiff=1, 0`)
+     - `tests/python/test_redteam_2026_12_24.py::test_python_export_observable_step_tfun_with_hill`
+
+4. **RT-2026-12-24-04 (High — `python/bionetgen/jax_ode.py`)**: `simulate_jax_ode()` only extracted step-TFUN breakpoints for bare `time` counters and did not apply right-limit `seg_t_k1` nudging for decreasing affine counters (`10 - time`), causing `+567%` to `+2567%` integration errors on affine time-indexed step-TFUN pulses.
+   - **Minimal reproducer**: `pulse() = tfun([0, 1, 1.05, 10], [0, 100, 0, 0], <counter>, method=>"step")`, `0 -> A() pulse()`, `t_end=10, n_steps=10` for `<counter>` in `{time - 0.5, 2.0 * time, 10.0 - time, k_scale * time - t_shift}` (including `parameters={"k_scale": 4.0, "t_shift": 1.0}`).
+   - **Independent oracle comparison (exact closed-form integrals)**: Exact values are `5.0`, `2.5`, `5.0`, `2.5` (`1.25` overridden); before fix, `simulate_jax_ode` returned `66.666672` (`+1233%` / `+2567%` error) and `33.333336` (`+567%` / `+1233%` error).
+   - **Root cause**: `_collect_time_tfun_step_knots()` checked only `_is_time_counter(args)` instead of decomposing affine-in-time expressions `(slope, offset)` (with concrete `custom_parameters` resolution) and mapping knots to `(x_k - offset) / slope`, and `rk4_knot_step` only nudged `seg_t_k4` (left-limit) without nudging `seg_t_k1` (right-limit) at step-knot boundaries.
+   - **Fix commit**: `d8734cd0` (`fix(jax): transform affine time-indexed step-TFUN knots into simulation time`).
+   - **Regression test**:
+     - `tests/python/test_redteam_2026_12_24.py::test_jax_ode_affine_time_step_tfun_matches_analytical` (4 counters + `parameters=` override)
+
+5. **RT-2026-12-24-05 (High — `cpp/engine/OdeIntegrator.hpp`, `cpp/engine/OdeIntegrator.cpp`)**: Native CVODE DDE simulation (`delay=tau` and `delay(expr, tau)`) produced severe negative concentrations (`B(2) = -1.797` / `-3.594`) and `21.3%`–`73.7%` mass loss whenever a delayed species was driven by a `step`-TFUN pulse.
+   - **Minimal reproducers**:
+     - `pulse() = tfun([0, 1, 1.05, 10], [0, 100, 0, 0], <counter>, method=>"step")`, `0 -> A() pulse()`, `A() -> B() 0.5 delay=1.0`, `t_end=10, n_steps=10` for `<counter>` in `{time, time - 0.5, 4.0 - time}`.
+     - `pulse() = tfun([0, 1, 1.05, 5], [0, 100, 0, 0], time, method=>"step")`, `0 -> A() pulse()`, `0 -> B() delay(Atot, 1.0)`, `t_end=3, n_steps=3`.
+   - **Independent oracle comparison (exact closed-form DDE solutions + exported Python DDE)**:
+     - Bare `time` reaction delay: exact `B(10) = 4.907267` (`B(t) >= 0` everywhere); before fix, native CVODE gave `B(2) = -1.797113` and `B(10) = 3.110154` (`-36.6%` error).
+     - `time - 0.5` reaction delay: exact `B(10) = 4.880929`; before fix, native CVODE gave `3.839262` (`-21.3%` error).
+     - `delay(Atot, 1.0)` expression delay: exact `B(3) = 4.875` (`B(t) >= 0` everywhere); before fix, native CVODE gave `B(2) = -3.594226` and `B(3) = 1.280774` (`-73.7%` error).
+   - **Root cause**: When CVODE landed on a scheduled step-TFUN knot `t_k`, `recordHistoryPoint(t_k, dueState)` evaluated `derivs(t_k)` (returning the post-jump right-hand derivative `+100.0`) and stored it as the right endpoint derivative of the closing pre-knot interval `[t_prev, t_k]`, creating a massive negative cubic-Hermite lobe in `historyStateAt()`. Added `recordHistoryPointAtDerivTime()` to record the left-limit derivative (`std::nextafter(t, prevHistTime)`) for closing `[t_prev, t_k]` and append the right-limit derivative (`std::nextafter(t, opts.tEnd)`) for opening `[t_k, t_next]` at scheduled step knots and state-TFUN roots.
+   - **Fix commit**: `2f1ff439` (`fix(ode): split left and right DDE history derivatives at step-TFUN knots`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_24.py::test_native_ode_dde_step_tfun_preserves_mass_and_nonnegativity` (`time`, `time - 0.5`, `4.0 - time`)
+     - `tests/python/test_redteam_2026_12_24.py::test_native_ode_expression_delay_with_step_tfun_pulse`
+
+### Deferred / Reproduced Only
+
+- None. (Confirmed explicit fail-closed refusals — not silent bugs — for `SbmlWriter` on event-dependent derived parameters and `OdeIntegrator` on DAE + `delay(x, tau)`.)
+
+### Probed / Clean Surfaces
+
+- **Lane 4 — ODE, DAE/IDA, Analytical Jacobians, Native Events, Delays & TFUN**:
+  - Affine & nonlinear time-indexed `step`-TFUNs (`time - 0.5`, `2*time`, `10 - time`, `time^2`), nested observable-indexed `step`-TFUN (`dense` & `sparse`), `if(time>=1 && time<1.05)` and `if(Atot>=5 && Atot<5.1)` narrow pulses in CVODE.
+  - `bng3_events` modifying compartment volumes (bimolecular + zero-order + `Sat` in compartment, dense & sparse ODE + SSA), `bng3_events` + `substanceUnits("Concentration")`, `bng3_events` + `delay=1.0` (ODE & SSA including species reset with in-flight delays), `bng3_events` + `sample_times` / `t_start > 0`, `delay(k * A, 1.0)` and `delay(k_derived * A, 1.0)` with event parameter updates, nested `delay(delay(A, 0.5), 0.5)`, state-dependent `tau` (`dense` & `sparse`), `delay(A, 0.0)`, `delay(time, 1.0)` (SBML L3V2 §3.4.6 semantics), `steady_state=>1` with in-flight delayed reactions.
+  - Index-1 DAE/IDA (`dense` & `sparse`): narrow `step`-TFUN inside algebraic residual, `bng3_events` triggering on algebraic variable and mutating constraint parameter, `set_parameter` + `continue_simulation=True`.
+  - Analytical Jacobian (`sparse=>1` vs `sparse=>0`) on compartmental homodimer `Sat`, `Hill`, `TotalRate` functional rates, and piecewise `if(Atot > 10, ...)`.
+- **Lane 7 — Exporters & Cross-Backend Serialization**:
+  - `SbmlWriter` vs `libRoadRunner` 2.10.0 (`0` `libsbml` errors, `<= 4.5e-8`): `bng3_events` changing compartment volume, species assignment in non-unit compartment, `Sat` in event-updated compartment, `initial_value=false` at `t=0`, `use_values_from_trigger_time=false` + delay, priority ordering, `persistent=false` cancellation, `substanceUnits("Concentration")` in compartments, homodimer `Sat` in compartment, affine `step`-TFUN.
+  - `PythonExportWriter` (`writeCPYfile`): DDE `NonConsuming` & `step`-TFUN, `substanceUnits("Concentration")`, homodimer `Sat` in compartment, fail-closed on `delay(x, tau)` & `bng3_events`.
+  - `CppExportWriter` (`writeCPPfile` compiled against SUNDIALS): `Hill(n=2, -1)` from `0` initial substrate, `substanceUnits("Concentration")`, compartmental local functions, fail-closed on `delay=`, `delay(x, tau)`, & `bng3_events`.
+  - `BnglWriter` (`write_bngl_string`): `0.0` round-trip diff on `bng3_events`, `delay=` + `NonConsuming`, `Species` count-relation observables (`A()==2`), inline `step`-TFUN, and `Arrhenius` energy rules.
+  - `NetWriter` -> `NetReader` (`readFile(.net)`): `0.0` round-trip diff on `Species` count-relation observables, `delay(A, 1)`, `substanceUnits("Concentration")`, and `Arrhenius` energy rules.
+  - `MatlabWriter`, `MexWriter`, `XppOdeWriter`: verified fail-closed refusals on `bng3_events`, `delay(x, tau)`, and `delay=` (where unsupported).
+  - `jax_ode`: verified `Hill(n=2)` zero-init, `substanceUnits("Concentration")`, and fail-closed refusals on `bng3_events`, `delay=`, and `delay(x, tau)`.

@@ -3690,11 +3690,24 @@ std::string complement_negated_comparison(std::string_view trigger) {
 
 SBMLModel SBMLParser::parse(std::string_view sbml_xml, const ParseOptions& options) {
     auto original_packages = declared_package_uris(sbml_xml);
-    bool original_comp_constructs = has_comp_constructs(sbml_xml);
-    CompFlattenResult comp_res = flatten_comp_package(sbml_xml, options.source_path);
-    bool original_arrays_constructs = has_arrays_constructs(comp_res.sbml_xml);
-    ArraysFlattenResult arrays_res = flatten_arrays_package(comp_res.sbml_xml);
-    const std::string& active_xml = arrays_res.sbml_xml;
+    bool original_comp_constructs = false;
+    CompFlattenResult comp_res;
+    std::string_view post_comp_xml = sbml_xml;
+    if (original_packages.contains("comp")) {
+        original_comp_constructs = has_comp_constructs(sbml_xml);
+        if (original_comp_constructs) {
+            comp_res = flatten_comp_package(sbml_xml, options.source_path);
+            post_comp_xml = comp_res.sbml_xml;
+        }
+    }
+    const bool original_arrays_constructs = has_arrays_constructs(post_comp_xml);
+    ArraysFlattenResult arrays_res;
+    std::string_view active_xml = post_comp_xml;
+    if (original_arrays_constructs) {
+        arrays_res = flatten_arrays_package(post_comp_xml);
+        active_xml = arrays_res.sbml_xml;
+    }
+    const bool xml_rewritten = (active_xml.data() != sbml_xml.data());
 
     XmlDocument doc;
     std::string xml_err;
@@ -3708,7 +3721,8 @@ SBMLModel SBMLParser::parse(std::string_view sbml_xml, const ParseOptions& optio
 
     // Check req:listOfChangedMaths refusal
     constexpr std::string_view kReqUri = "http://www.sbml.org/sbml/level3/version1/req/version1";
-    {
+    if (active_xml.find("listOfChangedMaths") != std::string_view::npos ||
+        active_xml.find('\0') != std::string_view::npos) {
         bool found_req_changed = false;
         std::function<void(const TiXmlElement*, const XmlNsScope&, const TiXmlElement*, const std::string&)> check_req =
             [&](const TiXmlElement* el, const XmlNsScope& pscope, const TiXmlElement* parent, const std::string& parent_ns) {
@@ -3779,7 +3793,7 @@ SBMLModel SBMLParser::parse(std::string_view sbml_xml, const ParseOptions& optio
     XmlNsScope root_scope = XmlNsScope{}.push_element(root);
     XmlNsScope model_scope = model_parent_scope.push_element(model_elem);
 
-    auto declared_pkgs = declared_package_uris(active_xml);
+    auto declared_pkgs = xml_rewritten ? declared_package_uris(active_xml) : original_packages;
     auto compartments = parse_xml_compartments(model_elem, model_scope);
     auto species = parse_xml_species(model_elem, model_scope);
     std::vector<SBMLImportWarning> parameter_warnings;
@@ -3914,7 +3928,7 @@ SBMLModel SBMLParser::parse(std::string_view sbml_xml, const ParseOptions& optio
     OrderedMap<std::string, int> package_structure_counts;
     int supported_distrib_csymbol_count = 0;
 
-    {
+    if (!declared_pkgs.empty()) {
         std::function<void(const TiXmlElement*, const XmlNsScope&, bool, bool)> scan_pkgs =
             [&](const TiXmlElement* el, const XmlNsScope& pscope, bool in_opaque_core, bool in_ev_or_ia) {
                 if (!el) return;
@@ -3948,11 +3962,15 @@ SBMLModel SBMLParser::parse(std::string_view sbml_xml, const ParseOptions& optio
     }
 
     ElementMetadata model_meta = extract_source_metadata(model_elem, model_scope);
-    std::string raw_source_meta_payload = extract_source_metadata_payload(model_elem);
-    std::string pkg_metadata = extract_package_metadata_json(
-        root, declared_pkgs, package_required, package_counts);
-    if (pkg_metadata.empty() && !raw_source_meta_payload.empty()) {
-        pkg_metadata = recover_package_metadata_from_payload(raw_source_meta_payload);
+    std::string raw_source_meta_payload;
+    std::string pkg_metadata;
+    if (options.extract_metadata) {
+        raw_source_meta_payload = extract_source_metadata_payload(model_elem);
+        pkg_metadata = extract_package_metadata_json(
+            root, declared_pkgs, package_required, package_counts);
+        if (pkg_metadata.empty() && !raw_source_meta_payload.empty()) {
+            pkg_metadata = recover_package_metadata_from_payload(raw_source_meta_payload);
+        }
     }
 
     int constraint_count = 0;

@@ -4,6 +4,7 @@
 #include "atomizer/to_chars_compat.hpp"
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <unordered_map>
@@ -560,59 +561,66 @@ double evaluate_real_root(double degree, double radicand) {
 const std::vector<MathBuiltin>& math_builtins() {
     static const std::vector<MathBuiltin> kBuiltins = []() {
         std::vector<MathBuiltin> list;
+        list.reserve(42);
         const std::string trunc_e_str = format_number(TRUNCATED_E);
         const std::string trunc_ln10_str = format_number(TRUNCATED_LN10);
+
+        auto add_unary = [&](const char* name, const char* mathml,
+                             const char* prefix, const char* suffix,
+                             std::function<std::optional<double>(const std::vector<double>&)> eval) {
+            list.push_back({name, {mathml}, make_call_renderer(name),
+                            make_unary_lower(name, prefix, suffix), std::move(eval)});
+        };
 
         list.push_back({"pow", {"pow"}, make_call_renderer("pow"),
                         make_binary_lower("pow", "((", ")^(", "))"), eval_power});
         list.push_back({"power", {"power"}, make_call_renderer("power"),
                         make_binary_lower("power", "((", ")^(", "))"), eval_power});
-        list.push_back({"sqrt", {"sqrt"}, make_call_renderer("sqrt"),
-                        make_unary_lower("sqrt", "((", ")^(1/2))"),
-                        make_unary_eval([](double v) { return std::pow(v, 0.5); })});
-        list.push_back({"sqr", {"sqr"}, make_call_renderer("sqr"),
-                        make_unary_lower("sqr", "((", ")^2)"),
-                        make_unary_eval([](double v) { return v * v; })});
+        add_unary("sqrt", "sqrt", "((", ")^(1/2))",
+                  make_unary_eval([](double v) { return std::pow(v, 0.5); }));
+        add_unary("sqr", "sqr", "((", ")^2)",
+                  make_unary_eval([](double v) { return v * v; }));
         list.push_back({"exp", {"exp"}, make_call_renderer("exp"),
                         make_unary_lower("exp", "(" + trunc_e_str + "^(", "))"),
                         eval_exp});
         list.push_back({"abs", {"abs"}, make_call_renderer("abs"), lower_abs_fn, eval_abs});
-        list.push_back({"sec", {"sec"}, make_call_renderer("sec"),
-                        make_unary_lower("sec", "(1/cos(", "))"),
-                        make_reciprocal_eval(std::cos)});
-        list.push_back({"csc", {"csc"}, make_call_renderer("csc"),
-                        make_unary_lower("csc", "(1/sin(", "))"),
-                        make_reciprocal_eval(std::sin)});
+
+        struct UnaryTableRow {
+            const char* name;
+            const char* mathml;
+            const char* prefix;
+            const char* suffix;
+            double (*fn)(double);
+            uint8_t evalKind;  // 0=direct, 1=reciprocal, 2=inverse_reciprocal
+        };
+        static constexpr UnaryTableRow kUnaryRows[] = {
+            {"sec", "sec", "(1/cos(", "))", std::cos, 1},
+            {"csc", "csc", "(1/sin(", "))", std::sin, 1},
+            {"arcsec", "arcsec", "acos(1/(", "))", std::acos, 2},
+            {"arccsc", "arccsc", "asin(1/(", "))", std::asin, 2},
+            {"asinh", "arcsinh", "asinh(", ")", std::asinh, 0},
+            {"acosh", "arccosh", "acosh(", ")", std::acosh, 0},
+            {"atanh", "arctanh", "atanh(", ")", std::atanh, 0},
+            {"arcsech", "arcsech", "acosh(1/(", "))", std::acosh, 2},
+            {"arccsch", "arccsch", "asinh(1/(", "))", std::asinh, 2},
+            {"sech", "sech", "(1/cosh(", "))", std::cosh, 1},
+            {"csch", "csch", "(1/sinh(", "))", std::sinh, 1},
+        };
+        for (const auto& row : kUnaryRows) {
+            std::function<std::optional<double>(const std::vector<double>&)> eval;
+            if (row.evalKind == 0) eval = make_unary_eval(row.fn);
+            else if (row.evalKind == 1) eval = make_reciprocal_eval(row.fn);
+            else eval = make_inverse_reciprocal_eval(row.fn);
+            add_unary(row.name, row.mathml, row.prefix, row.suffix, std::move(eval));
+        }
+
         list.push_back({"cot", {"cot"}, make_call_renderer("cot"),
                         [](const std::vector<std::string>& args) {
                             if (args.size() != 1) return "cot(" + join_args(args) + ")";
                             return "(cos(" + args[0] + ")/sin(" + args[0] + "))";
                         },
                         eval_cot});
-        list.push_back({"arcsec", {"arcsec"}, make_call_renderer("arcsec"),
-                        make_unary_lower("arcsec", "acos(1/(", "))"),
-                        make_inverse_reciprocal_eval(std::acos)});
-        list.push_back({"arccsc", {"arccsc"}, make_call_renderer("arccsc"),
-                        make_unary_lower("arccsc", "asin(1/(", "))"),
-                        make_inverse_reciprocal_eval(std::asin)});
-        list.push_back({"arccot", {"arccot"}, make_call_renderer("arccot"),
-                        make_unary_lower("arccot", "atan(1/(", "))"),
-                        eval_arccot});
-        list.push_back({"asinh", {"arcsinh"}, make_call_renderer("asinh"),
-                        make_unary_lower("asinh", "asinh(", ")"),
-                        make_unary_eval(std::asinh)});
-        list.push_back({"acosh", {"arccosh"}, make_call_renderer("acosh"),
-                        make_unary_lower("acosh", "acosh(", ")"),
-                        make_unary_eval(std::acosh)});
-        list.push_back({"atanh", {"arctanh"}, make_call_renderer("atanh"),
-                        make_unary_lower("atanh", "atanh(", ")"),
-                        make_unary_eval(std::atanh)});
-        list.push_back({"arcsech", {"arcsech"}, make_call_renderer("arcsech"),
-                        make_unary_lower("arcsech", "acosh(1/(", "))"),
-                        make_inverse_reciprocal_eval(std::acosh)});
-        list.push_back({"arccsch", {"arccsch"}, make_call_renderer("arccsch"),
-                        make_unary_lower("arccsch", "asinh(1/(", "))"),
-                        make_inverse_reciprocal_eval(std::asinh)});
+        add_unary("arccot", "arccot", "atan(1/(", "))", eval_arccot);
         list.push_back({"arccoth", {"arccoth"},
                         [](const std::vector<std::string>& args) -> std::string {
                             if (args.size() == 1) return "atanh(1/(" + args[0] + "))";
@@ -620,12 +628,6 @@ const std::vector<MathBuiltin>& math_builtins() {
                         },
                         {},
                         make_inverse_reciprocal_eval(std::atanh)});
-        list.push_back({"sech", {"sech"}, make_call_renderer("sech"),
-                        make_unary_lower("sech", "(1/cosh(", "))"),
-                        make_reciprocal_eval(std::cosh)});
-        list.push_back({"csch", {"csch"}, make_call_renderer("csch"),
-                        make_unary_lower("csch", "(1/sinh(", "))"),
-                        make_reciprocal_eval(std::sinh)});
         list.push_back({"coth", {"coth"}, make_call_renderer("coth"),
                         [](const std::vector<std::string>& args) {
                             if (args.size() != 1) return "coth(" + join_args(args) + ")";
@@ -639,12 +641,8 @@ const std::vector<MathBuiltin>& math_builtins() {
                         make_unary_lower("log10", "(ln(", ")/" + trunc_ln10_str + ")"),
                         eval_log10});
         list.push_back({"root", {"root"}, make_call_renderer("root"), lower_root_fn, eval_root});
-        list.push_back({"floor", {"floor"}, make_call_renderer("floor"),
-                        make_unary_lower("floor", "floor(", ")"),
-                        make_unary_eval(std::floor)});
-        list.push_back({"ceil", {"ceiling"}, make_call_renderer("ceil"),
-                        make_unary_lower("ceil", "ceil(", ")"),
-                        make_unary_eval(std::ceil)});
+        add_unary("floor", "floor", "floor(", ")", make_unary_eval(std::floor));
+        add_unary("ceil", "ceiling", "ceil(", ")", make_unary_eval(std::ceil));
         list.push_back({"quotient", {"quotient"}, make_call_renderer("quotient"), {}, eval_quotient});
         list.push_back({"rem", {"rem", "remainder"}, make_call_renderer("rem"),
                         make_call_renderer("rem"), eval_remainder});
@@ -654,16 +652,26 @@ const std::vector<MathBuiltin>& math_builtins() {
                             return {};
                         },
                         {}, {}});
-        list.push_back(make_native("ln", std::log));
-        list.push_back(make_native("sin", std::sin));
-        list.push_back(make_native("cos", std::cos));
-        list.push_back(make_native("tan", std::tan));
-        list.push_back(make_native("asin", std::asin, {"arcsin"}));
-        list.push_back(make_native("acos", std::acos, {"arccos"}));
-        list.push_back(make_native("atan", std::atan, {"arctan"}));
-        list.push_back(make_native("sinh", std::sinh));
-        list.push_back(make_native("cosh", std::cosh));
-        list.push_back(make_native("tanh", std::tanh));
+        struct NativeRow {
+            const char* name;
+            const char* mathml;
+            double (*fn)(double);
+        };
+        static constexpr NativeRow kNativeRows[] = {
+            {"ln", "ln", std::log},
+            {"sin", "sin", std::sin},
+            {"cos", "cos", std::cos},
+            {"tan", "tan", std::tan},
+            {"asin", "arcsin", std::asin},
+            {"acos", "arccos", std::acos},
+            {"atan", "arctan", std::atan},
+            {"sinh", "sinh", std::sinh},
+            {"cosh", "cosh", std::cosh},
+            {"tanh", "tanh", std::tanh},
+        };
+        for (const auto& row : kNativeRows) {
+            list.push_back(make_native(row.name, row.fn, {row.mathml}));
+        }
         list.push_back({"factorial", {"factorial"}, make_call_renderer("factorial"), {}, eval_factorial});
         return list;
     }();
@@ -671,28 +679,32 @@ const std::vector<MathBuiltin>& math_builtins() {
 }
 
 const MathBuiltin* find_builtin_by_name(std::string_view name) {
-    static const std::unordered_map<std::string, const MathBuiltin*> kByName = []() {
-        std::unordered_map<std::string, const MathBuiltin*> m;
-        for (const auto& b : math_builtins()) {
+    static const std::unordered_map<std::string_view, const MathBuiltin*> kByName = []() {
+        std::unordered_map<std::string_view, const MathBuiltin*> m;
+        const auto& builtins = math_builtins();
+        m.reserve(builtins.size());
+        for (const auto& b : builtins) {
             m.emplace(b.name, &b);
         }
         return m;
     }();
-    auto it = kByName.find(std::string(name));
+    auto it = kByName.find(name);
     return it != kByName.end() ? it->second : nullptr;
 }
 
 const MathBuiltin* find_builtin_by_mathml(std::string_view mathml_name) {
-    static const std::unordered_map<std::string, const MathBuiltin*> kByMathml = []() {
-        std::unordered_map<std::string, const MathBuiltin*> m;
-        for (const auto& b : math_builtins()) {
+    static const std::unordered_map<std::string_view, const MathBuiltin*> kByMathml = []() {
+        std::unordered_map<std::string_view, const MathBuiltin*> m;
+        const auto& builtins = math_builtins();
+        m.reserve(builtins.size() + 8);
+        for (const auto& b : builtins) {
             for (const auto& s : b.mathml_names) {
                 m.emplace(s, &b);
             }
         }
         return m;
     }();
-    auto it = kByMathml.find(std::string(mathml_name));
+    auto it = kByMathml.find(mathml_name);
     return it != kByMathml.end() ? it->second : nullptr;
 }
 
@@ -724,8 +736,8 @@ std::optional<double> evaluate_math_builtin(std::string_view name,
 }
 
 bool is_intrinsic_function(std::string_view name) {
-    static const std::unordered_set<std::string> kIntrinsics = []() {
-        std::unordered_set<std::string> s = {
+    static const std::unordered_set<std::string_view> kIntrinsics = []() {
+        static constexpr std::string_view kExtra[] = {
             "and",
             "gcd",
             "if",
@@ -747,6 +759,11 @@ bool is_intrinsic_function(std::string_view name) {
             "distrib_poisson",
             "distrib_rayleigh",
         };
+        std::unordered_set<std::string_view> s;
+        s.reserve(80);
+        for (std::string_view sv : kExtra) {
+            s.insert(sv);
+        }
         for (const auto& b : math_builtins()) {
             s.insert(b.name);
             for (const auto& m : b.mathml_names) {
@@ -755,51 +772,73 @@ bool is_intrinsic_function(std::string_view name) {
         }
         return s;
     }();
-    return kIntrinsics.find(std::string(name)) != kIntrinsics.end();
+    return kIntrinsics.find(name) != kIntrinsics.end();
 }
 
 std::string convert_math_function(std::string_view math_string) {
     std::string result(math_string);
-    for (const auto& builtin : math_builtins()) {
-        if (!builtin.lower) continue;
-        for (const auto& name : builtin.lowering_names()) {
-            result = replace_calls(std::move(result), name, builtin.lower);
-        }
-    }
-
-    struct RelOp {
-        const char* name;
-        const char* op;
-    };
-    static constexpr RelOp kRelOps[] = {
-        {"gt", ">"},
-        {"lt", "<"},
-        {"geq", ">="},
-        {"leq", "<="},
-        {"eq", "=="},
-        {"neq", "!="},
-        {"and", "&&"},
-        {"or", "||"},
-    };
-    for (const auto& r : kRelOps) {
-        result = replace_calls(std::move(result), r.name, [&](const std::vector<std::string>& args) {
-            if (args.size() >= 2) {
-                return "(" + args[0] + " " + r.op + " " + args[1] + ")";
+    if (result.find('(') != std::string::npos) {
+        using LowerFn = std::function<std::string(const std::vector<std::string>&)>;
+        static const std::vector<std::pair<std::string_view, const LowerFn*>> kLoweringRules = []() {
+            std::vector<std::pair<std::string_view, const LowerFn*>> rules;
+            for (const auto& builtin : math_builtins()) {
+                if (!builtin.lower) continue;
+                rules.emplace_back(builtin.name, &builtin.lower);
+                for (const auto& alias : builtin.mathml_names) {
+                    if (alias != builtin.name) {
+                        rules.emplace_back(alias, &builtin.lower);
+                    }
+                }
             }
-            return std::string(r.name) + "(" + join_args(args) + ")";
+            return rules;
+        }();
+        for (const auto& [name, lowerFn] : kLoweringRules) {
+            result = replace_calls(std::move(result), name, *lowerFn);
+        }
+
+        struct RelOp {
+            const char* name;
+            const char* op;
+        };
+        static constexpr RelOp kRelOps[] = {
+            {"gt", ">"},
+            {"lt", "<"},
+            {"geq", ">="},
+            {"leq", "<="},
+            {"eq", "=="},
+            {"neq", "!="},
+            {"and", "&&"},
+            {"or", "||"},
+        };
+        for (const auto& r : kRelOps) {
+            result = replace_calls(std::move(result), r.name, [&](const std::vector<std::string>& args) {
+                if (args.size() >= 2) {
+                    return "(" + args[0] + " " + r.op + " " + args[1] + ")";
+                }
+                return std::string(r.name) + "(" + join_args(args) + ")";
+            });
+        }
+        result = replace_calls(std::move(result), "not", [](const std::vector<std::string>& args) {
+            if (args.size() == 1) return "(!" + args[0] + ")";
+            return "not(" + join_args(args) + ")";
         });
     }
-    result = replace_calls(std::move(result), "not", [](const std::vector<std::string>& args) {
-        if (args.size() == 1) return "(!" + args[0] + ")";
-        return "not(" + join_args(args) + ")";
-    });
 
-    result = replace_word(std::move(result), "inf", "exp(1000)", true);
-    result = replace_word(std::move(result), "nan", "sqrt(-1)", true);
-    result = replace_word(std::move(result), "pi", "3.14159265358979", false);
-    result = replace_word(std::move(result), "e", "2.71828182845905", false, true);
-    result = replace_word(std::move(result), "true", "1", true);
-    result = replace_word(std::move(result), "false", "0", true);
+    bool hasAlpha = false;
+    for (unsigned char c : result) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            hasAlpha = true;
+            break;
+        }
+    }
+    if (hasAlpha) {
+        result = replace_word(std::move(result), "inf", "exp(1000)", true);
+        result = replace_word(std::move(result), "nan", "sqrt(-1)", true);
+        result = replace_word(std::move(result), "pi", "3.14159265358979", false);
+        result = replace_word(std::move(result), "e", "2.71828182845905", false, true);
+        result = replace_word(std::move(result), "true", "1", true);
+        result = replace_word(std::move(result), "false", "0", true);
+    }
     return result;
 }
 

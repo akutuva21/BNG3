@@ -1053,20 +1053,153 @@ def _materialize_data_tfuns(data: Dict[str, Any]) -> None:
         )
 
 
-def _collect_time_tfun_step_knots(data: Dict[str, Any]) -> list[float]:
-    """Return sorted jump times of time-indexed step TFUN expressions in `data`."""
+def _collect_time_tfun_step_knots(
+    data: Dict[str, Any],
+    custom_parameters: Optional[Any] = None,
+) -> list[float]:
+    """Return sorted jump times of time-indexed and affine-time step TFUN expressions in `data`."""
     roots, functions, parameters = _iter_active_rate_roots(data)
+    snapshot = data.get("snapshot") or {}
+    param_defs = snapshot.get("parameters", [])
+    dynamic_param_ids: set[int] = set()
+    try:
+        dynamic_param_ids = set(_dynamic_param_order(snapshot, custom_parameters))
+    except Exception:
+        dynamic_param_ids = set()
+
+    param_vals: Dict[int, float] = {}
+    resolved_concrete = False
+    if custom_parameters is not None and param_defs:
+        try:
+            resolved_arr = _resolve_params_jax(
+                snapshot, custom_parameters, jnp.asarray(0.0).dtype
+            )
+            resolved_np = np.asarray(resolved_arr, dtype=np.float64)
+            if resolved_np.ndim == 1 and len(resolved_np) == len(param_defs):
+                for idx, pdef in enumerate(param_defs):
+                    pid = int(pdef.get("id", idx))
+                    param_vals[pid] = float(resolved_np[idx])
+                resolved_concrete = True
+        except Exception:
+            resolved_concrete = False
+    if not resolved_concrete:
+        for idx, pdef in enumerate(param_defs):
+            pid = int(pdef.get("id", idx))
+            if "value" in pdef:
+                try:
+                    param_vals[pid] = float(pdef["value"])
+                except (TypeError, ValueError):
+                    pass
+
     knots: list[float] = []
 
-    def _is_time_counter(args: list[Any]) -> bool:
-        if not args:
-            return True
-        first = args[0]
-        if not isinstance(first, dict):
-            return False
-        return first.get("kind") == "time_ref" or (
-            first.get("kind") == "builtin_call" and first.get("builtin") == "time"
-        )
+    def _extract_affine_time(
+        node: Any,
+        seen_fns: frozenset[int] = frozenset(),
+        seen_params: frozenset[int] = frozenset(),
+    ) -> Optional[tuple[float, float, bool]]:
+        if not isinstance(node, dict):
+            return None
+        kind = node.get("kind")
+        if kind == "number":
+            return (0.0, float(node["value"]), False)
+        if kind == "time_ref" or (
+            kind == "builtin_call" and node.get("builtin") == "time"
+        ):
+            return (1.0, 0.0, True)
+        if kind == "parameter_ref":
+            pid = node.get("symbol", {}).get("index")
+            if pid is None or pid in dynamic_param_ids:
+                return None
+            if pid in param_vals and math.isfinite(param_vals[pid]):
+                return (0.0, param_vals[pid], False)
+            if pid in parameters and pid not in seen_params:
+                return _extract_affine_time(
+                    parameters[pid].get("expression", {}),
+                    seen_fns,
+                    seen_params | {pid},
+                )
+            return None
+        if kind == "function_ref":
+            fn_idx = node.get("symbol", {}).get("index")
+            if (
+                fn_idx in functions
+                and fn_idx not in seen_fns
+                and not node.get("arguments")
+            ):
+                return _extract_affine_time(
+                    functions[fn_idx].get("expression", {}),
+                    seen_fns | {fn_idx},
+                    seen_params,
+                )
+            return None
+        if kind == "unary":
+            args = list(node.get("arguments") or [])
+            if len(args) != 1:
+                return None
+            sub = _extract_affine_time(args[0], seen_fns, seen_params)
+            if sub is None:
+                return None
+            slope, offset, has_time = sub
+            op = node.get("operator")
+            if op in ("+", "plus"):
+                return (slope, offset, has_time)
+            if op in ("-", "negate"):
+                return (-slope, -offset, has_time)
+            if not has_time:
+                try:
+                    val = _eval_snapshot_expr_f64(node, param_vals, functions)
+                    if math.isfinite(val):
+                        return (0.0, float(val), False)
+                except Exception:
+                    return None
+            return None
+        if kind == "binary":
+            args = list(node.get("arguments") or [])
+            if len(args) != 2:
+                return None
+            lhs = _extract_affine_time(args[0], seen_fns, seen_params)
+            rhs = _extract_affine_time(args[1], seen_fns, seen_params)
+            if lhs is None or rhs is None:
+                return None
+            ls, lo, lt = lhs
+            rs, ro, rt = rhs
+            op = node.get("operator")
+            if op in ("+", "add"):
+                return (ls + rs, lo + ro, lt or rt)
+            if op in ("-", "subtract"):
+                return (ls - rs, lo - ro, lt or rt)
+            if op in ("*", "multiply"):
+                if not lt:
+                    return (lo * rs, lo * ro, rt)
+                if not rt:
+                    return (ls * ro, lo * ro, lt)
+                return None
+            if op in ("/", "divide"):
+                if not rt and ro != 0.0:
+                    return (ls / ro, lo / ro, lt)
+                return None
+            if not lt and not rt:
+                try:
+                    val = _eval_snapshot_expr_f64(node, param_vals, functions)
+                    if math.isfinite(val):
+                        return (0.0, float(val), False)
+                except Exception:
+                    return None
+            return None
+        if kind == "builtin_call":
+            for arg in node.get("arguments") or []:
+                sub = _extract_affine_time(arg, seen_fns, seen_params)
+                if sub is None or sub[2]:
+                    return None
+            try:
+                val = _eval_snapshot_expr_f64(node, param_vals, functions)
+                if math.isfinite(val):
+                    return (0.0, float(val), False)
+            except Exception:
+                return None
+            return None
+        return None
 
     def _visit(node: Dict[str, Any]) -> None:
         if node.get("kind") != "table_function":
@@ -1074,8 +1207,16 @@ def _collect_time_tfun_step_knots(data: Dict[str, Any]) -> list[float]:
         method = str(node.get("method") or "linear").strip().lower()
         if method != "step":
             return
-        if not _is_time_counter(list(node.get("arguments") or [])):
-            return
+        args = list(node.get("arguments") or [])
+        if not args:
+            slope, offset = 1.0, 0.0
+        else:
+            affine = _extract_affine_time(args[0])
+            if affine is None or not affine[2] or affine[0] == 0.0:
+                return
+            slope, offset, _ = affine
+            if not (math.isfinite(slope) and math.isfinite(offset)):
+                return
         xs_raw = list(node.get("x") or [])
         ys_raw = list(node.get("y") or [])
         if not xs_raw and node.get("file"):
@@ -1083,7 +1224,9 @@ def _collect_time_tfun_step_knots(data: Dict[str, Any]) -> list[float]:
         for i in range(1, min(len(xs_raw), len(ys_raw))):
             x_val = float(xs_raw[i])
             if math.isfinite(x_val) and float(ys_raw[i]) != float(ys_raw[i - 1]):
-                knots.append(x_val)
+                t_knot = (x_val - offset) / slope
+                if math.isfinite(t_knot):
+                    knots.append(t_knot)
 
     seen_fns: set[int] = set()
     seen_params: set[int] = set()
@@ -3598,7 +3741,7 @@ def simulate_jax_ode(
             )
         step_knots = [
             k
-            for k in _collect_time_tfun_step_knots(data)
+            for k in _collect_time_tfun_step_knots(data, custom_parameters=parameters)
             if start_time < k <= final_time
         ]
         if step_knots:
@@ -3627,20 +3770,25 @@ def simulate_jax_ode(
             seg_t_a = grid_arr[:-1].astype(np_dtype)
             seg_t_b = grid_arr[1:].astype(np_dtype)
             seg_dt = (grid_arr[1:] - grid_arr[:-1]).astype(np_dtype)
+            seg_t_k1 = seg_t_a.copy()
             seg_t_k4 = seg_t_b.copy()
             for i_seg in range(len(seg_t_b)):
+                ta_f64 = float(grid_arr[i_seg])
+                if any(abs(ta_f64 - k) <= knot_tol for k in step_knots):
+                    seg_t_k1[i_seg] = np.nextafter(seg_t_a[i_seg], seg_t_b[i_seg])
                 tb_f64 = float(grid_arr[i_seg + 1])
                 if any(abs(tb_f64 - k) <= knot_tol for k in step_knots):
                     seg_t_k4[i_seg] = np.nextafter(seg_t_b[i_seg], seg_t_a[i_seg])
-            seg_t_mid = np.minimum(
+            seg_t_mid = np.clip(
                 (grid_arr[:-1] + 0.5 * (grid_arr[1:] - grid_arr[:-1])).astype(np_dtype),
+                seg_t_k1,
                 seg_t_k4,
             )
 
             def rk4_knot_step(state, seg):
-                t_a, dt_i, t_mid, t_k4 = seg
+                t_k1, dt_i, t_mid, t_k4 = seg
                 half_dt = dt_i * 0.5
-                k1 = rhs(t_a, state)
+                k1 = rhs(t_k1, state)
                 k2 = rhs(t_mid, state + half_dt * k1)
                 k3 = rhs(t_mid, state + half_dt * k2)
                 k4 = rhs(t_k4, state + dt_i * k3)
@@ -3651,7 +3799,7 @@ def simulate_jax_ode(
                 rk4_knot_step,
                 init_state,
                 (
-                    jnp.asarray(seg_t_a, dtype=init_state.dtype),
+                    jnp.asarray(seg_t_k1, dtype=init_state.dtype),
                     jnp.asarray(seg_dt, dtype=init_state.dtype),
                     jnp.asarray(seg_t_mid, dtype=init_state.dtype),
                     jnp.asarray(seg_t_k4, dtype=init_state.dtype),
