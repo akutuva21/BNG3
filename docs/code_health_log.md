@@ -209,3 +209,36 @@ Tracks strictly behavior-preserving C++ and Python code-health, compiler-warning
 - Full C++ CTest: **1045/1045 passed** (`11.90s`), including `architecture_layer_dependencies`.
 - Python architecture & affected suites (`test_architecture_dependencies.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_h_r1_parser_core.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_xml_writer_molecule_deletion.py`): **20 passed, 15 skipped, 0 failed** (`0.47s`).
 - `git diff --check`: clean.
+
+---
+
+## 2026-12-24 (`chore/daily-code-health-2026-12-24`, base: `chore/daily-code-health-2026-12-23` / PR `#12`)
+
+### Summary
+- **First-party `-Wall -Wextra -Wshadow -Woverloaded-virtual -Wunused-function` warnings (299 unblocked `cpp/` + `tests/` TUs)**:
+  - Raw path-qualified warnings: **184 -> 77** (**-107**, **-58.2%**).
+  - Normalized unique warnings: **107 -> 77** (**-30 unique warnings**, **-28.0%**; non-NFsim `-Wall -Wextra` warnings dropped from **7 -> 5**, with the remaining 5 being upstream `cpp/core/Map.cpp:127` `-Wfor-loop-analysis` and 4 in validation fixture `tests/validation/Validate/DAT_validate/localfunc_mex_cvode.c`; NFsim `-Wshadow` unique warnings dropped from **100 -> 72**, eliminating all 7 header-level `-Wshadow` warnings in `NFcore.hh` and `energyPattern.hh` that fired across 12+ TUs).
+  - Default Release build remains at **0** first-party C++ compiler warnings.
+- **Header fan-out & compile-time decoupling**:
+  - Decoupled **4** high-fan-out headers via forward declarations — `cpp/engine/BatchSsa.hpp`, `cpp/engine/BngsimAdapter.hpp`, `cpp/compile/LegacyAstLowering.hpp`, and `cpp/engine/NetworkRulePlan.hpp` — while keeping `provenance/architecture/ast_compat_allowlist.txt` untouched and passing `tools/check_architecture_dependencies.py`.
+  - Preprocessed line reductions (`clang++ -std=c++20 -E`):
+    - `cpp/engine/BatchSsa.hpp`: **108,523 -> 65,909** (**-42,614 / -39.3%**)
+    - `cpp/engine/BngsimAdapter.hpp`: **103,078 -> 87,149** (**-15,929 / -15.5%**)
+    - `cpp/compile/LegacyAstLowering.hpp`: **81,647 -> 65,799** (**-15,848 / -19.4%**)
+    - `cpp/engine/NetworkRulePlan.hpp`: **81,636 -> 71,214** (**-10,422 / -12.8%**)
+  - Clean full-tree Release build (`cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build`, 766 targets): baseline `112.02s` real / `1190.32s` user / `66.14s` sys; post-change `100.04s` real / `1100.02s` user / `61.85s` sys (**-11.98s wall-clock / -10.7%**, **-90.30s user CPU / -7.6%**).
+- **Open-PR conflict hygiene**: 0 overlapping files across all 8 other open PRs (`#15`, `#16`, `#18`, `#19`, `#21`, `#22`, `#23`, `#24`).
+
+### Changes
+1. **`chore(cpp): fix remaining -Wall -Wextra warnings in host_json.hpp and contract_test.hpp`**
+   - `cpp/host/host_json.hpp`: moved `tokEnd` inside `#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L` so Apple libc++ builds no longer emit `-Wunused-variable`.
+   - `tests/architecture_contracts/nfnext/future_contract/contract_test.hpp`: added signed/unsigned-safe `valuesEqual()` helper for `requireEq` / `requireNe` (`-Wsign-compare` across 19 contract test TUs).
+2. **`chore(cpp): decouple BatchSsa, BngsimAdapter, LegacyAstLowering, and NetworkRulePlan headers`**
+   - Replaced heavy `#include`s (`NetworkGenerator.hpp`, `OdeIntegrator.hpp`, `<memory>`, `CompiledModel.hpp`, `PatternLowering.hpp`) with forward declarations in `cpp/engine/BatchSsa.hpp`, `cpp/engine/BngsimAdapter.hpp`, `cpp/compile/LegacyAstLowering.hpp`, and `cpp/engine/NetworkRulePlan.hpp`, and added direct includes to `cpp/engine/BatchSsa.cpp`, `cpp/compile/LegacyAstLowering.cpp`, and `cpp/bindings/bind_jax_ssa.cpp`.
+3. **`chore(cpp): eliminate 28 -Wshadow warnings in NFsim NFcore headers and sources`**
+   - Resolved all 7 header-level `-Wshadow` warnings in `cpp/nfsim/NFcore/NFcore.hh` (5) and `cpp/nfsim/NFcore/energyPattern.hh` (2), plus 21 `-Wshadow` warnings across `complex.cpp`, `energyPattern.cpp`, `molecule.cpp`, `observable.cpp`, `function.cpp`, `localFunction.cpp`, `compositeFunction.cpp`, `NFinput_fromAst.cpp`, and `mapping.cpp`.
+
+### Verification
+- Full C++ CTest: **1050/1050 passed** (`13.19s`), including `architecture_layer_dependencies`.
+- Python architecture & affected suites (`test_architecture_dependencies.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_h_r1_parser_core.py`, `test_xml_writer_molecule_deletion.py`): **20 passed, 15 skipped, 0 failed** (`0.57s`).
+- `git diff --check`: clean.
