@@ -4,6 +4,8 @@
 #include <string>
 #include <utility>
 
+#include "CompiledModel.hpp"
+#include "PatternLowering.hpp"
 #include "ast/Expression.hpp"
 #include "ast/SpeciesGraph.hpp"
 

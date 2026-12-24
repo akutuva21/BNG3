@@ -8,16 +8,16 @@
 // through the GpuSsaBackend interface, so a new backend never has to touch this
 // file.
 
-#include "NetworkGenerator.hpp"
-#include "OdeIntegrator.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
 
 namespace bng::ast { class Model; }
-#include <vector>
-#include <string>
-#include <memory>
-#include <cstdint>
 
 namespace bng::engine {
+
+struct GeneratedNetwork;
 
 struct BatchSsaOptions {
     double tStart = 0.0;

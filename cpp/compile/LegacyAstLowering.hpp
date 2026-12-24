@@ -2,15 +2,17 @@
 
 #include <vector>
 
-#include "CompiledModel.hpp"
-#include "PatternLowering.hpp"
-
 namespace bng::ast {
 class Expression;
 class SpeciesGraph;
 }
 
 namespace bng::compile {
+
+class BNGcoreLoweringContext;
+class CompiledModel;
+class Pattern;
+struct ResolvedExpression;
 
 // Transitional lowering helpers used by legacy execution engines while their
 // runtime algorithms are being detached from ast::Model. These functions are

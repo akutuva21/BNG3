@@ -6,10 +6,13 @@
 #include <string>
 #include <vector>
 
-#include "compile/CompiledModel.hpp"
-#include "compile/PatternLowering.hpp"
-
 namespace bng::ast { class SpeciesGraph; class SpeciesList; class RxnList; }
+namespace bng::compile {
+class BNGcoreLoweringContext;
+class CompiledModel;
+class CompiledRule;
+struct CompiledRuleDirection;
+}
 
 namespace bng::engine {
 
