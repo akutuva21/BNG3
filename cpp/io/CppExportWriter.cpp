@@ -4,7 +4,6 @@
 #include "EnergyExportGuard.hpp"
 #include "NetWriter.hpp"
 #include "TfunReader.hpp"
-#include "TfunStepKnotHelper.hpp"
 #include "engine/DelayedSemanticsGuard.hpp"
 
 #include <sstream>
