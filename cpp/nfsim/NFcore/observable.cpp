@@ -382,9 +382,9 @@ void Observable::updateDependentReactions()
 
 
 
-void Observable::getTemplateMoleculeList(int &n_templates, TemplateMolecule **&tmList)
+void Observable::getTemplateMoleculeList(int &nTemplatesOut, TemplateMolecule **&tmList)
 {
-	n_templates = this->n_templates;
+	nTemplatesOut = this->n_templates;
 	tmList = this->templateMolecules;
 }
 

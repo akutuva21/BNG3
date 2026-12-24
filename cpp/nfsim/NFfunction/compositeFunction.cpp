@@ -872,10 +872,10 @@ double CompositeFunction::evaluateOn(Molecule **molList, int *scope, int *curRea
 }
 
 // AS-2021
-void CompositeFunction::loadParamFile(string filePath) 
+void CompositeFunction::loadParamFile(string path)
 {
 	string callerName = this->name + " in class CompositeFunction";
-	NFutil::TimeSeries ts = NFutil::loadTimeSeries(filePath, callerName);
+	NFutil::TimeSeries ts = NFutil::loadTimeSeries(path, callerName);
 	this->data.push_back(ts.time);
 	this->data.push_back(ts.values);
 }
@@ -890,8 +890,8 @@ void CompositeFunction::addCounterPointer(double *count) {
 	this->counter = count;
 }
 
-void CompositeFunction::setCtrName(string name) {
-	this->ctrName = name;
+void CompositeFunction::setCtrName(string counterName) {
+	this->ctrName = counterName;
 }
 
 void CompositeFunction::setInterpolationMethod(string method) {
@@ -931,14 +931,14 @@ void CompositeFunction::addSystemPointer(System *s) {
 	this->sysPtr = s;
 }
 
-void CompositeFunction::enableFileDependency(string filePath, string method) {
+void CompositeFunction::enableFileDependency(string path, string method) {
 	try {
-		this->loadParamFile(filePath);
+		this->loadParamFile(path);
 	} catch (exception const & e) {
 			throw std::runtime_error("Error preparing function " + name + " in class CompositeFunction!!\n" + std::string(e.what()));
 	};
 	// we just want to keep a record of this
-	this->filePath = filePath;
+	this->filePath = path;
 	// this sets it up so that this function knows it's supposed
 	// to be pulling values from a file
 	this->fileFunc = true;

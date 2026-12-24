@@ -344,15 +344,15 @@ namespace NFcore {
          * so dividing again would double-scale. An explicit RT survives
          * only on the legacy XML path for backward compatibility.
          */
-        double computeForwardRate(double Ea0, double deltaG, double phi,
+        double computeForwardRate(double Ea0, double deltaG, double ratePhi,
                                   double barrier = 0.0, double work = 0.0) const {
             return bng::compile::energy::drivenArrheniusRate(
-                Ea0, barrier, deltaG, work, phi, RT, true);
+                Ea0, barrier, deltaG, work, ratePhi, RT, true);
         }
-        double computeReverseRate(double Ea0, double deltaG, double phi,
+        double computeReverseRate(double Ea0, double deltaG, double ratePhi,
                                   double barrier = 0.0, double work = 0.0) const {
             return bng::compile::energy::drivenArrheniusRate(
-                Ea0, barrier, deltaG, work, phi, RT, false);
+                Ea0, barrier, deltaG, work, ratePhi, RT, false);
         }
     };
 

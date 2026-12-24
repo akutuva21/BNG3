@@ -30,9 +30,9 @@ void NFcore::Mapping::clear()
 	//Clearing the Mapping only requires us to set the molecule to null
 	this->m=NULL;
 }
-bool NFcore::Mapping::setMolecule(Molecule *m)
+bool NFcore::Mapping::setMolecule(Molecule *mol)
 {
-	this->m = m;
+	this->m = mol;
 	return true;
 }
 

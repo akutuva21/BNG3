@@ -1017,7 +1017,7 @@ vector<ContextCondition> EnergyFunction::extractContextConditions(
 vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
     const string &rxnName,
     double Ea0,
-    double phi,
+    double ratePhi,
     const string &molType1, const string &bindSite1,
     const string &molType2, const string &bindSite2,
     double drivingWork
@@ -1050,14 +1050,14 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
         ExpandedRuleInfo fwd;
         fwd.name = rxnName + "_fwd";
         fwd.deltaG = 0.0;
-        fwd.rate = computeForwardRate(Ea0, 0.0, phi, barrier, drivingWork);
+        fwd.rate = computeForwardRate(Ea0, 0.0, ratePhi, barrier, drivingWork);
         fwd.isForward = true;
         expanded.push_back(fwd);
 
         ExpandedRuleInfo rev;
         rev.name = rxnName + "_rev";
         rev.deltaG = 0.0;
-        rev.rate = computeReverseRate(Ea0, 0.0, phi, barrier, drivingWork);
+        rev.rate = computeReverseRate(Ea0, 0.0, ratePhi, barrier, drivingWork);
         rev.isForward = false;
         expanded.push_back(rev);
         return expanded;
@@ -1190,7 +1190,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
         ExpandedRuleInfo fwd;
         fwd.name = rxnName + "_fwd";
         fwd.deltaG = baseG;
-        fwd.rate = computeForwardRate(Ea0, baseG, phi, barrier, drivingWork);
+        fwd.rate = computeForwardRate(Ea0, baseG, ratePhi, barrier, drivingWork);
         fwd.isForward = true;
         fwd.activePatternContributions = baseContribs;
         expanded.push_back(fwd);
@@ -1198,7 +1198,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
         ExpandedRuleInfo rev;
         rev.name = rxnName + "_rev";
         rev.deltaG = baseG;
-        rev.rate = computeReverseRate(Ea0, baseG, phi, barrier, drivingWork);
+        rev.rate = computeReverseRate(Ea0, baseG, ratePhi, barrier, drivingWork);
         rev.isForward = false;
         rev.activePatternContributions = baseContribs;
         expanded.push_back(rev);
@@ -1244,7 +1244,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
             ss << rxnName << "_fwd_v" << combo;
             rule.name = ss.str();
             rule.deltaG = deltaG;
-            rule.rate = computeForwardRate(Ea0, deltaG, phi, barrier, drivingWork);
+            rule.rate = computeForwardRate(Ea0, deltaG, ratePhi, barrier, drivingWork);
             rule.isForward = true;
             rule.constraints = constraints;
             rule.activePatternContributions = activeContribs;
@@ -1257,7 +1257,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
             ss << rxnName << "_rev_v" << combo;
             rule.name = ss.str();
             rule.deltaG = deltaG;
-            rule.rate = computeReverseRate(Ea0, deltaG, phi, barrier, drivingWork);
+            rule.rate = computeReverseRate(Ea0, deltaG, ratePhi, barrier, drivingWork);
             rule.isForward = false;
             rule.constraints = constraints;
             rule.activePatternContributions = activeContribs;
@@ -1276,7 +1276,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
 vector<ExpandedRuleInfo> EnergyFunction::expandStateChangeRule(
     const string &rxnName,
     double Ea0,
-    double phi,
+    double ratePhi,
     const string &molType, const string &comp,
     const string &stateFrom, const string &stateTo,
     double drivingWork, bool centerIsUnbound
@@ -1384,7 +1384,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandStateChangeRule(
         ExpandedRuleInfo fwd;
         fwd.name = rxnName + "_fwd";
         fwd.deltaG = baseG;
-        fwd.rate = computeForwardRate(Ea0, baseG, phi, barrier, drivingWork);
+        fwd.rate = computeForwardRate(Ea0, baseG, ratePhi, barrier, drivingWork);
         fwd.isForward = true;
         fwd.activePatternContributions = baseContribs;
         expanded.push_back(fwd);
@@ -1392,7 +1392,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandStateChangeRule(
         ExpandedRuleInfo rev;
         rev.name = rxnName + "_rev";
         rev.deltaG = baseG;
-        rev.rate = computeReverseRate(Ea0, baseG, phi, barrier, drivingWork);
+        rev.rate = computeReverseRate(Ea0, baseG, ratePhi, barrier, drivingWork);
         rev.isForward = false;
         rev.activePatternContributions = baseContribs;
         expanded.push_back(rev);
@@ -1437,7 +1437,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandStateChangeRule(
             ss << rxnName << "_fwd_v" << combo;
             rule.name = ss.str();
             rule.deltaG = deltaG;
-            rule.rate = computeForwardRate(Ea0, deltaG, phi, barrier, drivingWork);
+            rule.rate = computeForwardRate(Ea0, deltaG, ratePhi, barrier, drivingWork);
             rule.isForward = true;
             rule.constraints = constraints;
             rule.activePatternContributions = activeContribs;
@@ -1450,7 +1450,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandStateChangeRule(
             ss << rxnName << "_rev_v" << combo;
             rule.name = ss.str();
             rule.deltaG = deltaG;
-            rule.rate = computeReverseRate(Ea0, deltaG, phi, barrier, drivingWork);
+            rule.rate = computeReverseRate(Ea0, deltaG, ratePhi, barrier, drivingWork);
             rule.isForward = false;
             rule.constraints = constraints;
             rule.activePatternContributions = activeContribs;

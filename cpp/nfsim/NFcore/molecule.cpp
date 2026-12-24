@@ -781,9 +781,9 @@ bool Molecule::breadthFirstSearchImpl(
 		string *logstr, System *profileSystem,
 		list <Molecule *> *recycledNodes)
 {
-	static queue <Molecule *> q;
-	static queue <int> d;
-	static list <Molecule *>::iterator molIter;
+	static queue <Molecule *> bfsQueue;
+	static queue <int> bfsDepth;
+	static list <Molecule *>::iterator bfsMolIter;
 	ProfileTime profileStart = ProfileTime();
 	unsigned long long moleculesVisited = 0;
 	unsigned long long edgeVisits = 0;
@@ -795,8 +795,8 @@ bool Molecule::breadthFirstSearchImpl(
 	if (PROFILE) profileStart = profileNow();
 
 	// Reset queues to be safe (though they should be empty)
-	while(!q.empty()) q.pop();
-	while(!d.empty()) d.pop();
+	while(!bfsQueue.empty()) bfsQueue.pop();
+	while(!bfsDepth.empty()) bfsDepth.pop();
 
 	if(m==0) {
 		// Defensive check: mapping may be missing for some transformations (e.g., internal bond reconnection).
@@ -814,19 +814,19 @@ bool Molecule::breadthFirstSearchImpl(
 	//m->printDetails();
 
 	//First add this molecule
-	q.push(m);
+	bfsQueue.push(m);
 	appendRecycledListNode(members, m, recycledNodes);
-	d.push(currentDepth+1);
+	bfsDepth.push(currentDepth+1);
 	m->hasVisitedMolecule=true;
 
 	//Look at children until the queue is empty
-	while(!q.empty())
+	while(!bfsQueue.empty())
 	{
 		//Get the next parent to look at (currentMolecule)
-		Molecule *cM = q.front();
-		currentDepth = d.front();
-		q.pop();
-		d.pop();
+		Molecule *cM = bfsQueue.front();
+		currentDepth = bfsDepth.front();
+		bfsQueue.pop();
+		bfsDepth.pop();
 		if (PROFILE) {
 			++moleculesVisited;
 			unsigned long long moleculeId =
@@ -871,15 +871,15 @@ bool Molecule::breadthFirstSearchImpl(
 			{
 				neighbor->hasVisitedMolecule=true;
 				appendRecycledListNode(members, neighbor, recycledNodes);
-				q.push(neighbor);
-				d.push(currentDepth+1);
+				bfsQueue.push(neighbor);
+				bfsDepth.push(currentDepth+1);
 			}
 		}
 	}
 
 	//clear the has visitedMolecule values
-	for( molIter = members.begin(); molIter != members.end(); molIter++ )
-		(*molIter)->hasVisitedMolecule=false;
+	for( bfsMolIter = members.begin(); bfsMolIter != members.end(); bfsMolIter++ )
+		(*bfsMolIter)->hasVisitedMolecule=false;
 	if (PROFILE)
 		profileSystem->recordProfileConnectivity(profileElapsedSeconds(profileStart),
 				moleculesVisited, edgeVisits, componentMinimumMoleculeId,
@@ -972,9 +972,9 @@ void Molecule::depthFirstSearch(list <Molecule *> &members)
 void Molecule::printMoleculeList(list <Molecule *> &members)
 {
 	cout<<"List of molecules contains: "<<endl;
-	list <Molecule *>::iterator molIter;
-	for( molIter = members.begin(); molIter != members.end(); molIter++ ) {
-		cout<<"   -"<<(*molIter)->getMoleculeTypeName();
-		cout<<"_u"<<(*molIter)->getUniqueID()<<endl;
+	list <Molecule *>::iterator memberIter;
+	for( memberIter = members.begin(); memberIter != members.end(); memberIter++ ) {
+		cout<<"   -"<<(*memberIter)->getMoleculeTypeName();
+		cout<<"_u"<<(*memberIter)->getUniqueID()<<endl;
 	}
 }

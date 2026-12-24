@@ -5916,8 +5916,8 @@ bool addReactionRulesFromAst(const bng::ast::Model& model, System* s,
             // need it as well as elementary ones.
             std::vector<Compartment*> reactantCompartments;
             bool hasWildcardCompartment = false;
-            const auto& reactantPatterns = rule.getReactantPatterns();
-            for (const auto& pattern : reactantPatterns) {
+            const auto& ruleReactantPatterns = rule.getReactantPatterns();
+            for (const auto& pattern : ruleReactantPatterns) {
                 Compartment* selected = nullptr;
                 for (const auto& molecule : collectGraphMolecules(pattern.getGraph())) {
                     const std::string name = graphMoleculeCompartment(pattern, molecule);

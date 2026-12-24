@@ -207,9 +207,9 @@ void Complex::updateComplexMembership(Molecule * m)
 	//cout<<" forming new complex:  next available: " <<newComplex->getComplexID()<<endl;
 
 	//renumber our complex elements
-    list <Molecule *>::iterator molIter;
-	for( molIter = members.begin(); molIter != members.end(); molIter++ ) {
-		(*molIter)->moveToNewComplex(newComplex->getComplexID());
+    list <Molecule *>::iterator memberIter;
+	for( memberIter = members.begin(); memberIter != members.end(); memberIter++ ) {
+		(*memberIter)->moveToNewComplex(newComplex->getComplexID());
 	}
 
 	//put our new complex elements into that complex
@@ -377,9 +377,9 @@ void Complex::generateCanonicalLabel ( )
         // build edges
         if ( curr_node->isMolecule() )
         {   // this is a molecule
-    	    for ( int icomp_nbh=0; icomp_nbh < moltype->getNumOfComponents(); ++icomp_nbh )
+            for ( int compIdx=0; compIdx < moltype->getNumOfComponents(); ++compIdx )
 		    {
-                node_index_iter = node_index.find( node_t(mol, icomp_nbh) );
+                node_index_iter = node_index.find( node_t(mol, compIdx) );
                 sg.e[ e_index ] = node_index_iter->second->getIndex();
                 ++e_index;
             }

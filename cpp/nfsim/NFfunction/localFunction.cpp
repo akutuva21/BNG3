@@ -728,17 +728,17 @@ LocalFunction::~LocalFunction() {
 
 // AS-2021: local TFUN support.  Keep interpolation and counter behavior
 // aligned with the existing global/composite function implementations.
-void LocalFunction::loadParamFile(string filePath)
+void LocalFunction::loadParamFile(string path)
 {
 	string callerName = this->name + " in class LocalFunction";
-	NFutil::TimeSeries ts = NFutil::loadTimeSeries(filePath, callerName);
+	NFutil::TimeSeries ts = NFutil::loadTimeSeries(path, callerName);
 	this->data.push_back(ts.time);
 	this->data.push_back(ts.values);
 }
 
-void LocalFunction::setCtrName(string name)
+void LocalFunction::setCtrName(string counterName)
 {
-	this->ctrName = name;
+	this->ctrName = counterName;
 }
 
 void LocalFunction::setInterpolationMethod(string method)
@@ -819,15 +819,15 @@ void LocalFunction::addSystemPointer(System *s)
 	this->counterObservable = NULL;
 }
 
-void LocalFunction::enableFileDependency(string filePath, string method)
+void LocalFunction::enableFileDependency(string path, string method)
 {
 	try {
-		this->loadParamFile(filePath);
+		this->loadParamFile(path);
 	} catch (exception const & e) {
 		throw std::runtime_error("Error preparing function " + name +
 			" in class LocalFunction!!\n" + std::string(e.what()));
 	}
-	this->filePath = filePath;
+	this->filePath = path;
 	this->fileFunc = true;
 	this->currInd = 0;
 	this->dataLen = static_cast<int>(data[0].size());
