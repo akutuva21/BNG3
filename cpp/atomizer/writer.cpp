@@ -3314,6 +3314,10 @@ WriteObservablesResult write_observables(
                 }
             }
 
+            if (species_assignment_targets.contains(species_id)) {
+                pattern_counts.clear();
+                break;
+            }
             std::string pattern;
             if (auto pit = species_to_pattern.find(species_id); pit != species_to_pattern.end()) {
                 pattern = pit->second;
