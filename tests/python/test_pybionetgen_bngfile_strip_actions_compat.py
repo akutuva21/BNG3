@@ -208,3 +208,18 @@ def test_strip_actions_quoted_comment_marker_keeps_line_separate(tmp_path):
     assert len(bng_file.parsed_actions) == 1
     assert bng_file.parsed_actions[0].rstrip().endswith("\\")
     assert "overwrite=>1" not in bng_file.parsed_actions[0]
+
+
+def test_strip_actions_normalizes_crlf_line_continuations(tmp_path):
+    """CRLF line endings must normalize like universal newlines before joining continuations."""
+
+    model_path = tmp_path / "comment_cont_crlf.bngl"
+    model_path.write_bytes(
+        MODEL_COMMENT_CONTINUATION.replace("\n", "\r\n").encode("utf-8")
+    )
+    bng_file, stripped = _strip(model_path, tmp_path)
+
+    assert "   # foo()=if(t<42,0,\\\n" in stripped
+    assert "   foo()=if(t<42,9.899,          1/(1+t))\n" in stripped
+    assert "\r" not in stripped
+    assert bng_file.parsed_actions == []
