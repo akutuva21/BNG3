@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +14,86 @@ from _extdep import require_extension
 require_extension()
 import bionetgen
 import _bionetgen_cpp as _cpp
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _compile_and_run_cpp_export(
+    tmp_path: Path,
+    bngl: str,
+    timepoints: list[float],
+    species_init: list[float],
+    parameters: list[float],
+    obs_index: int = 0,
+) -> float:
+    source = tmp_path / "m.bngl"
+    source.write_text(bngl, encoding="utf-8")
+    bionetgen.load(str(source)).execute()
+
+    header = tmp_path / "m_cvode.h"
+    assert header.is_file()
+    build = ROOT / "build" / "_deps" / "sundials-build"
+    include = ROOT / "build" / "_deps" / "sundials-src" / "include"
+    gpp = shutil.which("g++") or shutil.which("c++")
+    libs = [
+        build / "src/cvode/libsundials_cvode.a",
+        build / "src/nvector/serial/libsundials_nvecserial.a",
+        build / "src/sunnonlinsol/fixedpoint/libsundials_sunnonlinsolfixedpoint.a",
+        build / "src/sunlinsol/dense/libsundials_sunlinsoldense.a",
+        build / "src/sunlinsol/spgmr/libsundials_sunlinsolspgmr.a",
+        build / "src/sunmatrix/dense/libsundials_sunmatrixdense.a",
+        build / "src/sundials/libsundials_core.a",
+    ]
+    if (
+        gpp is None
+        or not (build / "include").is_dir()
+        or not all(lib.is_file() for lib in libs)
+    ):
+        pytest.skip("C++ compiler or pinned SUNDIALS build tree is unavailable")
+
+    tp_lit = ", ".join(repr(float(x)) for x in timepoints)
+    sp_lit = ", ".join(repr(float(x)) for x in species_init)
+    pa_lit = ", ".join(repr(float(x)) for x in parameters)
+    harness = f"""#include "m_cvode.h"
+#include <iomanip>
+#include <iostream>
+int main() {{
+    vector<double> tp = {{{tp_lit}}};
+    vector<double> si = {{{sp_lit}}};
+    vector<double> pa = {{{pa_lit}}};
+    Result r = simulate(tp, si, pa);
+    if (r.status != 0 || r.observables.empty()) {{
+        std::cerr << "status=" << r.status << "\\n";
+        return 2;
+    }}
+    std::cout << std::setprecision(15) << r.observables[{obs_index}].back() << "\\n";
+    return 0;
+}}
+"""
+    (tmp_path / "harness.cpp").write_text(harness, encoding="utf-8")
+    binary = tmp_path / "harness"
+    cc = subprocess.run(
+        [
+            gpp,
+            "-std=c++17",
+            "-pthread",
+            "-I.",
+            f"-I{include}",
+            f"-I{build / 'include'}",
+            "harness.cpp",
+            *[str(lib) for lib in libs],
+            "-lm",
+            "-o",
+            str(binary),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert cc.returncode == 0, cc.stderr
+    run = subprocess.run([str(binary)], cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    return float(run.stdout.strip())
 
 
 @pytest.mark.parametrize(
@@ -143,3 +225,92 @@ end model
     assert float(res_rt.observables["Wtot"][-1]) == pytest.approx(
         float(res_orig.observables["Wtot"][-1]), rel=1e-5
     )
+
+
+@pytest.mark.parametrize(
+    "counter_expr,expected",
+    [
+        ("time", 5.0),
+        ("time - 0.5", 5.0),
+        ("2.0 * time", 2.5),
+        ("10.0 - time", 5.0),
+        ("k_scale * time - t_shift", 2.5),
+    ],
+)
+@pytest.mark.parametrize("stiff", [1, 0])
+def test_cpp_export_respects_time_and_affine_step_tfun_knots(
+    tmp_path: Path, counter_expr: str, expected: float, stiff: int
+):
+    """Compiled writeCPPfile CVODE headers must split integration at time-indexed and affine step-TFUN knots."""
+    bngl = f"""
+begin model
+begin parameters
+  k_scale 2.0
+  t_shift 1.0
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 0
+end seed species
+begin observables
+  Molecules Atot A()
+end observables
+begin functions
+  pulse() = tfun([0.0, 1.0, 1.05, 10.0], [0.0, 100.0, 0.0, 0.0], {counter_expr}, method=>"step")
+end functions
+begin reaction rules
+  0 -> A() pulse()
+end reaction rules
+end model
+generate_network({{overwrite=>1}})
+writeCPPfile({{t_end=>10,n_steps=>10,stiff=>{stiff},atol=>1e-10,rtol=>1e-10,overwrite=>1}})
+"""
+    tp = [float(i) for i in range(11)]
+    val = _compile_and_run_cpp_export(
+        tmp_path, bngl, timepoints=tp, species_init=[0.0], parameters=[2.0, 1.0]
+    )
+    assert val == pytest.approx(expected, rel=1e-4, abs=1e-4)
+
+
+def test_cpp_export_respects_observable_indexed_step_tfun_roots(tmp_path: Path):
+    """Compiled writeCPPfile CVODE headers must localize state-indexed step-TFUN threshold crossings."""
+    bngl = """
+begin model
+begin parameters
+  k 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+  B() 0
+end seed species
+begin observables
+  Molecules Btot B()
+  Molecules Atot A()
+end observables
+begin functions
+  pulse() = tfun([0.0, 5.0, 5.005, 20.0], [0.0, 1000.0, 0.0, 0.0], Atot, method=>"step")
+end functions
+begin reaction rules
+  A() -> 0 k
+  0 -> B() pulse()
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeCPPfile({t_end=>3,n_steps=>3,stiff=>1,overwrite=>1})
+"""
+    exact_b = 1000.0 * (math.log(10.0 / 5.0) - math.log(10.0 / 5.005))
+    val = _compile_and_run_cpp_export(
+        tmp_path,
+        bngl,
+        timepoints=[0.0, 1.0, 2.0, 3.0],
+        species_init=[10.0, 0.0],
+        parameters=[1.0],
+        obs_index=0,
+    )
+    assert val == pytest.approx(exact_b, rel=1e-3, abs=1e-3)
