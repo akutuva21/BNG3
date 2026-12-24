@@ -767,6 +767,9 @@ private:
         bool preferLiveEventParameters = false,
         const SimulationSession* sessionOverride = nullptr) const;
     void recordHistoryPoint(double time, const std::vector<double>& state);
+    void recordHistoryPointAtDerivTime(double time, double derivTime,
+                                       const std::vector<double>& state,
+                                       bool appendDuplicate = false);
     void recordHistoryJump(double time, const std::vector<double>& state);
     double reactionFlux(const CompiledReaction& reaction,
                         double rateCoefficient, const double* state) const;

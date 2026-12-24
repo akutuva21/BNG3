@@ -5284,17 +5284,23 @@ double OdeIntegrator::evaluateExpressionWithHistoryPrepared(
 
 void OdeIntegrator::recordHistoryPoint(double time,
                                        const std::vector<double>& state) {
+    recordHistoryPointAtDerivTime(time, time, state, false);
+}
+
+void OdeIntegrator::recordHistoryPointAtDerivTime(
+    double time, double derivTime, const std::vector<double>& state,
+    bool appendDuplicate) {
     auto* session = activeSimulationSession_;
     if (!session) return;
     std::vector<double> derivative(nSpecies_, 0.0);
-    derivs(time, state.data(), derivative.data());
+    derivs(derivTime, state.data(), derivative.data());
     SimulationSession::HistoryPoint point;
     point.time = time;
     point.state = state;
     point.derivative = std::move(derivative);
-    populateHistoryParameters(time, state, session->eventParameterValues,
+    populateHistoryParameters(derivTime, state, session->eventParameterValues,
                               point.parameters);
-    if (!session->history.empty() &&
+    if (!appendDuplicate && !session->history.empty() &&
         !(time > session->history.back().time)) {
         session->history.back() = std::move(point);
     } else {
@@ -12315,6 +12321,14 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                         if (CVodeReInit(cvode_mem, t, y) != CV_SUCCESS) {
                             throw std::runtime_error("scheduled step knot CVodeReInit failed");
                         }
+                        if (recordsHistory()) {
+                            std::vector<double> knotState(nSpecies_);
+                            for (std::size_t i = 0; i < nSpecies_; ++i) {
+                                knotState[i] = NV_Ith_S(y, i) * cvodeStateScale_[i];
+                            }
+                            recordHistoryPointAtDerivTime(
+                                t, std::nextafter(t, opts.tEnd), knotState, true);
+                        }
                         recordCvodeDiscontinuity(t);
                     }
                     if (t >= tOut - closeTol) {
@@ -12746,6 +12760,23 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                             std::max(1.0, std::abs(t));
                         if (!didReinit && t < opts.tEnd &&
                             t > lastStateTfunReinitTime + reinitTol) {
+                            if (recordsHistory()) {
+                                std::vector<double> knotState(nSpecies_);
+                                for (std::size_t i = 0; i < nSpecies_; ++i) {
+                                    knotState[i] = NV_Ith_S(y, i) * cvodeStateScale_[i];
+                                }
+                                const double prevHistTime =
+                                    (activeSimulationSession_ &&
+                                     !activeSimulationSession_->history.empty())
+                                        ? activeSimulationSession_->history.back().time
+                                        : opts.tStart;
+                                recordHistoryPointAtDerivTime(
+                                    t,
+                                    t > prevHistTime ? std::nextafter(t, prevHistTime) : t,
+                                    knotState, false);
+                                recordHistoryPointAtDerivTime(
+                                    t, std::nextafter(t, opts.tEnd), knotState, true);
+                            }
                             if (CVodeReInit(cvode_mem, t, y) != CV_SUCCESS) {
                                 throw std::runtime_error("tfun state knot CVodeReInit failed");
                             }
@@ -12874,7 +12905,22 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                             }
                         }
                     }
-                    recordHistoryPoint(t, dueState);
+                    const bool atScheduledStepKnot =
+                        nextStepKnotIdx < stepKnots.size() &&
+                        stepKnots[nextStepKnotIdx] <= t + stepKnotTol;
+                    if (atScheduledStepKnot && recordsHistory()) {
+                        const double prevHistTime =
+                            (activeSimulationSession_ &&
+                             !activeSimulationSession_->history.empty())
+                                ? activeSimulationSession_->history.back().time
+                                : opts.tStart;
+                        recordHistoryPointAtDerivTime(
+                            t,
+                            t > prevHistTime ? std::nextafter(t, prevHistTime) : t,
+                            dueState, false);
+                    } else {
+                        recordHistoryPoint(t, dueState);
+                    }
                     std::vector<double> dueRates(nSpecies_);
                     if (!pendingEvents_.empty()) {
                         derivs(t, dueState.data(), dueRates.data());
@@ -12914,6 +12960,10 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                     if (reachedStepKnot && t < opts.tEnd) {
                         if (CVodeReInit(cvode_mem, t, y) != CV_SUCCESS) {
                             throw std::runtime_error("scheduled step knot CVodeReInit failed");
+                        }
+                        if (recordsHistory()) {
+                            recordHistoryPointAtDerivTime(
+                                t, std::nextafter(t, opts.tEnd), dueState, true);
                         }
                         recordCvodeDiscontinuity(t);
                     }

@@ -581,3 +581,101 @@ end model
         assert float(res_override["concentrations"][-1, 0]) == pytest.approx(
             1.25, rel=1e-4, abs=1e-4
         )
+
+
+@pytest.mark.parametrize(
+    "counter_expr,t_on,t_off",
+    [
+        ("time", 1.0, 1.05),
+        ("time - 0.5", 1.5, 1.55),
+        ("4.0 - time", 2.95, 3.0),
+    ],
+)
+def test_native_ode_dde_step_tfun_preserves_mass_and_nonnegativity(
+    tmp_path: Path, counter_expr: str, t_on: float, t_off: float
+):
+    """Native CVODE DDE history interpolation must split left/right derivatives at step-TFUN knots."""
+    bngl = f"""
+begin model
+begin parameters
+  k_deg 0.5
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 0
+  B() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin functions
+  pulse() = tfun([0.0, 1.0, 1.05, 10.0], [0.0, 100.0, 0.0, 0.0], {counter_expr}, method=>"step")
+end functions
+begin reaction rules
+  0 -> A() pulse()
+  A() -> B() k_deg delay=1.0
+end reaction rules
+end model
+"""
+    source = tmp_path / "m.bngl"
+    source.write_text(bngl, encoding="utf-8")
+    model = bionetgen.load(str(source))
+    model.generate_network()
+    res = model.simulate(method="ode", t_end=10.0, n_steps=10, atol=1e-10, rtol=1e-10)
+
+    a_off = 200.0 * (1.0 - math.exp(-0.5 * (t_off - t_on)))
+    exact_a10 = a_off * math.exp(-0.5 * (10.0 - t_off))
+    exact_b10 = 5.0 - a_off * math.exp(-0.5 * (9.0 - t_off))
+
+    assert float(np.min(res.observables["Btot"])) >= -1e-9
+    assert float(res.observables["Atot"][-1]) == pytest.approx(
+        exact_a10, rel=1e-4, abs=1e-4
+    )
+    assert float(res.observables["Btot"][-1]) == pytest.approx(
+        exact_b10, rel=1e-4, abs=1e-4
+    )
+
+
+def test_native_ode_expression_delay_with_step_tfun_pulse(tmp_path: Path):
+    """Native CVODE delay(expr, tau) history lookup must not overshoot across step-TFUN knots."""
+    bngl = """
+begin model
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 0
+  B() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin functions
+  pulse() = tfun([0.0, 1.0, 1.05, 5.0], [0.0, 100.0, 0.0, 0.0], time, method=>"step")
+  del_a() = delay(Atot, 1.0)
+end functions
+begin reaction rules
+  0 -> A() pulse()
+  0 -> B() del_a()
+end reaction rules
+end model
+"""
+    source = tmp_path / "m.bngl"
+    source.write_text(bngl, encoding="utf-8")
+    model = bionetgen.load(str(source))
+    model.generate_network()
+    res = model.simulate(method="ode", t_end=3.0, n_steps=3, atol=1e-10, rtol=1e-10)
+
+    # A(t)=0 on [0,1], 100*(t-1) on [1,1.05], 5.0 on [1.05,3].
+    # B(3) = int_0^2 A(s) ds = 0.5*5*0.05 + 5*(2 - 1.05) = 4.875.
+    assert float(np.min(res.observables["Btot"])) >= -1e-9
+    assert float(res.observables["Atot"][-1]) == pytest.approx(5.0, rel=1e-4, abs=1e-4)
+    assert float(res.observables["Btot"][-1]) == pytest.approx(
+        4.875, rel=1e-4, abs=1e-4
+    )
