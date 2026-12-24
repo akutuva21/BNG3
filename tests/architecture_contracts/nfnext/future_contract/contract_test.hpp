@@ -8,6 +8,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -51,10 +52,25 @@ inline void require(bool condition, const char* file, int line, const char* expr
 }
 
 template <class A, class B>
+inline bool valuesEqual(const A& a, const B& b) {
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B> &&
+                  !std::is_same_v<A, bool> && !std::is_same_v<B, bool> &&
+                  std::is_signed_v<A> != std::is_signed_v<B>) {
+        if constexpr (std::is_signed_v<A>) {
+            return a >= 0 && static_cast<std::make_unsigned_t<A>>(a) == b;
+        } else {
+            return b >= 0 && a == static_cast<std::make_unsigned_t<B>>(b);
+        }
+    } else {
+        return a == b;
+    }
+}
+
+template <class A, class B>
 inline void requireEq(const A& a, const B& b, const char* file, int line,
                       const char* ea, const char* eb) {
     ++checkCount();
-    if (!(a == b)) {
+    if (!valuesEqual(a, b)) {
         std::ostringstream os;
         os << ea << " != " << eb;
         throw Failure(file, line, "equality", os.str());
@@ -65,7 +81,7 @@ template <class A, class B>
 inline void requireNe(const A& a, const B& b, const char* file, int line,
                       const char* ea, const char* eb) {
     ++checkCount();
-    if (!(a != b)) {
+    if (valuesEqual(a, b)) {
         std::ostringstream os;
         os << ea << " == " << eb;
         throw Failure(file, line, "inequality", os.str());
