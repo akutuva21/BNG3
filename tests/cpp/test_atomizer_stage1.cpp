@@ -314,3 +314,36 @@ TEST_CASE("Atomizer Stage 1: MD5 digest and archive extraction", "[atomizer_stag
         extract_sbml_from_archive(std::span<const uint8_t>(bad_zip.data(), bad_zip.size())),
         std::runtime_error);
 }
+
+TEST_CASE("Atomizer Stage 1: declared_package_uris raw pre-scan preserves exact results",
+          "[atomizer_stage1]") {
+    const std::string core =
+        R"(<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">)"
+        R"(<model id="m"/></sbml>)";
+    CHECK(declared_package_uris(core).empty());
+
+    const std::string upper =
+        R"(<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" )"
+        R"(xmlns:comp="HTTP://WWW.SBML.ORG/SBML/LEVEL3/VERSION1/COMP/VERSION1" level="3" version="1">)"
+        R"(<model id="m"/></sbml>)";
+    auto upper_pkgs = declared_package_uris(upper);
+    REQUIRE(upper_pkgs.contains("comp"));
+    CHECK(upper_pkgs.at("comp") == "HTTP://WWW.SBML.ORG/SBML/LEVEL3/VERSION1/COMP/VERSION1");
+
+    // Entity-encoded '/' characters are decoded by the XML parser, so the raw
+    // text never contains the URI shape; the pre-scan must defer to the walk.
+    const std::string entity =
+        R"(<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" )"
+        R"(xmlns:fbc="http://www.sbml.org/sbml/level3&#47;version1&#47;fbc&#47;version2" level="3" version="1">)"
+        R"(<model id="m"/></sbml>)";
+    auto entity_pkgs = declared_package_uris(entity);
+    REQUIRE(entity_pkgs.contains("fbc"));
+    CHECK(entity_pkgs.at("fbc") == "http://www.sbml.org/sbml/level3/version1/fbc/version2");
+
+    // A URI shape inside a comment is not an attribute: the exact walk still
+    // returns no packages.
+    const std::string comment =
+        R"(<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">)"
+        R"(<!-- http://www.sbml.org/sbml/level3/version1/comp/version1 --><model id="m"/></sbml>)";
+    CHECK(declared_package_uris(comment).empty());
+}

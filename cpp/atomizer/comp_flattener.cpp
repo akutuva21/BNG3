@@ -2195,8 +2195,61 @@ std::string md5_hex(std::string_view data) {
     return out;
 }
 
+// Conservative raw-text pre-check for declared_package_uris. Without '&'
+// entity references, every parsed attribute value appears verbatim in the
+// document, so a document with no case-insensitive occurrence of the
+// `level3/version<d>/<pkg>/version<d>` shape cannot declare a package URI
+// accepted by match_sbml_l3_package_uri. Any '&' or candidate shape returns
+// true and keeps the exact XML walk, as does any NUL byte or UTF-16 BOM
+// (XmlDocument transcodes UTF-16 before parsing).
+static bool may_declare_l3_package_uri(std::string_view xml) noexcept {
+    if (xml.find('&') != std::string_view::npos) return true;
+    if (xml.find('\0') != std::string_view::npos) return true;
+    if (xml.size() >= 2) {
+        const auto b0 = static_cast<unsigned char>(xml[0]);
+        const auto b1 = static_cast<unsigned char>(xml[1]);
+        if ((b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF)) return true;
+    }
+    constexpr std::string_view kLevel = "level";
+    constexpr std::string_view kVersion = "/version";
+    // ASCII case-insensitive compare against a lowercase needle.
+    auto ci_match_at = [&](std::size_t i, std::string_view word) noexcept {
+        if (i + word.size() > xml.size()) return false;
+        for (std::size_t k = 0; k < word.size(); ++k) {
+            char c = xml[i + k];
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (c != word[k]) return false;
+        }
+        return true;
+    };
+    auto is_digit_at = [&](std::size_t i) noexcept {
+        return i < xml.size() && xml[i] >= '0' && xml[i] <= '9';
+    };
+    auto is_alpha = [](char c) noexcept {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    };
+    // Anchor on the '3' of "level3/version" (memchr-backed find).
+    for (std::size_t three = xml.find('3', kLevel.size()); three != std::string_view::npos;
+         three = xml.find('3', three + 1)) {
+        if (!ci_match_at(three - kLevel.size(), kLevel)) continue;
+        if (!ci_match_at(three + 1, kVersion)) continue;
+        std::size_t j = three + 1 + kVersion.size();
+        if (!is_digit_at(j)) continue;
+        while (is_digit_at(j)) ++j;
+        if (j >= xml.size() || xml[j] != '/') continue;
+        ++j;
+        if (j >= xml.size() || !is_alpha(xml[j])) continue;
+        while (j < xml.size() && (is_alpha(xml[j]) || is_digit_at(j) || xml[j] == '_')) ++j;
+        if (ci_match_at(j, kVersion) && is_digit_at(j + kVersion.size())) return true;
+    }
+    return false;
+}
+
 OrderedMap<std::string, std::string> declared_package_uris(std::string_view sbml_xml) {
     OrderedMap<std::string, std::string> result;
+    if (!may_declare_l3_package_uri(sbml_xml)) {
+        return result;
+    }
     XmlDocument doc;
     std::string err;
     if (!doc.parse(sbml_xml, err) || doc.root() == nullptr) {
