@@ -522,3 +522,62 @@ writeCPYfile({t_end=>3,n_steps=>3,stiff=>1,atol=>1e-10,rtol=>1e-10,overwrite=>1}
     assert float(obs[-1, 2]) == pytest.approx(
         float(ref.observables["Ctot"][-1]), rel=1e-3, abs=1e-3
     )
+
+
+@pytest.mark.parametrize(
+    "counter_expr,expected",
+    [
+        ("time - 0.5", 5.0),
+        ("2.0 * time", 2.5),
+        ("10.0 - time", 5.0),
+        ("k_scale * time - t_shift", 2.5),
+    ],
+)
+def test_jax_ode_affine_time_step_tfun_matches_analytical(
+    tmp_path: Path, counter_expr: str, expected: float
+):
+    """simulate_jax_ode must transform affine time-indexed step-TFUN knots into simulation time."""
+    jax_ode = pytest.importorskip("bionetgen.jax_ode")
+    bngl = f"""
+begin model
+begin parameters
+  k_scale 2.0
+  t_shift 1.0
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 0
+end seed species
+begin observables
+  Molecules Atot A()
+end observables
+begin functions
+  pulse() = tfun([0.0, 1.0, 1.05, 10.0], [0.0, 100.0, 0.0, 0.0], {counter_expr}, method=>"step")
+end functions
+begin reaction rules
+  0 -> A() pulse()
+end reaction rules
+end model
+"""
+    source = tmp_path / "m.bngl"
+    source.write_text(bngl, encoding="utf-8")
+    model = bionetgen.load(str(source))
+    model.generate_network()
+
+    res = jax_ode.simulate_jax_ode(model, t_end=10.0, n_steps=10)
+    assert float(res["concentrations"][-1, 0]) == pytest.approx(
+        expected, rel=1e-4, abs=1e-4
+    )
+
+    if counter_expr == "k_scale * time - t_shift":
+        res_override = jax_ode.simulate_jax_ode(
+            model,
+            t_end=10.0,
+            n_steps=10,
+            parameters={"k_scale": 4.0, "t_shift": 1.0},
+        )
+        assert float(res_override["concentrations"][-1, 0]) == pytest.approx(
+            1.25, rel=1e-4, abs=1e-4
+        )
