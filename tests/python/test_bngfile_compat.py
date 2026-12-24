@@ -93,3 +93,30 @@ end model
     assert len(model.molecule_types) == 1
     assert len(model.species) == 1
     assert len(model.rules) == 1
+
+
+def test_issue14_strip_actions_normalizes_crlf_line_continuations(tmp_path):
+    """CRLF line endings must normalize like universal newlines before joining continuations."""
+    from bionetgen.modelapi.bngfile import BNGFile
+
+    model_text = (
+        "begin functions\n"
+        "   # commented-out definition whose continuation marker is inside a comment\n"
+        "   # foo()=if(t<42,0,\\\n"
+        "   foo()=if(t<42,9.899,\\\n"
+        "          1/(1+t))\n"
+        "end functions\n"
+    )
+    model_path = tmp_path / "comment_cont_crlf.bngl"
+    model_path.write_bytes(model_text.replace("\n", "\r\n").encode("utf-8"))
+    folder = tmp_path / "stripped"
+    folder.mkdir()
+    bng_file = BNGFile(str(model_path))
+    stripped_path = bng_file.strip_actions(str(model_path), str(folder))
+    with open(stripped_path, encoding="utf-8") as fh:
+        stripped = fh.read()
+
+    assert "   # foo()=if(t<42,0,\\\n" in stripped
+    assert "   foo()=if(t<42,9.899,          1/(1+t))\n" in stripped
+    assert "\r" not in stripped
+    assert bng_file.parsed_actions == []

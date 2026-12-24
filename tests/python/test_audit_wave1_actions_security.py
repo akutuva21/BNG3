@@ -478,33 +478,6 @@ def test_issue14_non_utf8_comments_in_load_and_bngmodel(tmp_path: Path):
     assert "k1" in compat_model.parameters
 
 
-def test_issue14_strip_actions_normalizes_crlf_line_continuations(tmp_path: Path):
-    """CRLF line endings must normalize like universal newlines before joining continuations."""
-    from bionetgen.modelapi.bngfile import BNGFile
-
-    model_text = (
-        "begin functions\n"
-        "   # commented-out definition whose continuation marker is inside a comment\n"
-        "   # foo()=if(t<42,0,\\\n"
-        "   foo()=if(t<42,9.899,\\\n"
-        "          1/(1+t))\n"
-        "end functions\n"
-    )
-    model_path = tmp_path / "comment_cont_crlf.bngl"
-    model_path.write_bytes(model_text.replace("\n", "\r\n").encode("utf-8"))
-    folder = tmp_path / "stripped"
-    folder.mkdir()
-    bng_file = BNGFile(str(model_path))
-    stripped = Path(bng_file.strip_actions(str(model_path), str(folder))).read_text(
-        encoding="utf-8"
-    )
-
-    assert "   # foo()=if(t<42,0,\\\n" in stripped
-    assert "   foo()=if(t<42,9.899,          1/(1+t))\n" in stripped
-    assert "\r" not in stripped
-    assert bng_file.parsed_actions == []
-
-
 def test_issue14_add_concentration_uncanonicalized_between_phases(tmp_path: Path):
     """Issue #14: addConcentration canonicalizes component order between simulate phases."""
     bngl = tmp_path / "addconc_phases.bngl"
