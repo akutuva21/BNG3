@@ -896,15 +896,8 @@ void System::prepareForSimulation()
 	 * log2 propensity classes (bounded by a constant) and then rejection-samples
 	 * within the chosen class, giving per-event cost independent of the number
 	 * of rules. */
-	/* NFSIM_FIXED_POINT=1 selects the 64-bit fixed-point direct method
-	 * (different random-number use, so trajectories differ from the default). */
-	const char *fixedPointEnv = getenv("NFSIM_FIXED_POINT");
-	const bool fixedPoint = fixedPointEnv != 0 && fixedPointEnv[0] != '\0' &&
-			fixedPointEnv[0] != '0';
 	if (getenv("NFSIM_LOGSEL") != 0)
 		this->selector = new LogClassSelector(allReactions, this);
-	else if (fixedPoint && FixedPointSelector::supports(allReactions))
-		this->selector = new FixedPointSelector(allReactions, this);
 	else
 		this->selector = new DirectSelector(allReactions, this);
 

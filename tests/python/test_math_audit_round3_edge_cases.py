@@ -160,43 +160,7 @@ def test_nfcore_rint_round_half_up_and_short_circuit(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. FixedPointSelector wide propensity range (no uint64 UB above 2^124)
-# ---------------------------------------------------------------------------
-
-
-def test_nfsim_fixed_point_selector_large_propensity(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """FixedPointSelector must scale propensities > 2^124 without uint64 cast UB."""
-    monkeypatch.setenv("NFSIM_FIXED_POINT", "1")
-    bngl = """
-    begin model
-    begin parameters
-        k 1e40
-    end parameters
-    begin molecule types
-        A()
-    end molecule types
-    begin seed species
-        A() 10
-    end seed species
-    begin observables
-        Molecules A_obs A()
-    end observables
-    begin reaction rules
-        A() -> 0 k
-    end reaction rules
-    end model
-    """
-    model = _load_bngl(tmp_path, bngl, "nfsim_fp.bngl")
-    res = model.simulate(method="nfcore", t_end=1e-39, n_steps=2, seed=11)
-    assert np.all(np.isfinite(res.observables["A_obs"]))
-    assert res.observables["A_obs"][-1] == pytest.approx(0.0)
-
-
-# ---------------------------------------------------------------------------
-# 4. bionetgen.scan._scan_values overflow & exact endpoints
+# 3. bionetgen.scan._scan_values overflow & exact endpoints
 # ---------------------------------------------------------------------------
 
 
