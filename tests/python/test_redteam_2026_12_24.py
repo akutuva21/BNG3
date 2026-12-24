@@ -314,3 +314,211 @@ writeCPPfile({t_end=>3,n_steps=>3,stiff=>1,overwrite=>1})
         obs_index=0,
     )
     assert val == pytest.approx(exact_b, rel=1e-3, abs=1e-3)
+
+
+def _exec_pyode(
+    py_path: Path,
+    timepoints: np.ndarray,
+    parameters: np.ndarray | None = None,
+) -> np.ndarray:
+    ns: dict[str, object] = {}
+    exec(compile(py_path.read_text(encoding="utf-8"), str(py_path), "exec"), ns)
+    _, _, obs_out = ns["simulate"](timepoints=timepoints, parameters=parameters)
+    return np.asarray(obs_out, dtype=float)
+
+
+@pytest.mark.parametrize(
+    "counter_expr,expected",
+    [
+        ("time - 0.5", 5.0),
+        ("2.0 * time", 2.5),
+        ("10.0 - time", 5.0),
+        ("k_scale * time - t_shift", 2.5),
+    ],
+)
+@pytest.mark.parametrize("stiff", [1, 0])
+def test_python_export_affine_time_step_tfun_matches_analytical(
+    tmp_path: Path, counter_expr: str, expected: float, stiff: int
+):
+    """Exported Python ODE scripts must split integration at affine time-indexed step-TFUN knots."""
+    bngl = f"""
+begin model
+begin parameters
+  k_scale 2.0
+  t_shift 1.0
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 0
+end seed species
+begin observables
+  Molecules Atot A()
+end observables
+begin functions
+  pulse() = tfun([0.0, 1.0, 1.05, 10.0], [0.0, 100.0, 0.0, 0.0], {counter_expr}, method=>"step")
+end functions
+begin reaction rules
+  0 -> A() pulse()
+end reaction rules
+end model
+generate_network({{overwrite=>1}})
+writeCPYfile({{t_end=>10,n_steps=>10,stiff=>{stiff},atol=>1e-10,rtol=>1e-10,overwrite=>1}})
+"""
+    source = tmp_path / "m.bngl"
+    source.write_text(bngl, encoding="utf-8")
+    bionetgen.load(str(source)).execute()
+    py_path = tmp_path / "m_pyode.py"
+    assert py_path.is_file()
+
+    tp = np.linspace(0.0, 10.0, 11)
+    obs = _exec_pyode(py_path, tp)
+    assert float(obs[-1, 0]) == pytest.approx(expected, rel=1e-4, abs=1e-4)
+
+    if counter_expr == "k_scale * time - t_shift":
+        obs_override = _exec_pyode(py_path, tp, parameters=np.array([4.0, 1.0]))
+        assert float(obs_override[-1, 0]) == pytest.approx(1.25, rel=1e-4, abs=1e-4)
+
+
+def test_python_export_dde_affine_time_step_tfun(tmp_path: Path):
+    """Exported Python DDE scripts must include affine time-indexed step-TFUN knots in breakpoints."""
+    bngl = """
+begin model
+begin parameters
+  k_deg 0.5
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 0
+  B() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin functions
+  pulse() = tfun([0.0, 1.0, 1.05, 10.0], [0.0, 100.0, 0.0, 0.0], time - 0.5, method=>"step")
+end functions
+begin reaction rules
+  0 -> A() pulse()
+  A() -> B() k_deg delay=1.0
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeCPYfile({t_end=>10,n_steps=>10,stiff=>1,atol=>1e-10,rtol=>1e-10,overwrite=>1})
+"""
+    source = tmp_path / "m.bngl"
+    source.write_text(bngl, encoding="utf-8")
+    bionetgen.load(str(source)).execute()
+
+    # Exact closed-form DDE solution for pulse on [1.5, 1.55] of height 100, k_deg=0.5, tau=1.0:
+    # A(1.55) = 200*(1 - exp(-0.025)), A(t) = A(1.55)*exp(-0.5*(t - 1.55)) for t >= 1.55,
+    # B(10) = 5.0 - A(9.0) (all mass leaving A up to t - tau = 9.0 has arrived in B).
+    a_155 = 200.0 * (1.0 - math.exp(-0.025))
+    exact_a10 = a_155 * math.exp(-0.5 * (10.0 - 1.55))
+    exact_b10 = 5.0 - a_155 * math.exp(-0.5 * (9.0 - 1.55))
+
+    py_path = tmp_path / "m_pyode.py"
+    obs = _exec_pyode(py_path, np.linspace(0.0, 10.0, 11))
+    assert float(obs[-1, 0]) == pytest.approx(exact_a10, rel=1e-4, abs=1e-4)
+    assert float(obs[-1, 1]) == pytest.approx(exact_b10, rel=1e-4, abs=1e-4)
+
+
+@pytest.mark.parametrize("stiff", [1, 0])
+def test_python_export_observable_indexed_step_tfun_matches_analytical(
+    tmp_path: Path, stiff: int
+):
+    """Exported Python ODE scripts must localize state-indexed step-TFUN crossings via root events."""
+    bngl = f"""
+begin model
+begin parameters
+  k 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+  B() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin functions
+  pulse() = tfun([0.0, 5.0, 5.1, 20.0], [0.0, 100.0, 0.0, 0.0], Atot, method=>"step")
+end functions
+begin reaction rules
+  A() -> 0 k
+  0 -> B() pulse()
+end reaction rules
+end model
+generate_network({{overwrite=>1}})
+writeCPYfile({{t_end=>3,n_steps=>3,stiff=>{stiff},atol=>1e-10,rtol=>1e-10,overwrite=>1}})
+"""
+    source = tmp_path / "m.bngl"
+    source.write_text(bngl, encoding="utf-8")
+    bionetgen.load(str(source)).execute()
+    py_path = tmp_path / "m_pyode.py"
+
+    exact_b = 100.0 * (math.log(10.0 / 5.0) - math.log(10.0 / 5.1))
+    obs = _exec_pyode(py_path, np.linspace(0.0, 3.0, 4))
+    assert float(obs[-1, 1]) == pytest.approx(exact_b, rel=1e-3, abs=1e-3)
+
+
+def test_python_export_observable_step_tfun_with_hill(tmp_path: Path):
+    """Exported Python ODE scripts combining Hill() and state-indexed step-TFUN must match native ODE."""
+    bngl = """
+begin model
+begin parameters
+  k 1.0
+  Vmax 4.0
+  Kh 5.0
+  nh 2.0
+end parameters
+begin molecule types
+  A()
+  B()
+  C()
+end molecule types
+begin seed species
+  A() 10
+  B() 0
+  C() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+  Molecules Ctot C()
+end observables
+begin functions
+  pulse() = tfun([0.0, 5.0, 5.1, 20.0], [0.0, 100.0, 0.0, 0.0], Atot, method=>"step")
+end functions
+begin reaction rules
+  A() -> 0 k
+  0 -> B() pulse()
+  B() -> C() Hill(Vmax, Kh, nh)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeCPYfile({t_end=>3,n_steps=>3,stiff=>1,atol=>1e-10,rtol=>1e-10,overwrite=>1})
+"""
+    source = tmp_path / "m.bngl"
+    source.write_text(bngl, encoding="utf-8")
+    model = bionetgen.load(str(source))
+    model.execute()
+    ref = model.simulate(method="ode", t_end=3.0, n_steps=3, atol=1e-10, rtol=1e-10)
+
+    py_path = tmp_path / "m_pyode.py"
+    obs = _exec_pyode(py_path, np.linspace(0.0, 3.0, 4))
+    assert float(obs[-1, 1]) == pytest.approx(
+        float(ref.observables["Btot"][-1]), rel=1e-3, abs=1e-3
+    )
+    assert float(obs[-1, 2]) == pytest.approx(
+        float(ref.observables["Ctot"][-1]), rel=1e-3, abs=1e-3
+    )

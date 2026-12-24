@@ -6,6 +6,7 @@
 #include "EnergyExportGuard.hpp"
 #include "NetWriter.hpp"
 #include "TfunReader.hpp"
+#include "TfunStepKnotHelper.hpp"
 #include "engine/DelayedSemanticsGuard.hpp"
 
 #include <sstream>
@@ -116,6 +117,17 @@ std::string sanitizeOutputStem(const std::string& rawName) {
     return clean;
 }
 
+struct PyAffineStepSpec {
+    std::string slopeExpr;
+    std::string offsetExpr;
+    std::vector<double> jumpKnots;
+};
+
+struct PyStateStepRoot {
+    std::string counterExpr;
+    double knotValue = 0.0;
+};
+
 struct PythonExportHelpers {
     bool needMratio = false;
     bool needTfun = false;
@@ -129,7 +141,9 @@ struct PythonExportHelpers {
     bool needRem = false;
     bool needArrhenius = false;
     std::vector<std::size_t> hillSubstrateSpecies;
-    std::vector<double> tfunStepKnots;
+    std::vector<PyAffineStepSpec> tfunAffineStepSpecs;
+    std::vector<PyStateStepRoot> tfunStateStepRoots;
+    std::unordered_set<std::string> timeDependentParams;
     std::filesystem::path modelSourcePath;
     std::filesystem::path tfunBaseDir;
 };
@@ -364,23 +378,24 @@ std::string renderExprToPython(
             throw std::invalid_argument("Python export cannot lower malformed table function");
         }
         helpers.needTfun = true;
+        const std::string counter = renderExprToPython(expr.args().front(), paramIndex, obsIndex, helpers);
         if (expr.tableMethod() == "step") {
-            const auto& counterExpr = expr.args().front();
-            const bool isTimeCounter =
-                (counterExpr.kind() == Kind::Identifier ||
-                 ((counterExpr.kind() == Kind::Function ||
-                   counterExpr.kind() == Kind::ObservableRef) &&
-                  counterExpr.args().empty())) &&
-                (counterExpr.name() == "time" || counterExpr.name() == "t");
-            if (isTimeCounter) {
-                for (std::size_t i = 1; i < xs.size(); ++i) {
-                    if (std::isfinite(xs[i]) && ys[i] != ys[i - 1]) {
-                        helpers.tfunStepKnots.push_back(xs[i]);
+            const auto stepJumps = detail::collectStepJumpKnots(xs, ys);
+            if (!stepJumps.empty()) {
+                if (auto affine = detail::tryExtractAffineTimeCounter(
+                        expr.args().front(), paramIndex, obsIndex, helpers.timeDependentParams)) {
+                    PyAffineStepSpec spec;
+                    spec.slopeExpr = renderExprToPython(affine->slope, paramIndex, obsIndex, helpers);
+                    spec.offsetExpr = renderExprToPython(affine->offset, paramIndex, obsIndex, helpers);
+                    spec.jumpKnots = stepJumps;
+                    helpers.tfunAffineStepSpecs.push_back(std::move(spec));
+                } else {
+                    for (double knotVal : stepJumps) {
+                        helpers.tfunStateStepRoots.push_back({counter, knotVal});
                     }
                 }
             }
         }
-        const std::string counter = renderExprToPython(expr.args().front(), paramIndex, obsIndex, helpers);
         std::ostringstream out;
         out << std::setprecision(17) << "_bng_tfun([";
         for (std::size_t i = 0; i < xs.size(); ++i) {
@@ -546,6 +561,11 @@ std::string PythonExportWriter::write(
     PythonExportHelpers helpers;
     helpers.modelSourcePath = model.getSourcePath();
     helpers.tfunBaseDir = opts.tfunBaseDir;
+    for (const auto& param : model.getParameters().all()) {
+        if (model.getParameters().isTimeDependent(param.getName())) {
+            helpers.timeDependentParams.insert(param.getName());
+        }
+    }
     std::ostringstream pyFuncs;
 
     pyFuncs << "def calc_expressions(parameters, t=0.0):\n";
@@ -923,12 +943,8 @@ std::string PythonExportWriter::write(
         }
     }
 
-    if (!helpers.tfunStepKnots.empty()) {
-        std::sort(helpers.tfunStepKnots.begin(), helpers.tfunStepKnots.end());
-        helpers.tfunStepKnots.erase(
-            std::unique(helpers.tfunStepKnots.begin(), helpers.tfunStepKnots.end()),
-            helpers.tfunStepKnots.end());
-    }
+    const bool hasAffineStepKnots = !helpers.tfunAffineStepSpecs.empty();
+    const bool hasStateStepRoots = !helpers.tfunStateStepRoots.empty();
 
     bool emittedSolveIvpImport = hasDelayedRxns || !opts.stiff;
     if (helpers.needHill) {
@@ -1184,18 +1200,52 @@ std::string PythonExportWriter::write(
            << "        alpha = (0.5 * x - half_lo) / (half_hi - half_lo)\n"
            << "    return (1.0 - alpha) * ys[i] + alpha * ys[lo]\n\n";
     }
-    if (!helpers.tfunStepKnots.empty()) {
+    if (hasAffineStepKnots || hasStateStepRoots) {
         if (!emittedSolveIvpImport) {
             py << "from scipy.integrate import solve_ivp\n\n";
             emittedSolveIvpImport = true;
         }
-        py << "_TFUN_STEP_KNOTS = (";
-        for (std::size_t i = 0; i < helpers.tfunStepKnots.size(); ++i) {
-            py << std::setprecision(17) << helpers.tfunStepKnots[i] << ",";
+    }
+    if (hasAffineStepKnots) {
+        py << "def _calc_tfun_step_knots(expressions, t_start, t_end):\n";
+        py << "    raw = []\n";
+        for (const auto& spec : helpers.tfunAffineStepSpecs) {
+            py << "    _slope = float(" << spec.slopeExpr << ")\n";
+            py << "    _offset = float(" << spec.offsetExpr << ")\n";
+            py << "    if math.isfinite(_slope) and _slope != 0.0 and math.isfinite(_offset):\n";
+            py << std::setprecision(17) << "        for _xk in (";
+            for (std::size_t k = 0; k < spec.jumpKnots.size(); ++k) {
+                py << spec.jumpKnots[k] << ",";
+            }
+            py << "):\n";
+            py << "            _tk = (_xk - _offset) / _slope\n";
+            py << "            if math.isfinite(_tk) and t_start < _tk < t_end:\n";
+            py << "                raw.append(_tk)\n";
         }
-        py << ")\n\n";
+        py << "    raw.sort()\n";
+        py << "    uniq = []\n";
+        py << "    tol = 1e-12 * max(1.0, abs(t_start), abs(t_end))\n";
+        py << "    for _tk in raw:\n";
+        py << "        if not uniq or _tk - uniq[-1] > tol:\n";
+        py << "            uniq.append(_tk)\n";
+        py << "    return uniq\n\n";
     }
     py << pyFuncs.str();
+    if (hasStateStepRoots) {
+        py << std::setprecision(17) << "_STEP_TFUN_ROOT_KNOTS = (";
+        for (const auto& root : helpers.tfunStateStepRoots) {
+            py << root.knotValue << ",";
+        }
+        py << ")\n\n";
+        py << "def _calc_step_tfun_roots(t, species, parameters):\n";
+        py << "    expressions = calc_expressions(parameters, t)\n";
+        py << "    observables = calc_observables(species, expressions)\n";
+        py << "    return (\n";
+        for (const auto& root : helpers.tfunStateStepRoots) {
+            py << std::setprecision(17) << "        float((" << root.counterExpr << ") - (" << root.knotValue << ")),\n";
+        }
+        py << "    )\n\n";
+    }
 
     // ===== dydt / DDE RHS and simulation =====
     if (hasDelayedRxns) {
@@ -1268,7 +1318,7 @@ std::string PythonExportWriter::write(
         py << "\n";
         py << "    return Dspecies\n\n";
 
-        py << "def _dde_breakpoints(t0, t_end, lags):\n";
+        py << "def _dde_breakpoints(t0, t_end, lags" << (hasAffineStepKnots ? ", step_knots=()" : "") << "):\n";
         py << "    \"\"\"Collect exact method-of-steps discontinuity breakpoints and sub-intervals <= min(lags).\"\"\"\n";
         py << "    pos_lags = sorted(set(float(d) for d in lags if d > 0.0))\n";
         py << "    if not pos_lags:\n";
@@ -1276,8 +1326,8 @@ std::string PythonExportWriter::write(
         py << "    min_lag = pos_lags[0]\n";
         py << "    pts = {t0, t_end}\n";
         py << "    frontier = [t0]\n";
-        if (!helpers.tfunStepKnots.empty()) {
-            py << "    for _k in _TFUN_STEP_KNOTS:\n";
+        if (hasAffineStepKnots) {
+            py << "    for _k in step_knots:\n";
             py << "        if t0 + 1e-12 < _k < t_end - 1e-12:\n";
             py << "            if all(abs(_k - existing) > 1e-12 for existing in pts):\n";
             py << "                pts.add(_k)\n";
@@ -1331,13 +1381,18 @@ std::string PythonExportWriter::write(
         py << "                return seg_sol(min(max(t_query, seg_a), seg_b))\n";
         py << "        return segments[-1][2](segments[-1][1])\n\n";
         py << "    if t_end > t0:\n";
-        py << "        knots = _dde_breakpoints(t0, t_end, lags)\n";
+        if (hasAffineStepKnots) {
+            py << "        step_knots = _calc_tfun_step_knots(expressions, t0, t_end)\n";
+            py << "        knots = _dde_breakpoints(t0, t_end, lags, step_knots)\n";
+        } else {
+            py << "        knots = _dde_breakpoints(t0, t_end, lags)\n";
+        }
         py << "        for seg_a, seg_b in zip(knots[:-1], knots[1:]):\n";
         py << "            seg_mid = 0.5 * (seg_a + seg_b)\n";
         py << "            active_lags = [seg_mid >= t0 + float(lag) for lag in lags]\n";
         py << "            sol = solve_ivp(\n";
-        if (!helpers.tfunStepKnots.empty()) {
-            py << "                lambda t, y, _al=active_lags, _sa=seg_a, _sb=seg_b: dydt_dde(math.nextafter(_sb, _sa) if t >= _sb else t, y, history_fn, parameters, lags, _al),\n";
+        if (hasAffineStepKnots) {
+            py << "                lambda t, y, _al=active_lags, _sa=seg_a, _sb=seg_b: dydt_dde(math.nextafter(_sa, _sb) if t <= _sa else (math.nextafter(_sb, _sa) if t >= _sb else t), y, history_fn, parameters, lags, _al),\n";
         } else {
             py << "                lambda t, y, _al=active_lags: dydt_dde(t, y, history_fn, parameters, lags, _al),\n";
         }
@@ -1435,36 +1490,41 @@ std::string PythonExportWriter::write(
         py << "        species_init = np.asarray(species_init, dtype=float).copy()\n";
         py << "\n";
         py << "    # Integrate ODEs\n";
-        if (!helpers.hillSubstrateSpecies.empty()) {
+        const bool hasHillEvents = !helpers.hillSubstrateSpecies.empty();
+        if (hasHillEvents || hasStateStepRoots) {
             const std::string ivpMethod = opts.stiff ? "BDF" : "RK45";
-            const bool hasStepKnots = !helpers.tfunStepKnots.empty();
-            py << "    global _hill_mode_active, _hill_exhausted\n";
+            if (hasHillEvents) {
+                py << "    global _hill_mode_active, _hill_exhausted\n";
+            }
             py << "    species_out = np.zeros((len(timepoints), N_SPECIES))\n";
             py << "    if len(timepoints) > 0:\n";
             py << "        species_out[0, :] = species_init\n";
             py << "    t_curr = float(timepoints[0]) if len(timepoints) > 0 else 0.0\n";
             py << "    t_final = float(timepoints[-1]) if len(timepoints) > 0 else t_curr\n";
             py << "    y_curr = species_init.copy()\n";
-            py << "    _hill_exhausted = {sp for sp in _HILL_SUBSTRATE_SPECIES if y_curr[sp] <= 0.0}\n";
-            py << "    _hill_react_tol = max(1e-12, 10.0 * " << std::scientific << opts.atol << std::defaultfloat << ")\n";
-            py << "    _hill_mode_active = True\n";
-            py << "    def _refresh_hill_exhausted(t_val, y_val):\n";
-            py << "        changed = True\n";
-            py << "        while changed:\n";
-            py << "            changed = False\n";
-            py << "            for sp in list(_hill_exhausted):\n";
-            py << "                if y_val[sp] > 0.0:\n";
-            py << "                    _hill_exhausted.discard(sp)\n";
-            py << "                    changed = True\n";
-            py << "                    continue\n";
-            py << "                _hill_exhausted.discard(sp)\n";
-            py << "                if dydt(y_val, t_val, parameters)[sp] > 0.0:\n";
-            py << "                    changed = True\n";
-            py << "                else:\n";
-            py << "                    _hill_exhausted.add(sp)\n";
+            if (hasHillEvents) {
+                py << "    _hill_exhausted = {sp for sp in _HILL_SUBSTRATE_SPECIES if y_curr[sp] <= 0.0}\n";
+                py << "    _hill_react_tol = max(1e-12, 10.0 * " << std::scientific << opts.atol << std::defaultfloat << ")\n";
+                py << "    _hill_mode_active = True\n";
+                py << "    def _refresh_hill_exhausted(t_val, y_val):\n";
+                py << "        changed = True\n";
+                py << "        while changed:\n";
+                py << "            changed = False\n";
+                py << "            for sp in list(_hill_exhausted):\n";
+                py << "                if y_val[sp] > 0.0:\n";
+                py << "                    _hill_exhausted.discard(sp)\n";
+                py << "                    changed = True\n";
+                py << "                    continue\n";
+                py << "                _hill_exhausted.discard(sp)\n";
+                py << "                if dydt(y_val, t_val, parameters)[sp] > 0.0:\n";
+                py << "                    changed = True\n";
+                py << "                else:\n";
+                py << "                    _hill_exhausted.add(sp)\n";
+            }
             py << "    try:\n";
-            if (hasStepKnots) {
-                py << "        seg_knots = [t_curr] + [k for k in _TFUN_STEP_KNOTS if t_curr < k < t_final] + ([t_final] if t_final > t_curr else [])\n";
+            if (hasAffineStepKnots) {
+                py << "        _init_exprs = calc_expressions(parameters, t_curr)\n";
+                py << "        seg_knots = [t_curr] + _calc_tfun_step_knots(_init_exprs, t_curr, t_final) + ([t_final] if t_final > t_curr else [])\n";
             } else {
                 py << "        seg_knots = [t_curr, t_final] if t_final > t_curr else [t_curr]\n";
             }
@@ -1480,33 +1540,44 @@ std::string PythonExportWriter::write(
             py << "            seg_pos = 0\n";
             py << "            t_curr = seg_a\n";
             py << "            while t_curr < seg_b:\n";
-            py << "                _refresh_hill_exhausted(t_curr, y_curr)\n";
+            if (hasHillEvents) {
+                py << "                _t_check = math.nextafter(seg_a, seg_b) if (t_curr <= seg_a and seg_b > seg_a) else t_curr\n";
+                py << "                _refresh_hill_exhausted(_t_check, y_curr)\n";
+            }
             py << "                active_events = []\n";
-            py << "                active_sp = []\n";
-            py << "                active_kind = []\n";
-            py << "                for sp in _HILL_SUBSTRATE_SPECIES:\n";
-            py << "                    if sp not in _hill_exhausted:\n";
-            py << "                        def _ev(t, y, _sp=sp):\n";
-            py << "                            return y[_sp]\n";
-            py << "                        _ev.terminal = True\n";
-            py << "                        _ev.direction = -1\n";
-            py << "                        active_events.append(_ev)\n";
-            py << "                        active_sp.append(sp)\n";
-            py << "                        active_kind.append(-1)\n";
-            py << "                    else:\n";
-            py << "                        def _ev_pos(t, y, _sp=sp, _tol=_hill_react_tol):\n";
-            py << "                            return y[_sp] - _tol\n";
-            py << "                        _ev_pos.terminal = True\n";
-            py << "                        _ev_pos.direction = 1\n";
-            py << "                        active_events.append(_ev_pos)\n";
-            py << "                        active_sp.append(sp)\n";
-            py << "                        active_kind.append(1)\n";
+            py << "                active_tag = []\n";
+            if (hasHillEvents) {
+                py << "                for sp in _HILL_SUBSTRATE_SPECIES:\n";
+                py << "                    if sp not in _hill_exhausted:\n";
+                py << "                        def _ev(t, y, _sp=sp):\n";
+                py << "                            return y[_sp]\n";
+                py << "                        _ev.terminal = True\n";
+                py << "                        _ev.direction = -1\n";
+                py << "                        active_events.append(_ev)\n";
+                py << "                        active_tag.append(('hill', sp, -1))\n";
+                py << "                    else:\n";
+                py << "                        def _ev_pos(t, y, _sp=sp, _tol=_hill_react_tol):\n";
+                py << "                            return y[_sp] - _tol\n";
+                py << "                        _ev_pos.terminal = True\n";
+                py << "                        _ev_pos.direction = 1\n";
+                py << "                        active_events.append(_ev_pos)\n";
+                py << "                        active_tag.append(('hill', sp, 1))\n";
+            }
+            if (hasStateStepRoots) {
+                py << "                for _ri in range(len(_STEP_TFUN_ROOT_KNOTS)):\n";
+                py << "                    def _ev_tfun(t, y, _idx=_ri):\n";
+                py << "                        return _calc_step_tfun_roots(t, y, parameters)[_idx]\n";
+                py << "                    _ev_tfun.terminal = True\n";
+                py << "                    _ev_tfun.direction = 0\n";
+                py << "                    active_events.append(_ev_tfun)\n";
+                py << "                    active_tag.append(('tfun', _ri, 0))\n";
+            }
             py << "                rem_eval = seg_eval[seg_pos:]\n";
             py << "                rem_indices = seg_indices[seg_pos:]\n";
             py << "                t_eval_arg = rem_eval + ([seg_b] if (not rem_eval or rem_eval[-1] < seg_b) else [])\n";
             py << "                sol = solve_ivp(\n";
-            if (hasStepKnots) {
-                py << "                    lambda t, y, _sa=seg_a, _sb=seg_b: dydt(y, math.nextafter(_sb, _sa) if t >= _sb else t, parameters),\n";
+            if (hasAffineStepKnots) {
+                py << "                    lambda t, y, _sa=seg_a, _sb=seg_b: dydt(y, math.nextafter(_sa, _sb) if t <= _sa else (math.nextafter(_sb, _sa) if t >= _sb else t), parameters),\n";
             } else {
                 py << "                    lambda t, y: dydt(y, t, parameters),\n";
             }
@@ -1533,7 +1604,7 @@ std::string PythonExportWriter::write(
             py << "                if sol.status == 1:\n";
             py << "                    t_ev = None\n";
             py << "                    y_ev = None\n";
-            py << "                    for ev_i, sp in enumerate(active_sp):\n";
+            py << "                    for ev_i in range(len(active_tag)):\n";
             py << "                        if len(sol.t_events[ev_i]) > 0:\n";
             py << "                            t_cand = float(sol.t_events[ev_i][0])\n";
             py << "                            if t_ev is None or t_cand < t_ev:\n";
@@ -1542,15 +1613,47 @@ std::string PythonExportWriter::write(
             py << "                    if t_ev is None or y_ev is None:\n";
             py << "                        raise RuntimeError('ODE integration failed: unexpected terminal event')\n";
             py << "                    ev_tol = 1e-12 * max(1.0, abs(t_ev))\n";
-            py << "                    for ev_i, sp in enumerate(active_sp):\n";
+            py << "                    hit_tfun_indices = []\n";
+            py << "                    for ev_i, (ev_kind, ev_target, ev_dir) in enumerate(active_tag):\n";
             py << "                        hit = len(sol.t_events[ev_i]) > 0 and abs(float(sol.t_events[ev_i][0]) - t_ev) <= ev_tol\n";
-            py << "                        if active_kind[ev_i] < 0 and (hit or y_ev[sp] <= 0.0):\n";
-            py << "                            y_ev[sp] = 0.0\n";
-            py << "                            _hill_exhausted.add(sp)\n";
-            py << "                        elif active_kind[ev_i] > 0 and hit:\n";
-            py << "                            _hill_exhausted.discard(sp)\n";
+            if (hasHillEvents) {
+                py << "                        if ev_kind == 'hill':\n";
+                py << "                            if ev_dir < 0 and (hit or y_ev[ev_target] <= 0.0):\n";
+                py << "                                y_ev[ev_target] = 0.0\n";
+                py << "                                _hill_exhausted.add(ev_target)\n";
+                py << "                            elif ev_dir > 0 and hit:\n";
+                py << "                                _hill_exhausted.discard(ev_target)\n";
+            }
+            if (hasStateStepRoots) {
+                py << "                        if ev_kind == 'tfun' and hit:\n";
+                py << "                            hit_tfun_indices.append(ev_target)\n";
+            }
             py << "                    t_curr = t_ev\n";
             py << "                    y_curr = y_ev\n";
+            if (hasStateStepRoots) {
+                py << "                    if hit_tfun_indices and t_curr < seg_b:\n";
+                py << "                        _t_rem = seg_b - t_curr\n";
+                py << "                        _dy = dydt(y_curr, t_curr, parameters)\n";
+                py << "                        _g0 = _calc_step_tfun_roots(t_curr, y_curr, parameters)\n";
+                py << "                        _h_probe = min(1e-8 * max(1.0, abs(t_curr)), 0.25 * _t_rem)\n";
+                py << "                        _g1 = _calc_step_tfun_roots(t_curr + _h_probe, y_curr + _h_probe * _dy, parameters)\n";
+                py << "                        _dt_nudge = 1e-12 * max(1.0, abs(t_curr))\n";
+                py << "                        if _h_probe > 0.0:\n";
+                py << "                            for _ri in hit_tfun_indices:\n";
+                py << "                                _dg_dt = (_g1[_ri] - _g0[_ri]) / _h_probe\n";
+                py << "                                if math.isfinite(_dg_dt) and abs(_dg_dt) > 1e-15:\n";
+                py << "                                    _need = (abs(_g0[_ri]) + 1e-10 * max(1.0, abs(_STEP_TFUN_ROOT_KNOTS[_ri]))) / abs(_dg_dt)\n";
+                py << "                                    if math.isfinite(_need) and _need > _dt_nudge:\n";
+                py << "                                        _dt_nudge = _need\n";
+                py << "                        _dt_nudge = min(_dt_nudge, 1e-7 * max(1.0, abs(t_curr)), _t_rem)\n";
+                py << "                        y_curr = y_curr + _dt_nudge * _dy\n";
+                if (hasHillEvents) {
+                    py << "                        for _sp in _hill_exhausted:\n";
+                    py << "                            if y_curr[_sp] < 0.0:\n";
+                    py << "                                y_curr[_sp] = 0.0\n";
+                }
+                py << "                        t_curr = t_curr + _dt_nudge\n";
+            }
             py << "                    while seg_pos < len(seg_indices) and seg_eval[seg_pos] <= t_curr:\n";
             py << "                        species_out[seg_indices[seg_pos], :] = y_curr\n";
             py << "                        seg_pos += 1\n";
@@ -1560,9 +1663,13 @@ std::string PythonExportWriter::write(
             py << "                    t_curr = seg_b\n";
             py << "                    break\n";
             py << "    finally:\n";
-            py << "        _hill_mode_active = False\n";
-            py << "        _hill_exhausted = set()\n";
-        } else if (!helpers.tfunStepKnots.empty()) {
+            if (hasHillEvents) {
+                py << "        _hill_mode_active = False\n";
+                py << "        _hill_exhausted = set()\n";
+            } else {
+                py << "        pass\n";
+            }
+        } else if (hasAffineStepKnots) {
             const std::string ivpMethod = opts.stiff ? "BDF" : "RK45";
             py << "    species_out = np.zeros((len(timepoints), N_SPECIES))\n";
             py << "    if len(timepoints) > 0:\n";
@@ -1570,7 +1677,8 @@ std::string PythonExportWriter::write(
             py << "    t_curr = float(timepoints[0]) if len(timepoints) > 0 else 0.0\n";
             py << "    t_final = float(timepoints[-1]) if len(timepoints) > 0 else t_curr\n";
             py << "    y_curr = species_init.copy()\n";
-            py << "    seg_knots = [t_curr] + [k for k in _TFUN_STEP_KNOTS if t_curr < k < t_final] + ([t_final] if t_final > t_curr else [])\n";
+            py << "    _init_exprs = calc_expressions(parameters, t_curr)\n";
+            py << "    seg_knots = [t_curr] + _calc_tfun_step_knots(_init_exprs, t_curr, t_final) + ([t_final] if t_final > t_curr else [])\n";
             py << "    idx = 1\n";
             py << "    n_times = len(timepoints)\n";
             py << "    for seg_a, seg_b in zip(seg_knots[:-1], seg_knots[1:]):\n";
@@ -1582,7 +1690,7 @@ std::string PythonExportWriter::write(
             py << "            idx += 1\n";
             py << "        t_eval_arg = seg_eval + ([seg_b] if (not seg_eval or seg_eval[-1] < seg_b) else [])\n";
             py << "        sol = solve_ivp(\n";
-            py << "            lambda t, y, _sa=seg_a, _sb=seg_b: dydt(y, math.nextafter(_sb, _sa) if t >= _sb else t, parameters),\n";
+            py << "            lambda t, y, _sa=seg_a, _sb=seg_b: dydt(y, math.nextafter(_sa, _sb) if t <= _sa else (math.nextafter(_sb, _sa) if t >= _sb else t), parameters),\n";
             py << "            (seg_a, seg_b),\n";
             py << "            y_curr,\n";
             py << "            method='" << ivpMethod << "',\n";
