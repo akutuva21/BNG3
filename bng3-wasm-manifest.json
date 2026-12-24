@@ -1,0 +1,83 @@
+{
+  "schema_version": "1.0.0",
+  "bng3_version": "3.0.0a1",
+  "bng3_commit": "1e777d78a9332f9f5cb18f718b7e2dcfcb46922a",
+  "abi_version": 65536,
+  "emsdk_version": "6.0.10",
+  "ci_emsdk_pin": "6.0.10",
+  "sundials_tag": "v7.6.0",
+  "antlr4_version": "4.13.2",
+  "built_at": "2026-12-24T22:37:26.657Z",
+  "modules": {
+    "bng3_finite": {
+      "js": {
+        "path": "bng3_finite.mjs",
+        "sha256": "6141261f2fa21633b963fda3467ecc3cc6f9d4bc9eaaa6c95b7f602ead937cc4",
+        "bytes": 6401,
+        "gzip_bytes": 3061
+      },
+      "wasm": {
+        "path": "bng3_finite.wasm",
+        "sha256": "552b72bd93854a55d58b9900ced28795cd167bc2a1061bc918f248470b3be4ca",
+        "bytes": 2406751,
+        "gzip_bytes": 918825
+      },
+      "capabilities": [
+        "hello",
+        "session_open",
+        "session_validate",
+        "session_update",
+        "session_generate_network",
+        "session_run_actions",
+        "session_resume",
+        "session_parameter_scan",
+        "session_eval_observable",
+        "session_export_text"
+      ],
+      "initial_memory": 4194304,
+      "maximum_memory": 268435456
+    },
+    "bng3_nf": {
+      "js": {
+        "path": "bng3_nf.mjs",
+        "sha256": "8e347cffc32ccb0a07e8fa3e28286486da4a63a78179f1c0887828cdb3e1683f",
+        "bytes": 6361,
+        "gzip_bytes": 3053
+      },
+      "wasm": {
+        "path": "bng3_nf.wasm",
+        "sha256": "e12d9df908a0e63e5f2071d42032a0109a6364c08977971ed03673c8eec2e630",
+        "bytes": 1976296,
+        "gzip_bytes": 763424
+      },
+      "capabilities": [
+        "hello",
+        "nf_run"
+      ],
+      "initial_memory": 4194304,
+      "maximum_memory": 536870912
+    },
+    "bng3_interchange": {
+      "js": {
+        "path": "bng3_interchange.mjs",
+        "sha256": "88d2702683bfa0f493403fb6ea2bcb1504c18bccc402d1575fa80934108adbe7",
+        "bytes": 6371,
+        "gzip_bytes": 3051
+      },
+      "wasm": {
+        "path": "bng3_interchange.wasm",
+        "sha256": "c0d4f9080c1a2083927dc323c6aba0e5e56463b4bd38323219046c846eeedded",
+        "bytes": 4758153,
+        "gzip_bytes": 1832219
+      },
+      "capabilities": [
+        "hello",
+        "sbml_to_bngl",
+        "bngl_to_export",
+        "analyze"
+      ],
+      "initial_memory": 4194304,
+      "maximum_memory": 268435456
+    }
+  }
+}
