@@ -7477,7 +7477,7 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
     bool anyArrSlotCached = false;
 
     // Per-slot radius-bounded / complex-epoch rate cache and exact local-observable tuple
-    // cache for SingleNodePerMatch pure local-function rules (e.g. lattice local functions).
+    // cache for SingleNodePerMatch pure local function rules (e.g. lattice local functions).
     struct LocalTupleCacheSlot {
         std::array<std::uint64_t, 8> valBits{};
         double weight{0.0};

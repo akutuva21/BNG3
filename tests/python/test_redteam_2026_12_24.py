@@ -12,8 +12,8 @@ import pytest
 from _extdep import require_extension
 
 require_extension()
-import bionetgen
-import _bionetgen_cpp as _cpp
+import bionetgen  # noqa: E402
+from bionetgen import _bionetgen_cpp as _cpp  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
