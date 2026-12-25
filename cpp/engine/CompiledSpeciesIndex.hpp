@@ -1063,6 +1063,12 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
     if (!sp.valid || sp.hasPolyvalent || sp.mols.empty()) return false;
     const std::size_t M = sp.mols.size();
     if (M == 1) {
+        if (!sp.bonds.empty()) {
+            const std::uint16_t rank0 = 0;
+            emitDiscreteCanonKey(sp, &rank0, sc, out.words);
+            out.hash = hashCanonWords(out.words);
+            return true;
+        }
         const auto& m = sp.mols[0];
         const std::size_t needed = 5 + m.siteCount;
         out.words.resize(needed);
