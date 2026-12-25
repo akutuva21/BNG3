@@ -390,3 +390,51 @@ end model
         overrides={"clockCoef": 3.0},
     )
     _run("k time", "k", math.exp(-0.25), overrides={"k": 0.25})
+
+
+@pytest.mark.parametrize(
+    "volume",
+    [
+        "(+r)^3",
+        "max(1, min(3, abs(-r), 4))^3",
+        "sqrt(r^6)",
+        "exp(3 * ln(r))",
+        "10^(3 * log10(r))",
+        "r^3 * (sin(pi/2) + cos(0) - tan(0)) / 2",
+    ],
+)
+def test_text_compartment_volume_scales_and_gradients(volume):
+    # A snapshot with only volume text must still scale synthesis by V and
+    # bimolecular association by 1/V. Locally each expression is V = r^3.
+    data = {
+        "snapshot": {"parameters": [{"id": 0, "name": "r"}]},
+        "compartment_dims": {"cell": 3},
+        "compartment_volume_expressions": {"cell": volume},
+        "compartment_nominal_volumes": {"cell": 1.0},
+        "species_compartments": ["cell", "cell"],
+    }
+
+    def scales(radius):
+        return jax.numpy.stack(
+            jax_ode._compute_dynamic_volume_scales_jax(
+                data,
+                [radius],
+                reactant_offsets=np.array([0, 0, 2]),
+                reactant_species=np.array([0, 1]),
+                product_offsets=np.array([0, 1, 1]),
+                product_species=np.array([0]),
+                n_reactions=2,
+                dtype=radius.dtype,
+            )
+        )
+
+    radius = jax.numpy.asarray(2.0)
+    values, derivatives = jax.jvp(scales, (radius,), (jax.numpy.ones_like(radius),))
+    np.testing.assert_allclose(values, [8.0, 1 / 8], rtol=1e-6)
+    np.testing.assert_allclose(derivatives, [12.0, -3 / 16], rtol=1e-6)
+
+
+@pytest.mark.parametrize("volume", ["missing + 1", "sqrt(r, 1)", "unknown(r)"])
+def test_text_compartment_volume_rejects_unresolved_expressions(volume):
+    with pytest.raises(ValueError, match="compartment volume expression"):
+        jax_ode._eval_text_expr_jax(volume, {"r": 2.0}, jax.numpy.float32)

@@ -1126,3 +1126,42 @@ end model
 """)
     with pytest.raises(EqualityUndecided):
         semantic_equal(with_units, without_units)
+
+
+@pytest.mark.parametrize(
+    "rate, equivalent",
+    [
+        ("duration^(-1)", True),
+        ("1/duration", True),
+        ("k_alias", True),
+        ("(k^2)*duration", True),
+        ("(2*k-k)^(+1)", True),
+        ("-(-k)", True),
+        ("(k+k)/2", True),
+        ("(1/duration)+k", False),
+        ("k/2", False),
+    ],
+)
+def test_composite_rate_units_against_inverse_seconds(rate, equivalent):
+    # The lifetime is two minutes, so the per-molecule hazard is 1/120 per second.
+    def decay(expr):
+        return M(f"""begin model
+begin parameters
+  duration 2 [min]
+  k_alias 1/duration
+  k 0.5 [1/min]
+  srate 1 [1/s]
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+end seed species
+begin reaction rules
+  A() -> B() {expr}
+end reaction rules
+end model""")
+
+    assert semantic_equal(decay(rate), decay("srate/120")) is equivalent
