@@ -2593,7 +2593,11 @@ private:
     static std::vector<PatIso> enumeratePatternIsos(const CompiledPat& a,
                                                     const CompiledPat& b) {
         std::vector<PatIso> result;
-        if (a.mols.size() != b.mols.size() || a.molTypeMask != b.molTypeMask) return result;
+        if (a.outerCompId != b.outerCompId ||
+            a.outerCompIsPrefix != b.outerCompIsPrefix ||
+            a.mols.size() != b.mols.size() || a.molTypeMask != b.molTypeMask) {
+            return result;
+        }
         const std::size_t M = a.mols.size();
         if (M > 12) return result;  // guard combinatorics; fall back cleanly if huge
         std::vector<std::uint8_t> usedMol(M, 0);
@@ -2774,7 +2778,9 @@ private:
                     // Confirm exact identity-style correspondence between pattern 0 and 1
                     // (same rxnCenterSites and same molecule/site ordering) so embeddings of
                     // pattern 0 can be reused directly for pattern 1 in the half-loop.
-                    if (reactants_[0].mols.size() == reactants_[1].mols.size() &&
+                    if (reactants_[0].outerCompId == reactants_[1].outerCompId &&
+                        reactants_[0].outerCompIsPrefix == reactants_[1].outerCompIsPrefix &&
+                        reactants_[0].mols.size() == reactants_[1].mols.size() &&
                         reactants_[0].rxnCenterSites == reactants_[1].rxnCenterSites) {
                         bool sameOrder = true;
                         for (std::size_t m = 0; m < reactants_[0].mols.size() && sameOrder; ++m) {
