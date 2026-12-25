@@ -3128,4 +3128,87 @@ end model
         CHECK(ringNet.species.size() == 14);
         CHECK(ringNet.reactions.size() == 26);
     }
+
+    SECTION("Canonical-slot matching, direct detached-leaf catalysis, and single-BFS non-leaf split") {
+        // Exercises:
+        //  (1) O(1) canonical-slot match vs non-canonical seed site order fallback
+        //  (2) Zero-copy splitDetachedLeafDeletingBond with ChangeState on both leaf and rest
+        //  (3) Single-BFS splitComponentsReuse(outMolComp) for 2+2 non-leaf dissociation
+        auto modelCanon = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+  kcat 2.0
+  koff 0.5
+end parameters
+begin molecule types
+  E(s~off~on)
+  S(p1~u~p,p2~u~p)
+  A(x,y)
+  B(x)
+end molecule types
+begin seed species
+  E(s~off!1).S(p1~u!1,p2~u!2).E(s~off!2) 10
+  A(x!1,y!2).B(x!1).A(x!3,y!2).B(x!3) 5
+end seed species
+begin reaction rules
+  # Leaf unbinding with simultaneous state change on BOTH detached leaf E and hub S
+  cat: E(s~off!1).S(p1~u!1) -> E(s~on) + S(p1~p) kcat
+  # Non-leaf 2-mol + 2-mol dissociation (tests single-BFS outMolComp ordering)
+  split22: A(y!1).A(y!1) -> A(y) + A(y) koff
+end reaction rules
+end model
+)");
+        REQUIRE(modelCanon != nullptr);
+        const auto netCanon = engine::NetworkGenerator(*modelCanon).generateNative(10);
+
+        // Identical model with reversed seed site order (forces non-canonical fallback path)
+        auto modelNonCanon = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+  kcat 2.0
+  koff 0.5
+end parameters
+begin molecule types
+  E(s~off~on)
+  S(p1~u~p,p2~u~p)
+  A(x,y)
+  B(x)
+end molecule types
+begin seed species
+  E(s~off!1).S(p2~u!2,p1~u!1).E(s~off!2) 10
+  A(y!2,x!1).B(x!1).A(y!2,x!3).B(x!3) 5
+end seed species
+begin reaction rules
+  cat: E(s~off!1).S(p1~u!1) -> E(s~on) + S(p1~p) kcat
+  split22: A(y!1).A(y!1) -> A(y) + A(y) koff
+end reaction rules
+end model
+)");
+        REQUIRE(modelNonCanon != nullptr);
+        const auto netNonCanon = engine::NetworkGenerator(*modelNonCanon).generateNative(10);
+
+        // Expected species: 2 seeds + E(s~on) + E(s~off!2).S(p1~p,p2~u!2) + A(x!1,y).B(x!1) = 5
+        REQUIRE(netCanon.species.size() == 5);
+        REQUIRE(netCanon.reactions.size() == 2);
+        CHECK(netNonCanon.species.size() == netCanon.species.size());
+        CHECK(netNonCanon.reactions.size() == netCanon.reactions.size());
+        // split22 has symmetric products A.B + A.B (same species index); cat has 2 distinct products.
+        bool foundSplit22 = false;
+        bool foundCat = false;
+        for (const auto& rxn : netCanon.reactions.all()) {
+            if (rxn.getRateLaw() == "koff") {
+                REQUIRE(rxn.getProducts().size() == 2);
+                CHECK(rxn.getProducts()[0] == rxn.getProducts()[1]);
+                foundSplit22 = true;
+            } else if (rxn.getRateLaw() == "kcat") {
+                REQUIRE(rxn.getProducts().size() == 2);
+                CHECK(rxn.getProducts()[0] != rxn.getProducts()[1]);
+                foundCat = true;
+            }
+        }
+        CHECK(foundSplit22);
+        CHECK(foundCat);
+    }
 }
