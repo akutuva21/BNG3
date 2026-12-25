@@ -459,3 +459,52 @@ def test_jax_ssa_trajectory_moments_match_native_reference():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize("count, rate", [(0, "1e35"), (1000, "1e32")])
+def test_jax_ssa_waiting_time_guard_uses_total_propensity(count, rate):
+    jax = pytest.importorskip("jax")
+    model = cpp.parse_string(f"""begin model
+begin molecule types
+A()
+end molecule types
+begin seed species
+A() {count}
+end seed species
+begin observables
+Molecules CountA A()
+end observables
+begin reaction rules
+A() -> 0 {rate}
+end reaction rules
+end model""")
+    with jax.enable_x64(False):
+        if count == 0:
+            result = jax_ssa.simulate(model, batch_size=1, t_end=1.0, n_steps=1)
+            assert result["total_events"] == 0
+            np.testing.assert_array_equal(result["final_species"], [[0]])
+        else:
+            # k is representable, but 1/(k*N) = 1e-35 trips the float32 guard.
+            with pytest.raises(OverflowError, match="waiting-time"):
+                jax_ssa.simulate(model, batch_size=1, t_end=1.0, n_steps=1, max_steps=2)
+
+
+@pytest.mark.parametrize(
+    "t_end, n_steps, diagnostic",
+    [(1e-39, 1, "t_end"), (2e-38, 2, "step size")],
+)
+def test_jax_ssa_rejects_subnormal_float32_clocks(t_end, n_steps, diagnostic):
+    jax = pytest.importorskip("jax")
+    model = cpp.parse_string("""begin model
+begin molecule types
+A()
+end molecule types
+begin seed species
+A() 1
+end seed species
+begin reaction rules
+A() -> 0 1
+end reaction rules
+end model""")
+    with jax.enable_x64(False), pytest.raises(OverflowError, match=diagnostic):
+        jax_ssa.simulate(model, batch_size=1, t_end=t_end, n_steps=n_steps)
