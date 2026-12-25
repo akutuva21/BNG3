@@ -353,3 +353,177 @@ end model
         CHECK_THROWS_AS(simulator.simulate(options, config), std::runtime_error);
     }
 }
+
+TEST_CASE("PLA fast exact samplers preserve distribution moments across regimes", "[PlaSimulator][Samplers]") {
+    std::mt19937_64 rng(20261224ULL);
+    PlaFastNormal norm;
+
+    SECTION("Standard normal mean and variance") {
+        constexpr int N = 40000;
+        double sum = 0.0;
+        double sumSq = 0.0;
+        for (int i = 0; i < N; ++i) {
+            const double z = norm(rng);
+            REQUIRE(std::isfinite(z));
+            sum += z;
+            sumSq += z * z;
+        }
+        const double mean = sum / N;
+        const double var = (sumSq - N * mean * mean) / (N - 1);
+        CHECK(std::abs(mean) < 0.025);
+        CHECK(std::abs(var - 1.0) < 0.035);
+    }
+
+    SECTION("Poisson inverse-CDF and Hormann PTRS mean and variance") {
+        const double lambdas[] = {0.5, 4.0, 9.9, 10.0, 25.0, 250.0};
+        constexpr int N = 30000;
+        for (const double lam : lambdas) {
+            double sum = 0.0;
+            double sumSq = 0.0;
+            for (int i = 0; i < N; ++i) {
+                const double k = plaFastPoisson(lam, rng, norm);
+                REQUIRE(k >= 0.0);
+                REQUIRE(k == std::floor(k));
+                sum += k;
+                sumSq += k * k;
+            }
+            const double mean = sum / N;
+            const double var = (sumSq - N * mean * mean) / (N - 1);
+            const double seMean = std::sqrt(lam / N);
+            CHECK(std::abs(mean - lam) <= 4.5 * seMean);
+            CHECK(std::abs(var - lam) <= 0.06 * lam + 0.05);
+        }
+    }
+
+    SECTION("Binomial small-mean inverse-CDF symmetry and moments") {
+        const std::pair<double, double> cases[] = {{20.0, 0.25}, {20.0, 0.75}, {50.0, 0.1}, {50.0, 0.9}};
+        constexpr int N = 25000;
+        for (const auto& [n, p] : cases) {
+            double sum = 0.0;
+            double sumSq = 0.0;
+            for (int i = 0; i < N; ++i) {
+                const double k = plaFastBinomial(n, p, rng, norm);
+                REQUIRE(k >= 0.0);
+                REQUIRE(k <= n);
+                REQUIRE(k == std::floor(k));
+                sum += k;
+                sumSq += k * k;
+            }
+            const double expMean = n * p;
+            const double expVar = n * p * (1.0 - p);
+            const double mean = sum / N;
+            const double var = (sumSq - N * mean * mean) / (N - 1);
+            CHECK(std::abs(mean - expMean) <= 4.5 * std::sqrt(expVar / N));
+            CHECK(std::abs(var - expVar) <= 0.08 * expVar + 0.05);
+        }
+    }
+}
+
+TEST_CASE("PLA large-network lazy Anderson heap and incremental mu/sigma preserve mass and accuracy",
+          "[PlaSimulator][LazyHeap]") {
+    // 140-reaction reversible chain (>128 reactions -> activates useEsHeap) with
+    // multiscale populations spanning ExactStochastic, Poisson, and Langevin.
+    std::ostringstream ss;
+    ss << "begin model\nbegin parameters\n  kf 2.0\n  kr 1.0\n  ks 0.02\nend parameters\n"
+       << "begin molecule types\n";
+    for (int i = 0; i < 71; ++i) ss << "  M" << i << "()\n";
+    ss << "end molecule types\nbegin seed species\n";
+    for (int i = 0; i < 20; ++i) ss << "  M" << i << "() 1000\n";
+    for (int i = 20; i < 71; ++i) ss << "  M" << i << "() 5\n";
+    ss << "end seed species\nbegin observables\n"
+       << "  Molecules Fast0 M0()\n  Molecules Slow70 M70()\nend observables\n"
+       << "begin reaction rules\n";
+    for (int i = 0; i < 19; ++i) {
+        ss << "  M" << i << "() <-> M" << (i + 1) << "() kf, kr\n";
+    }
+    for (int i = 20; i < 70; ++i) {
+        ss << "  M" << i << "() <-> M" << (i + 1) << "() ks, ks\n";
+    }
+    ss << "end reaction rules\nend model\n";
+
+    auto model = bng::parser::parseModel(ss.str());
+    REQUIRE(model != nullptr);
+    NetworkGenerator generator(*model);
+    const auto network = generator.generateNative();
+    REQUIRE(network.reactions.size() == 138);
+
+    PlaSimulator simulator(*model, network);
+    OdeOptions opts;
+    opts.method = "pla";
+    opts.tEnd = 1.0;
+    opts.nSteps = 10;
+    opts.seed = 42;
+    const PlaConfig cfg = PlaConfig::parse("fEuler|post-eps:sb|eps=0.03");
+    const auto res = simulator.simulate(opts, cfg);
+    REQUIRE(res.concentrations.size() == 11);
+
+    // Exact mass conservation in both fast and slow closed subnetworks.
+    for (const auto& conc : res.concentrations) {
+        double fastSum = 0.0;
+        double slowSum = 0.0;
+        for (int i = 0; i < 20; ++i) {
+            REQUIRE(conc[i] >= 0.0);
+            fastSum += conc[i];
+        }
+        for (int i = 20; i < 71; ++i) {
+            REQUIRE(conc[i] >= 0.0);
+            slowSum += conc[i];
+        }
+        CHECK_THAT(fastSum, Catch::Matchers::WithinAbs(20000.0, 1e-6));
+        CHECK_THAT(slowSum, Catch::Matchers::WithinAbs(255.0, 1e-6));
+    }
+
+    // Reproducibility with same seed
+    const auto res2 = simulator.simulate(opts, cfg);
+    CHECK(res.concentrations == res2.concentrations);
+}
+
+TEST_CASE("PLA compiled functional VM matches analytical nonlinear steady state",
+          "[PlaSimulator][FunctionalVm]") {
+    auto model = bng::parser::parseModel(R"BNGL(
+begin model
+begin parameters
+  vmax 200.0
+  Km 50.0
+  kdeg 1.0
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 50
+end seed species
+begin observables
+  Molecules Atot A()
+end observables
+begin functions
+  prod_rate() = vmax * Atot / (Km + Atot)
+end functions
+begin reaction rules
+  0 -> A() prod_rate()
+  A() -> 0 kdeg
+end reaction rules
+end model
+)BNGL");
+    REQUIRE(model != nullptr);
+    NetworkGenerator generator(*model);
+    const auto network = generator.generateNative();
+    PlaSimulator simulator(*model, network);
+
+    // Steady state: vmax * A / (Km + A) = kdeg * A => A* = vmax/kdeg - Km = 150.
+    OdeOptions opts;
+    opts.method = "pla";
+    opts.tEnd = 15.0;
+    opts.nSteps = 10;
+    const PlaConfig cfg = PlaConfig::parse("fEuler|pre-neg:sb|eps=0.03");
+    double sum = 0.0;
+    constexpr int nRuns = 30;
+    for (int s = 1; s <= nRuns; ++s) {
+        opts.seed = static_cast<unsigned int>(700 + s);
+        const auto res = simulator.simulate(opts, cfg);
+        sum += res.observables.back()[0];
+    }
+    const double meanA = sum / nRuns;
+    CHECK(meanA > 135.0);
+    CHECK(meanA < 165.0);
+}
