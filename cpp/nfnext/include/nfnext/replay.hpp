@@ -2,7 +2,6 @@
 
 #include "nfnext/counter_rng.hpp"
 
-#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>

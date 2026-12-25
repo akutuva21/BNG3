@@ -2,15 +2,17 @@
 
 #include <filesystem>
 #include <memory>
+#include <string>
 
 #include "FiniteBackend.hpp"
-#include "NetworkGenerator.hpp"
 
 namespace bngsim {
 class NetworkModel;
 }
 
 namespace bng::engine {
+
+struct GeneratedNetwork;
 
 // Execution mode used when lowering mode-sensitive constructs (such as
 // Atomizer absolute-flux reactions that require reactant-availability

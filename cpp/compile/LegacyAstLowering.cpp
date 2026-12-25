@@ -1,5 +1,8 @@
 #include "LegacyAstLowering.hpp"
 
+#include "CompiledModel.hpp"
+#include "PatternLowering.hpp"
+
 #include <stdexcept>
 #include <string>
 #include <utility>

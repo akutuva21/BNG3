@@ -3,6 +3,7 @@
 #if __has_include("nfnext/arena_v2.hpp") && __has_include("nfnext/allocation_probe.hpp")
 #include "nfnext/arena_v2.hpp"
 #include "nfnext/allocation_probe.hpp"
+#include <random>
 #include <set>
 using namespace nfnext;
 

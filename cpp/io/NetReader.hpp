@@ -7,7 +7,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#include "ast/Model.hpp"
+#include "ast/Compartment.hpp"
+#include "ast/ParameterList.hpp"
 
 namespace bng::io {
 

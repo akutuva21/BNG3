@@ -1,5 +1,7 @@
 #include "engine/NetworkRulePlan.hpp"
 
+#include "compile/CompiledModel.hpp"
+#include "compile/PatternLowering.hpp"
 #include "ast/RateCandidateContext.hpp"
 #include "ast/Rxn.hpp"
 #include "ast/RxnList.hpp"

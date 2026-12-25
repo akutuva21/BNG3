@@ -2,11 +2,9 @@
 
 #include "nfnext/interval_genome.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
