@@ -6,8 +6,10 @@
 #include "ast/Model.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <cctype>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -322,7 +324,43 @@ ast::Expression materializePlaTfunExpression(const ast::Expression& expr,
 }
 
 inline unsigned plaCtz64(std::uint64_t x) noexcept {
-    return static_cast<unsigned>(std::countr_zero(x));
+    if (x == 0) {
+        return 64u;
+    }
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+    unsigned long idx = 0;
+    _BitScanForward64(&idx, x);
+    return static_cast<unsigned>(idx);
+#elif defined(__GNUC__) || defined(__clang__)
+    return static_cast<unsigned>(__builtin_ctzll(x));
+#else
+    unsigned n = 0;
+    while ((x & 1ULL) == 0ULL) {
+        x >>= 1;
+        ++n;
+    }
+    return n;
+#endif
+}
+
+inline unsigned plaClz64(std::uint64_t x) noexcept {
+    if (x == 0) {
+        return 64u;
+    }
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+    unsigned long idx = 0;
+    _BitScanReverse64(&idx, x);
+    return 63u - static_cast<unsigned>(idx);
+#elif defined(__GNUC__) || defined(__clang__)
+    return static_cast<unsigned>(__builtin_clzll(x));
+#else
+    unsigned n = 0;
+    while ((x & (1ULL << 63)) == 0ULL) {
+        x <<= 1;
+        ++n;
+    }
+    return n;
+#endif
 }
 
 inline double plaUniform01(std::mt19937_64& rng) noexcept {
@@ -2937,7 +2975,7 @@ OdeResult PlaSimulator::simulate(const OdeOptions& opts, const PlaConfig& config
             for (std::size_t w = nActiveWords; w-- > 0;) {
                 const std::uint64_t bits = activeWords[w];
                 if (bits != 0) {
-                    const unsigned topBit = 63u - static_cast<unsigned>(std::countl_zero(bits));
+                    const unsigned topBit = 63u - plaClz64(bits);
                     chosen = (w << 6) + topBit;
                     break;
                 }
@@ -3508,7 +3546,7 @@ OdeResult PlaSimulator::simulate(const OdeOptions& opts, const PlaConfig& config
                                 for (std::size_t w = nActiveWords; w-- > 0;) {
                                     const std::uint64_t bits = awPtr[w];
                                     if (bits != 0) {
-                                        chosen = (w << 6) + (63u - static_cast<unsigned>(std::countl_zero(bits)));
+                                        chosen = (w << 6) + (63u - plaClz64(bits));
                                         break;
                                     }
                                 }
