@@ -1,7 +1,6 @@
 #pragma once
 
 #include <exception>
-#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -180,41 +179,7 @@ public:
 
     void loadTfun(const std::string& name,
                   const std::string& filePath,
-                  const std::string& method = "linear") {
-        io::TfunTable table;
-        try {
-            table = io::TfunReader::read(filePath);
-        } catch (const std::exception& ex) {
-            std::string message = ex.what();
-            const std::string tokenPrefix = "TFUN file contains invalid numeric token '";
-            if (message.rfind(tokenPrefix, 0) == 0) {
-                const auto closingQuote = message.find('\'', tokenPrefix.size());
-                if (closingQuote != std::string::npos) {
-                    message = "TFUN file contains invalid numeric token" +
-                              message.substr(closingQuote + 1);
-                } else {
-                    message = "TFUN file contains invalid numeric token";
-                }
-                throw std::runtime_error(message);
-            }
-            throw;
-        }
-        if (!method.empty()) table.method = method;
-        tfunFileStepKnots_.insert(
-            tfunFileStepKnots_.end(), table.times.begin(), table.times.end());
-        tfunFileStepKnotsByName_[name] = table.times;
-        for (const auto& spec : clockExprFileTfunSpecs_) {
-            if (spec.tableKey == name || spec.tablePath == name || spec.tablePath == filePath) {
-                for (double k : table.times) {
-                    if (std::isfinite(k)) {
-                        addClockComparisonSurface(ast::Expression::binary(
-                            "-", spec.counter, ast::Expression::number(k)));
-                    }
-                }
-            }
-        }
-        tfunRegistry_.addTable(name, std::move(table));
-    }
+                  const std::string& method = "linear");
     io::TfunRegistry& getTfunRegistry() { return tfunRegistry_; }
 
 public:

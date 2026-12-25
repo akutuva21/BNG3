@@ -128,6 +128,7 @@ if(BNG3_BUILD_HOSTED)
         engine/PsaSimulator.cpp
         io/NetWriter.cpp
         io/NetReader.cpp
+        io/TfunReader.cpp
         io/BnglWriter.cpp
         io/ContactMapWriter.cpp
         io/RegulatoryGraphWriter.cpp
@@ -178,6 +179,7 @@ if(BNG3_BUILD_HOSTED)
             engine/PsaSimulator.cpp
             io/NetWriter.cpp
             io/NetReader.cpp
+            io/TfunReader.cpp
             io/BnglWriter.cpp
             io/ContactMapWriter.cpp
             io/RegulatoryGraphWriter.cpp
@@ -396,6 +398,7 @@ add_library(bng_engine STATIC
     engine/HybridModelGenerator.cpp
     io/NetWriter.cpp
     io/NetReader.cpp
+    io/TfunReader.cpp
     io/SbmlReader.cpp
     io/SbmlUnitWriter.cpp
     io/XmlWriter.cpp
