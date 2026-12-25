@@ -417,3 +417,40 @@ Initial linear memory unchanged (4 MiB); the widened ATN vectors (152 KB) are he
 ### Verification
 - Clean `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
 - Native Release `cmake --build build-native && ctest --test-dir build-native --output-on-failure`: **1050/1050 tests passed (0 failures)**, including all `host::` C++ ABI contract tests.
+
+## 2026-12-24 — Daily WASM Optimization Pass (`perf/daily-wasm-2026-12-24`)
+
+- **Base**: `origin/main` (`1e777d78`)
+- **Toolchain**: `emcc 6.0.10-git`, `node v26.10.0`, `Ninja`, `Release` + `-Oz -flto -fwasm-exceptions`. Both baseline and candidate were built with `-DBNG3_WASM_ENABLE_CLOSURE=OFF` because the local Closure Compiler cannot run (no Java runtime and no native `google-closure-compiler` binary), so local `.mjs` sizes are unminified; the `.wasm` comparison is unaffected.
+
+### Profiling Findings
+1. **Binary size**: a `--profiling-funcs` relink shows the remaining code is dominated by real logic rather than toolchain bloat: ANTLR runtime + generated parser (~335 KB per module), iostream/locale facets (~95 KB per module, incl. ~31 KB `wchar_t` facets), `std::sort` instantiations (~180 KB across 59 comparators in `bng3_interchange`), and very large atomizer functions (`synthesize_event_actions` 122 KB, `SBMLParser::parse` 94 KB, `parse_multi_package` 90 KB). `std::regex` and `std::filesystem` are not materially reachable. No surgical change reached the 3% size bar.
+2. **Cold first-op latency** (`bng3_finite` first `session_open` ≈ 21 ms): ~17 ms is V8 Liftoff lazy compilation of touched functions (a second instance from the cached module pays ~4.5 ms, of which ~2.6 ms is ANTLR adaptive-prediction warm-up). Not reducible without large code-size cuts.
+3. **`sbml_to_bngl` Host ABI steady state** (V8 `--cpu-prof`): `convert_math_expression` (~10% of call time) copied the whole expression for each of ~70 rewrite passes even when the target name was absent, and built a `std::vector<std::string>` per builtin per call; `declared_package_uris` (~3.5%) ran a full TinyXML parse just to collect `xmlns` attributes on documents that declare no SBML L3 package.
+
+### Optimizations Implemented
+1. **`perf(wasm,atomizer): skip no-op rewrite passes in convert_math_expression`** (`cpp/atomizer/writer_math.cpp`)
+   - Each nested-function, word-literal, call-prefix, `--`, and placeholder rewrite is guarded by a substring presence check (ASCII case-insensitive where the rewrite is case-insensitive); absence of the substring makes the rewrite a provable no-op. Builtin lowering names are iterated directly in `lowering_names()` order. Rewrite order and placeholder numbering are unchanged.
+2. **`perf(wasm,atomizer): conservative raw-text pre-scan before declared_package_uris XML walk`** (`cpp/atomizer/comp_flattener.cpp`, `tests/cpp/test_atomizer_stage1.cpp`)
+   - Returns the (provably empty) result without parsing when the document has no `&` entity, no NUL / UTF-16 BOM, and no case-insensitive `level3/version<d>/<pkg>/version<d>` shape. Any candidate falls back to the exact walk. A new regression test covers upper-case URIs, entity-encoded URIs (`&#47;`), and URI text inside comments.
+
+### Rejected / Deferred Experiments
+- **Consolidating `std::sort` comparators / `std::function` lambdas**: `std::function` cost is almost entirely lambda bodies (`operator()` ≈ 217 KB of 238 KB in `bng3_interchange`), not vtable thunks; sort consolidation would touch dozens of files for an estimated ≤2%. Deferred.
+- **Closure-probe robustness**: `cmake/HostedProfile.cmake`'s `AUTO` Closure probe passes on a trivial C file even when Closure cannot run on the real targets (link then fails). Noted only; not a size/latency change.
+
+### Measured Results (Baseline `1e777d78` vs. Candidate `perf/daily-wasm-2026-12-24`)
+
+#### Binary & JS Glue Sizes
+| Module | Artifact | Baseline Raw | Candidate Raw | Delta Raw | Baseline Gzip-9 | Candidate Gzip-9 | Delta Gzip-9 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bng3_finite` | `.wasm` | 2,406,751 B | 2,406,751 B | 0 (byte-identical) | 914,021 B | 914,021 B | 0 |
+| `bng3_nf` | `.wasm` | 1,976,296 B | 1,976,296 B | 0 (byte-identical) | 759,138 B | 759,138 B | 0 |
+| `bng3_interchange` | `.wasm` | 4,758,153 B | 4,759,183 B | +0.02% (+1,030 B) | 1,821,612 B | 1,822,209 B | +0.03% (+597 B) |
+| all | `.mjs` | unchanged | unchanged | 0 | unchanged | unchanged | 0 |
+
+#### Interleaved Node.js Host ABI Timings (`bng3_interchange`, median)
+| Workload | Baseline | Candidate | Delta |
+| --- | ---: | ---: | ---: |
+| `sbml_to_bngl` warm steady state, per call (400 calls/process, 9 alternating process pairs; candidate faster in 9/9 pairs) | 0.5123 ms | 0.4712 ms | **-8.0%** |
+| `sbml_to_bngl` × 200 incl. first-call warm-up (9 alternating pairs) | 172.931 ms | 164.365 ms | **-5.0%** |
+| cold init / `hello` × 500 / `bngl_to_export(sbml)` × 10 / `analyze(crnt, lna)` × 10 (11 pairs) | — | — | within ±3% noise (paths not touched) |

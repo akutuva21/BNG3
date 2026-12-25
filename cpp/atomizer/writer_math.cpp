@@ -2828,16 +2828,44 @@ std::string convert_math_expression(std::string_view expression,
         std::size_t idx = 0;
         for (const auto& name : protected_names) {
             std::string token = "__SBML_DECLARED_SYMBOL_" + std::to_string(idx) + "__";
-            placeholders.emplace_back(token, name);
-            result = replace_word_literal(result, name, token, false, false, true);
+            // Case-sensitive substring absence makes replace_word_literal a no-op.
+            if (!name.empty() && result.find(name) != std::string::npos) {
+                result = replace_word_literal(result, name, token, false, false, true);
+            }
+            placeholders.emplace_back(std::move(token), name);
             ++idx;
         }
     }
 
+    // Skip copies for functions absent from the text (replace_nested_function
+    // returns its input unchanged when `function` is not a substring).
+    auto nested = [&result](std::string_view function, auto&& replacer) {
+        if (!function.empty() && result.find(function) != std::string::npos) {
+            result = replace_nested_function(result, function, replacer);
+        }
+    };
+    // Case-insensitive substring presence; absence makes the case-insensitive
+    // word/call replacements below no-ops.
+    auto contains_ci = [&result](std::string_view word) noexcept {
+        if (word.empty() || result.size() < word.size()) return false;
+        for (std::size_t i = 0; i + word.size() <= result.size(); ++i) {
+            std::size_t k = 0;
+            while (k < word.size() &&
+                   std::tolower(static_cast<unsigned char>(result[i + k])) ==
+                       std::tolower(static_cast<unsigned char>(word[k]))) {
+                ++k;
+            }
+            if (k == word.size()) return true;
+        }
+        return false;
+    };
+
+    // Same order as MathBuiltin::lowering_names() without building the vector.
     for (const auto& builtin : math_builtins()) {
         if (!builtin.lower) continue;
-        for (const auto& name : builtin.lowering_names()) {
-            result = replace_nested_function(result, name, builtin.lower);
+        nested(builtin.name, builtin.lower);
+        for (const auto& name : builtin.mathml_names) {
+            if (name != builtin.name) nested(name, builtin.lower);
         }
     }
 
@@ -2862,11 +2890,11 @@ std::string convert_math_expression(std::string_view expression,
         };
     };
 
-    result = replace_nested_function(result, "multiply", make_nary_op("multiply", "*"));
-    result = replace_nested_function(result, "times", make_nary_op("times", "*"));
-    result = replace_nested_function(result, "add", make_nary_op("add", "+"));
-    result = replace_nested_function(result, "plus", make_nary_op("plus", "+"));
-    result = replace_nested_function(result, "divide", make_nary_op("divide", "/"));
+    nested("multiply", make_nary_op("multiply", "*"));
+    nested("times", make_nary_op("times", "*"));
+    nested("add", make_nary_op("add", "+"));
+    nested("plus", make_nary_op("plus", "+"));
+    nested("divide", make_nary_op("divide", "/"));
 
     auto subtract_replacer = [](const std::vector<std::string>& args) -> std::string {
         if (args.size() == 1) {
@@ -2883,8 +2911,8 @@ std::string convert_math_expression(std::string_view expression,
         }
         return "0";
     };
-    result = replace_nested_function(result, "subtract", subtract_replacer);
-    result = replace_nested_function(result, "minus", subtract_replacer);
+    nested("subtract", subtract_replacer);
+    nested("minus", subtract_replacer);
 
     struct OpPair {
         const char* fn;
@@ -2894,15 +2922,13 @@ std::string convert_math_expression(std::string_view expression,
         {"gt", ">"}, {"lt", "<"}, {"geq", ">="}, {"leq", "<="}, {"eq", "=="}, {"neq", "!="},
     };
     for (const auto& r : kRelOps) {
-        result = replace_nested_function(
-            result, r.fn, [op = r.op](const std::vector<std::string>& args) {
+        nested(r.fn, [op = r.op](const std::vector<std::string>& args) {
                 return relation_expression(args, op);
             });
     }
 
     for (const auto& r : std::array<OpPair, 2>{{{"and", "&&"}, {"or", "||"}}}) {
-        result = replace_nested_function(
-            result, r.fn, [fn = std::string(r.fn), op = std::string(r.op)](
+        nested(r.fn, [fn = std::string(r.fn), op = std::string(r.op)](
                               const std::vector<std::string>& args) -> std::string {
                 if (args.size() >= 2) {
                     return "(" + join_strings(args, " " + op + " ") + ")";
@@ -2914,7 +2940,7 @@ std::string convert_math_expression(std::string_view expression,
             });
     }
 
-    result = replace_nested_function(result, "xor", [](const std::vector<std::string>& args) {
+    nested("xor", [](const std::vector<std::string>& args) {
         if (args.size() == 1) return args[0];
         if (args.empty()) return std::string("0");
         if (args.size() < 2) return "xor(" + join_strings(args, ", ") + ")";
@@ -2926,26 +2952,26 @@ std::string convert_math_expression(std::string_view expression,
         return value;
     });
 
-    result = replace_nested_function(result, "not", [](const std::vector<std::string>& args) {
+    nested("not", [](const std::vector<std::string>& args) {
         if (args.size() == 1) return "(!" + args[0] + ")";
         return "not(" + join_strings(args, ", ") + ")";
     });
 
-    result = replace_nested_function(result, "piecewise", piecewise_expression);
+    nested("piecewise", piecewise_expression);
 
-    result = replace_nested_function(result, "Sat", [](const std::vector<std::string>& args) {
+    nested("Sat", [](const std::vector<std::string>& args) {
         if (args.size() == 3) {
             return "((" + args[0] + ") * Sat(" + args[2] + ", " + args[1] + "))";
         }
         return "Sat(" + join_strings(args, ", ") + ")";
     });
-    result = replace_nested_function(result, "MM", [](const std::vector<std::string>& args) {
+    nested("MM", [](const std::vector<std::string>& args) {
         if (args.size() == 3) {
             return "((" + args[0] + ") * MM(" + args[2] + ", " + args[1] + "))";
         }
         return "MM(" + join_strings(args, ", ") + ")";
     });
-    result = replace_nested_function(result, "Hill", [](const std::vector<std::string>& args) {
+    nested("Hill", [](const std::vector<std::string>& args) {
         if (args.size() == 4) {
             return "((" + args[0] + ") * (" + args[2] + ")^(" + args[3] + ") / ((" +
                    args[1] + ")^(" + args[3] + ") + (" + args[2] + ")^(" + args[3] + ")))";
@@ -2953,14 +2979,22 @@ std::string convert_math_expression(std::string_view expression,
         return "Hill(" + join_strings(args, ", ") + ")";
     });
 
-    result = replace_word_literal(result, "pi", "3.14159265358979", false);
-    result = replace_call_prefix(result, "min", "min(", true);
-    result = replace_call_prefix(result, "max", "max(", true);
-    result = replace_word_literal(result, "exponentiale", "2.71828182845905", true);
-    result = replace_word_literal(result, "true", "1", true);
-    result = replace_word_literal(result, "false", "0", true);
-    result = replace_word_literal(result, TIME_CSYMBOL_TOKEN, "time()", false, true);
-    result = replace_word_literal(result, "time", "time()", false, true);
+    if (result.find("pi") != std::string::npos) {
+        result = replace_word_literal(result, "pi", "3.14159265358979", false);
+    }
+    if (contains_ci("min")) result = replace_call_prefix(result, "min", "min(", true);
+    if (contains_ci("max")) result = replace_call_prefix(result, "max", "max(", true);
+    if (contains_ci("exponentiale")) {
+        result = replace_word_literal(result, "exponentiale", "2.71828182845905", true);
+    }
+    if (contains_ci("true")) result = replace_word_literal(result, "true", "1", true);
+    if (contains_ci("false")) result = replace_word_literal(result, "false", "0", true);
+    if (result.find(TIME_CSYMBOL_TOKEN) != std::string::npos) {
+        result = replace_word_literal(result, TIME_CSYMBOL_TOKEN, "time()", false, true);
+    }
+    if (result.find("time") != std::string::npos) {
+        result = replace_word_literal(result, "time", "time()", false, true);
+    }
 
     // Replace `(?<![A-Za-z0-9_])0\s*\(\s*\)` -> `0`
     {
@@ -2983,9 +3017,13 @@ std::string convert_math_expression(std::string_view expression,
         result = std::move(out);
     }
 
-    result = replace_all_literal(result, "--", "+");
+    if (result.find("--") != std::string::npos) {
+        result = replace_all_literal(result, "--", "+");
+    }
     for (const auto& [token, name] : placeholders) {
-        result = replace_all_literal(result, token, standardize_name(name));
+        if (result.find(token) != std::string::npos) {
+            result = replace_all_literal(result, token, standardize_name(name));
+        }
     }
     return result;
 }
