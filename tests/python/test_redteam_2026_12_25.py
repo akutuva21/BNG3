@@ -290,3 +290,65 @@ end model
     # With symmetry factor 0.5: d[Au]/dt = -2 * (0.5 * k) * Au^2 = -k * Au^2
     exact_ap = a0 - a0 / (1.0 + a0 * k * t_end)
     assert float(res.observables["Ap"][-1]) == pytest.approx(exact_ap, rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("modifier", "expected_rxns"),
+    [
+        ("include_products(1,A(t~1))", 2),
+        ("exclude_products(1,A(t~1))", 2),
+        ("include_products(2,A(t~1))", 2),
+        ("include_products(1,A(t~0)) include_products(2,A(t~1))", 1),
+    ],
+)
+def test_symmetric_reactants_with_asymmetric_product_filters(
+    modifier: str, expected_rxns: int
+):
+    """RT-2026-12-25-03: product filters must disable the symmetric reactant half-loop."""
+    k = 0.5
+    bngl_base = f"""
+begin model
+begin parameters
+  k {k}
+end parameters
+begin molecule types
+  A(s~u~p,t~0~1)
+end molecule types
+begin seed species
+  A(s~u,t~0) 10
+  A(s~u,t~1) 20
+end seed species
+begin observables
+  Molecules Ap0 A(s~p,t~0)
+  Molecules Ap1 A(s~p,t~1)
+end observables
+begin reaction rules
+  A(s~u) + A(s~u) -> A(s~p) + A(s~p) k {modifier}
+end reaction rules
+end model
+"""
+    bngl_legacy = bngl_base.replace(modifier, f"{modifier} DeleteMolecules")
+    m_comp = _load_bngl(bngl_base)
+    m_comp.generate_network()
+    assert len(m_comp.species) == 4
+    assert len(m_comp.reactions) == expected_rxns
+
+    t_end = 0.2
+    r_comp = m_comp.simulate(method="ode", t_end=t_end, n_steps=20, rtol=1e-10, atol=1e-12)
+    r_leg = _load_bngl(bngl_legacy).simulate(
+        method="ode", t_end=t_end, n_steps=20, rtol=1e-10, atol=1e-12
+    )
+    assert float(r_comp.observables["Ap0"][-1]) == pytest.approx(
+        float(r_leg.observables["Ap0"][-1]), rel=1e-6
+    )
+    assert float(r_comp.observables["Ap1"][-1]) == pytest.approx(
+        float(r_leg.observables["Ap1"][-1]), rel=1e-6
+    )
+
+    if modifier == "include_products(1,A(t~0)) include_products(2,A(t~1))":
+        # Exact closed form for single reaction S0 + S1 -> Ap0 + Ap1 with rate 0.5*k:
+        k_eff = 0.5 * k
+        e_term = math.exp((20.0 - 10.0) * k_eff * t_end)
+        exact_x = 10.0 * 20.0 * (e_term - 1.0) / (20.0 * e_term - 10.0)
+        assert float(r_comp.observables["Ap0"][-1]) == pytest.approx(exact_x, rel=1e-6)
+        assert float(r_comp.observables["Ap1"][-1]) == pytest.approx(exact_x, rel=1e-6)

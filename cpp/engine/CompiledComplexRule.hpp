@@ -542,14 +542,9 @@ public:
         if (!symOpt.has_value()) return std::nullopt;
         plan.ruleSymmetryFactor_ = *symOpt;
         if (plan.reactantsSymmetric_) {
-            if (plan.hasLocalRates_ || plan.reactantMatchOnce_[0] || plan.reactantMatchOnce_[1]) {
+            if (plan.hasLocalRates_ || plan.reactantMatchOnce_[0] || plan.reactantMatchOnce_[1] ||
+                !plan.filters_.empty()) {
                 plan.reactantsSymmetric_ = false;
-            }
-            for (const auto& f : plan.filters_) {
-                if (!f.products) {
-                    plan.reactantsSymmetric_ = false;
-                    break;
-                }
             }
         }
 
