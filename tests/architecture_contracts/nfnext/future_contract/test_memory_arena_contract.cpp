@@ -15,7 +15,7 @@ CONTRACT_CASE("double destroy rejects") { ParticleArenaV2 a;auto p=a.create(0);a
 CONTRACT_CASE("SoA fields are contiguous by field") { ParticleArenaV2 a;for(int i=0;i<1000;++i)a.create(i%4);REQUIRE(a.layout().types_contiguous);REQUIRE(a.layout().generations_contiguous);REQUIRE(a.layout().states_contiguous); }
 CONTRACT_CASE("hot type array contains no pointers") { ParticleArenaV2 a;for(int i=0;i<100;++i)a.create(0);REQUIRE_EQ(a.layout().type_element_bytes,sizeof(TypeId)); }
 CONTRACT_CASE("bond storage uses compact particle IDs not raw pointers") { GenericArenaSchema s=makeBondedArenaSchema();GenericArenaV2 a(s);REQUIRE_EQ(a.layout().bond_partner_element_bytes,sizeof(ParticleId)); }
-CONTRACT_CASE("site-state stride is compiler-known and direct-indexable") { GenericArenaSchema s=makeBondedArenaSchema();GenericArenaV2 a(s);REQUIRE_EQ(a.siteOffset(10,2),10*a.stride()+2); }
+CONTRACT_CASE("site-state stride is compiler-known and direct-indexable") { GenericArenaSchema s=makeBondedArenaSchema();GenericArenaV2 a(s);REQUIRE_EQ(a.siteOffset(10,2),std::size_t{10}*a.stride()+2); }
 
 CONTRACT_CASE("steady-state state-change event performs zero heap allocations") { auto sim=makeAllocationProbeFixture("state_change");sim.warmup(100);AllocationProbe p;sim.run(100000);REQUIRE_EQ(p.allocations(),0u); }
 CONTRACT_CASE("steady-state bind-unbind event performs zero heap allocations") { auto sim=makeAllocationProbeFixture("bind_unbind");sim.warmup(100);AllocationProbe p;sim.run(100000);REQUIRE_EQ(p.allocations(),0u); }

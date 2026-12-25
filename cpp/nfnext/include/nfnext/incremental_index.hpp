@@ -424,7 +424,7 @@ public:
         }
     };
 
-    explicit IncrementalRuleIndex(const ModelIR& model) : model_(&model) {
+    explicit IncrementalRuleIndex(const ModelIR& model) {
         TypeId max_id = 0;
         for (const auto& mt : model.molecule_types) max_id = std::max(max_id, mt.id);
         const std::size_t nTypes = static_cast<std::size_t>(max_id) + 1;
@@ -2192,7 +2192,6 @@ private:
         }
     }
 
-    const ModelIR* model_;
     std::uint16_t stride_{1};
     bool initialized_{false};
     std::vector<const MoleculeTypeIR*> types_by_id_;
