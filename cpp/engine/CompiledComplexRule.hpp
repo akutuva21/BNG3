@@ -542,14 +542,9 @@ public:
         if (!symOpt.has_value()) return std::nullopt;
         plan.ruleSymmetryFactor_ = *symOpt;
         if (plan.reactantsSymmetric_) {
-            if (plan.hasLocalRates_ || plan.reactantMatchOnce_[0] || plan.reactantMatchOnce_[1]) {
+            if (plan.hasLocalRates_ || plan.reactantMatchOnce_[0] || plan.reactantMatchOnce_[1] ||
+                !plan.filters_.empty()) {
                 plan.reactantsSymmetric_ = false;
-            }
-            for (const auto& f : plan.filters_) {
-                if (!f.products) {
-                    plan.reactantsSymmetric_ = false;
-                    break;
-                }
             }
         }
 
@@ -2177,9 +2172,9 @@ private:
             }
         }
 
-        if (!passesProductFilters(scratchComps_, nProds)) return;
-
-        // Validate cBNGL bond topology & infer exact outer compartment for each product.
+        // Validate cBNGL bond topology & infer exact outer compartment for each product
+        // before running product filters so prefix-compartment product filters match
+        // against the product's inferred outer compartment.
         const auto& schema = speciesIndex.schema();
         if (!schema.compDims.empty()) {
             for (std::size_t k = 0; k < nProds; ++k) {
@@ -2192,6 +2187,8 @@ private:
                 scratchComps_[k].outerCompId = inferredComp;
             }
         }
+
+        if (!passesProductFilters(scratchComps_, nProds)) return;
 
         // Fast path: zero-materialization canonical lookup when checkIso is enabled.
         using SpeciesT = std::decay_t<decltype(speciesList.get(0))>;
@@ -2593,7 +2590,11 @@ private:
     static std::vector<PatIso> enumeratePatternIsos(const CompiledPat& a,
                                                     const CompiledPat& b) {
         std::vector<PatIso> result;
-        if (a.mols.size() != b.mols.size() || a.molTypeMask != b.molTypeMask) return result;
+        if (a.outerCompId != b.outerCompId ||
+            a.outerCompIsPrefix != b.outerCompIsPrefix ||
+            a.mols.size() != b.mols.size() || a.molTypeMask != b.molTypeMask) {
+            return result;
+        }
         const std::size_t M = a.mols.size();
         if (M > 12) return result;  // guard combinatorics; fall back cleanly if huge
         std::vector<std::uint8_t> usedMol(M, 0);
@@ -2774,7 +2775,9 @@ private:
                     // Confirm exact identity-style correspondence between pattern 0 and 1
                     // (same rxnCenterSites and same molecule/site ordering) so embeddings of
                     // pattern 0 can be reused directly for pattern 1 in the half-loop.
-                    if (reactants_[0].mols.size() == reactants_[1].mols.size() &&
+                    if (reactants_[0].outerCompId == reactants_[1].outerCompId &&
+                        reactants_[0].outerCompIsPrefix == reactants_[1].outerCompIsPrefix &&
+                        reactants_[0].mols.size() == reactants_[1].mols.size() &&
                         reactants_[0].rxnCenterSites == reactants_[1].rxnCenterSites) {
                         bool sameOrder = true;
                         for (std::size_t m = 0; m < reactants_[0].mols.size() && sameOrder; ++m) {
