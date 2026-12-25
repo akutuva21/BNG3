@@ -121,16 +121,13 @@ target_link_libraries(test_pla_simulator PRIVATE
     Catch2::Catch2WithMain
     Catch2::Catch2
     bng_engine
-    bng_ast
-    bng_core
-    antlr4_static
 )
 catch_discover_tests(test_pla_simulator)
 
 # test_psa_simulator
 add_executable(test_psa_simulator test_psa_simulator.cpp)
 target_link_libraries(test_psa_simulator PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_psa_simulator)
 
 # test_ode_options
@@ -147,8 +144,6 @@ target_link_libraries(test_ode_options PRIVATE
     Catch2::Catch2WithMain
     Catch2::Catch2
     bng_engine
-    bng_ast
-    antlr4_static
 )
 catch_discover_tests(test_ode_options)
 
@@ -162,7 +157,6 @@ target_link_libraries(test_cvode_adams_fallback PRIVATE
     Catch2::Catch2WithMain
     Catch2::Catch2
     bng_engine
-    bng_ast
 )
 catch_discover_tests(test_cvode_adams_fallback)
 
@@ -182,8 +176,6 @@ target_link_libraries(test_ode_function_index PRIVATE
     Catch2::Catch2WithMain
     Catch2::Catch2
     bng_engine
-    bng_ast
-    antlr4_static
 )
 catch_discover_tests(test_ode_function_index)
 
@@ -201,8 +193,6 @@ target_link_libraries(test_pk_rate_laws PRIVATE
     Catch2::Catch2WithMain
     Catch2::Catch2
     bng_engine
-    bng_ast
-    antlr4_static
 )
 catch_discover_tests(test_pk_rate_laws)
 
@@ -212,8 +202,6 @@ target_link_libraries(test_gpu_batch_ssa_backend PRIVATE
     Catch2::Catch2WithMain
     Catch2::Catch2
     bng_engine
-    bng_parser
-    bng_nfnext
 )
 catch_discover_tests(test_gpu_batch_ssa_backend)
 
@@ -236,15 +224,13 @@ target_link_libraries(test_batch_ssa_reproducibility PRIVATE
     Catch2::Catch2WithMain
     Catch2::Catch2
     bng_engine
-    bng_ast
-    antlr4_static
 )
 catch_discover_tests(test_batch_ssa_reproducibility)
 
 # test_hybrid_model_generator
 add_executable(test_hybrid_model_generator test_hybrid_model_generator.cpp)
 target_link_libraries(test_hybrid_model_generator PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_hybrid_model_generator)
 
 # test_network_generator
@@ -253,7 +239,7 @@ target_include_directories(test_network_generator PRIVATE
     ${CMAKE_SOURCE_DIR}/cpp
 )
 target_link_libraries(test_network_generator PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_network_generator)
 
 # test_node_operator
@@ -272,7 +258,7 @@ target_include_directories(test_expression_evaluator PRIVATE
     ${CMAKE_SOURCE_DIR}/cpp
 )
 target_link_libraries(test_expression_evaluator PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_ast bng_parser)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_parser)
 catch_discover_tests(test_expression_evaluator)
 
 # test_observable_counting — BNG2 CountAll/CountUnique observable modes
@@ -284,7 +270,7 @@ target_include_directories(test_observable_counting PRIVATE
     ${antlr4_runtime_SOURCE_DIR}/runtime/Cpp/runtime/src
 )
 target_link_libraries(test_observable_counting PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_parser bng_compile bng_core)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_observable_counting)
 
 # test_signaling_rate_laws — rate-law spellings a phosphorylation pair hits
@@ -296,7 +282,7 @@ target_include_directories(test_signaling_rate_laws PRIVATE
     ${antlr4_runtime_SOURCE_DIR}/runtime/Cpp/runtime/src
 )
 target_link_libraries(test_signaling_rate_laws PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_parser bng_ast)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_parser)
 catch_discover_tests(test_signaling_rate_laws)
 
 # test_model_options — setOption validation against the BNG2 oracle
@@ -323,7 +309,7 @@ target_include_directories(test_parser_units PRIVATE
     ${antlr4_runtime_SOURCE_DIR}/runtime/Cpp/runtime/src
 )
 target_link_libraries(test_parser_units PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_parser bng_compile bng_engine)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_parser_units)
 
 # SBML Core and SBML-Multi share the same unit definitions and attributes.
@@ -346,7 +332,7 @@ target_include_directories(test_sbml_units PRIVATE
     ${antlr4_runtime_SOURCE_DIR}/runtime/Cpp/runtime/src
 )
 target_link_libraries(test_sbml_units PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine nfsim_core)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_sbml_units)
 
 # test_reaction_rule_expansion
@@ -358,14 +344,14 @@ target_include_directories(test_reaction_rule_expansion PRIVATE
     ${antlr4_runtime_SOURCE_DIR}/runtime/Cpp/runtime/src
 )
 target_link_libraries(test_reaction_rule_expansion PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_reaction_rule_expansion)
 
 # test_symbol_table
 add_executable(test_symbol_table test_symbol_table.cpp)
 target_include_directories(test_symbol_table PRIVATE ${CMAKE_SOURCE_DIR}/cpp)
 target_link_libraries(test_symbol_table PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_compile bng_ast)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_compile)
 catch_discover_tests(test_symbol_table)
 
 # test_hnauty
@@ -380,7 +366,7 @@ target_include_directories(test_hnauty PRIVATE
     ${antlr4_runtime_SOURCE_DIR}/runtime/Cpp/runtime/src
 )
 target_link_libraries(test_hnauty PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast nfsim_core)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_hnauty)
 
 # test_graph_identity_contract
@@ -393,7 +379,7 @@ target_include_directories(test_graph_identity_contract PRIVATE
     ${antlr4_runtime_SOURCE_DIR}/runtime/Cpp/runtime/src
 )
 target_link_libraries(test_graph_identity_contract PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast nfsim_core)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_graph_identity_contract)
 
 # test_ullmann
@@ -405,7 +391,7 @@ target_include_directories(test_ullmann PRIVATE
     ${antlr4_runtime_SOURCE_DIR}/runtime/Cpp/runtime/src
 )
 target_link_libraries(test_ullmann PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_ullmann)
 
 # test_compartment_transport
@@ -417,7 +403,7 @@ target_include_directories(test_compartment_transport PRIVATE
     ${antlr4_runtime_SOURCE_DIR}/runtime/Cpp/runtime/src
 )
 target_link_libraries(test_compartment_transport PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_compartment_transport)
 
 # test_nfsim_ast_adapter
@@ -539,7 +525,7 @@ target_include_directories(test_finite_backend PRIVATE
     ${sundials_BINARY_DIR}/include
 )
 target_link_libraries(test_finite_backend PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_finite_backend bng_engine bng_ast nfsim_core)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_finite_backend)
 catch_discover_tests(test_finite_backend)
 
 if(BUILD_BNGSIM_ADAPTER)
@@ -567,8 +553,6 @@ target_link_libraries(test_gdat_output_format PRIVATE
     Catch2::Catch2WithMain
     Catch2::Catch2
     bng_engine
-    bng_ast
-    antlr4_static
 )
 catch_discover_tests(test_gdat_output_format)
 
@@ -578,7 +562,7 @@ target_include_directories(test_correctness_regressions PRIVATE
     ${CMAKE_SOURCE_DIR}/cpp
 )
 target_link_libraries(test_correctness_regressions PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast bng_parser bng_compile)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_correctness_regressions)
 
 # test_node_label_parity — NodeType/EntityType/BondType label construction must
@@ -600,7 +584,7 @@ target_include_directories(test_xml_writer PRIVATE
     ${CMAKE_SOURCE_DIR}/cpp
 )
 target_link_libraries(test_xml_writer PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast bng_parser bng_compile)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_engine)
 catch_discover_tests(test_xml_writer)
 
 add_executable(test_math_audit_round5 test_math_audit_round5.cpp)
@@ -623,7 +607,7 @@ target_include_directories(test_in_memory_action_executor PRIVATE
     ${antlr4_runtime_SOURCE_DIR}/runtime/Cpp/runtime/src
 )
 target_link_libraries(test_in_memory_action_executor PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bionetgen_core antlr4_static)
+    Catch2::Catch2WithMain Catch2::Catch2 bionetgen_core)
 catch_discover_tests(test_in_memory_action_executor)
 
 # test_analysis_interchange — PR-B4 interchange writers/readers & scientific analyzers
@@ -633,7 +617,7 @@ target_include_directories(test_analysis_interchange PRIVATE
     ${CMAKE_SOURCE_DIR}/cpp/nfsim/NFinput/TinyXML
 )
 target_link_libraries(test_analysis_interchange PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_analysis bng_engine bng_ast bng_parser bng_compile bng_tinyxml)
+    Catch2::Catch2WithMain Catch2::Catch2 bng_analysis)
 catch_discover_tests(test_analysis_interchange)
 
 add_executable(test_delay_support test_delay_support.cpp)
