@@ -662,3 +662,65 @@ TEST_CASE("SpeciesList::addKnownUnique lazily backfills indices on lookup and de
     REQUIRE(list.containsLabel(labelA));
     REQUIRE(list.indexOfLabel(labelA) == idxA);
 }
+
+TEST_CASE("RxnIndexList inline and overflow storage with ColdExtra copy/move") {
+    using bng::ast::Rxn;
+    using bng::ast::RxnIndexList;
+
+    // Inline sizes 0, 1, 2
+    RxnIndexList empty;
+    REQUIRE(empty.empty());
+    REQUIRE(empty.size() == 0);
+    REQUIRE(empty == std::vector<std::size_t>{});
+
+    const std::size_t oneArr[1] = {42};
+    RxnIndexList one(oneArr, 1);
+    REQUIRE(one.size() == 1);
+    REQUIRE(one[0] == 42);
+    REQUIRE(one.front() == 42);
+    REQUIRE(one.back() == 42);
+
+    RxnIndexList two(std::vector<std::size_t>{9, 3});
+    REQUIRE(two.size() == 2);
+    std::sort(two.begin(), two.end());
+    REQUIRE(two == std::vector<std::size_t>({3, 9}));
+
+    // Overflow size >= 3 (heap path), copy, move, and assignment across inline<->heap
+    RxnIndexList many(std::vector<std::size_t>{10, 20, 30, 40});
+    REQUIRE(many.size() == 4);
+    REQUIRE(many.at(3) == 40);
+    RxnIndexList manyCopy(many);
+    REQUIRE(manyCopy == std::vector<std::size_t>({10, 20, 30, 40}));
+    RxnIndexList manyMoved(std::move(manyCopy));
+    REQUIRE(manyMoved.size() == 4);
+    REQUIRE(manyCopy.empty());
+
+    // Inline -> heap and heap -> inline assignments
+    one = manyMoved;
+    REQUIRE(one == std::vector<std::size_t>({10, 20, 30, 40}));
+    one = two;
+    REQUIRE(one == std::vector<std::size_t>({3, 9}));
+    std::vector<std::size_t> converted = manyMoved;
+    REQUIRE(converted == std::vector<std::size_t>({10, 20, 30, 40}));
+
+    // Rxn ColdExtra (originRuleNames + delayExpression) copy and move independence
+    Rxn rxn("r_multi", {1, 2, 3}, {4, 5, 6}, "k1", 1.0, "RuleA",
+            std::nullopt, bng::ast::Expression::number(3.5), true, false, false);
+    rxn.addOriginRuleName("RuleB");
+    Rxn rxnCopy(rxn);
+    rxnCopy.addOriginRuleName("RuleC");
+    REQUIRE(rxn.getOriginRuleComment() == "RuleA,RuleB");
+    REQUIRE(rxnCopy.getOriginRuleComment() == "RuleA,RuleB,RuleC");
+    REQUIRE(rxnCopy.getDelayExpression().has_value());
+    REQUIRE(rxnCopy.getDelayExpression()->numberValue() == 3.5);
+    REQUIRE(rxnCopy.getReactants() == std::vector<std::size_t>({1, 2, 3}));
+    REQUIRE(rxnCopy.getProducts() == std::vector<std::size_t>({4, 5, 6}));
+
+    Rxn rxnAssigned("r_tmp", {0}, {1}, "k0", 1.0, "RuleTmp");
+    rxnAssigned = rxnCopy;
+    REQUIRE(rxnAssigned.getOriginRuleComment() == "RuleA,RuleB,RuleC");
+    REQUIRE(rxnAssigned.getDelayExpression()->numberValue() == 3.5);
+    Rxn rxnMoved(std::move(rxnAssigned));
+    REQUIRE(rxnMoved.getOriginRuleComment() == "RuleA,RuleB,RuleC");
+    REQUIRE(rxnMoved.getDelayExpression()->numberValue() == 3.5);
+}
