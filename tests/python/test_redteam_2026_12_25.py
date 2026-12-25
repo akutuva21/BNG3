@@ -59,7 +59,10 @@ end model
         * k1
         * k1
         / (r_tot - k1)
-        * ((1.0 - math.exp(-k1 * t_end)) / k1 - (1.0 - math.exp(-r_tot * t_end)) / r_tot)
+        * (
+            (1.0 - math.exp(-k1 * t_end)) / k1
+            - (1.0 - math.exp(-r_tot * t_end)) / r_tot
+        )
     )
     exact_ac_bd = (
         2.0
@@ -67,10 +70,17 @@ end model
         * k2
         * k2
         / (r_tot - k2)
-        * ((1.0 - math.exp(-k2 * t_end)) / k2 - (1.0 - math.exp(-r_tot * t_end)) / r_tot)
+        * (
+            (1.0 - math.exp(-k2 * t_end)) / k2
+            - (1.0 - math.exp(-r_tot * t_end)) / r_tot
+        )
     )
-    assert float(res.observables["IsoAB_CD"][-1]) == pytest.approx(exact_ab_cd, rel=1e-6)
-    assert float(res.observables["IsoAC_BD"][-1]) == pytest.approx(exact_ac_bd, rel=1e-6)
+    assert float(res.observables["IsoAB_CD"][-1]) == pytest.approx(
+        exact_ab_cd, rel=1e-6
+    )
+    assert float(res.observables["IsoAC_BD"][-1]) == pytest.approx(
+        exact_ac_bd, rel=1e-6
+    )
 
 
 def test_monomer_intramolecular_duplicate_sites_detailed_balance():
@@ -114,8 +124,12 @@ end model
     z = 1.0 + 6.0 * k_eq + 3.0 * k_eq * k_eq
     exact_bb_cc_obs = 4.0 * a0 * (k_eq * k_eq) / z
     exact_bc_bc_obs = 2.0 * a0 * (2.0 * k_eq * k_eq) / z
-    assert float(res.observables["BB_CC"][-1]) == pytest.approx(exact_bb_cc_obs, rel=1e-5)
-    assert float(res.observables["BC_BC"][-1]) == pytest.approx(exact_bc_bc_obs, rel=1e-5)
+    assert float(res.observables["BB_CC"][-1]) == pytest.approx(
+        exact_bb_cc_obs, rel=1e-5
+    )
+    assert float(res.observables["BC_BC"][-1]) == pytest.approx(
+        exact_bc_bc_obs, rel=1e-5
+    )
 
 
 def test_monomer_intramolecular_state_distinguished_isomers():
@@ -195,7 +209,9 @@ end model
     assert len(m_pref.reactions) == 1
 
     t_end = 0.2
-    r_pref = m_pref.simulate(method="ode", t_end=t_end, n_steps=20, rtol=1e-10, atol=1e-12)
+    r_pref = m_pref.simulate(
+        method="ode", t_end=t_end, n_steps=20, rtol=1e-10, atol=1e-12
+    )
     r_suff = _load_bngl(bngl_suffix).simulate(
         method="ode", t_end=t_end, n_steps=20, rtol=1e-10, atol=1e-12
     )
@@ -245,7 +261,9 @@ end model
     assert len(m_comp.species) == 4
     assert len(m_comp.reactions) == 2
 
-    r_comp = m_comp.simulate(method="ode", t_end=0.2, n_steps=20, rtol=1e-10, atol=1e-12)
+    r_comp = m_comp.simulate(
+        method="ode", t_end=0.2, n_steps=20, rtol=1e-10, atol=1e-12
+    )
     r_leg = _load_bngl(bngl_legacy).simulate(
         method="ode", t_end=0.2, n_steps=20, rtol=1e-10, atol=1e-12
     )
@@ -334,7 +352,9 @@ end model
     assert len(m_comp.reactions) == expected_rxns
 
     t_end = 0.2
-    r_comp = m_comp.simulate(method="ode", t_end=t_end, n_steps=20, rtol=1e-10, atol=1e-12)
+    r_comp = m_comp.simulate(
+        method="ode", t_end=t_end, n_steps=20, rtol=1e-10, atol=1e-12
+    )
     r_leg = _load_bngl(bngl_legacy).simulate(
         method="ode", t_end=t_end, n_steps=20, rtol=1e-10, atol=1e-12
     )
@@ -352,3 +372,102 @@ end model
         exact_x = 10.0 * 20.0 * (e_term - 1.0) / (20.0 * e_term - 10.0)
         assert float(r_comp.observables["Ap0"][-1]) == pytest.approx(exact_x, rel=1e-6)
         assert float(r_comp.observables["Ap1"][-1]) == pytest.approx(exact_x, rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("modifier", "expected_species", "expected_rxns"),
+    [
+        ("include_products(1,@EC:L())", 3, 1),
+        ("exclude_products(1,@EC:L())", 1, 0),
+    ],
+)
+def test_prefix_compartment_product_filter_on_unbinding(
+    modifier: str, expected_species: int, expected_rxns: int
+):
+    """RT-2026-12-25-04: unbinding must infer product outerCompId before product filters."""
+    k = 0.5
+    t_end = 1.0
+    bngl = f"""
+begin model
+begin parameters
+  k {k}
+end parameters
+begin compartments
+  EC 3 1
+  PM 2 1 EC
+end compartments
+begin molecule types
+  L(r)
+  R(l)
+end molecule types
+begin seed species
+  @PM:L(r!1)@EC.R(l!1)@PM 10
+end seed species
+begin observables
+  Molecules L_EC @EC:L(r)
+end observables
+begin reaction rules
+  L(r!1).R(l!1) -> L(r) + R(l) k {modifier}
+end reaction rules
+end model
+"""
+    model = _load_bngl(bngl)
+    model.generate_network()
+    assert len(model.species) == expected_species
+    assert len(model.reactions) == expected_rxns
+
+    res = model.simulate(method="ode", t_end=t_end, n_steps=10, rtol=1e-10, atol=1e-12)
+    expected_l_ec = 10.0 * (1.0 - math.exp(-k * t_end)) if expected_rxns == 1 else 0.0
+    assert float(res.observables["L_EC"][-1]) == pytest.approx(
+        expected_l_ec, rel=1e-6, abs=1e-12
+    )
+
+
+@pytest.mark.parametrize(
+    ("modifier", "expected_species", "expected_rxns"),
+    [
+        ("include_products(1,@PM:L())", 3, 1),
+        ("exclude_products(1,@PM:L())", 2, 0),
+    ],
+)
+def test_prefix_compartment_product_filter_on_binding(
+    modifier: str, expected_species: int, expected_rxns: int
+):
+    """RT-2026-12-25-04: binding must infer product outerCompId before product filters."""
+    k = 0.5
+    t_end = 1.0
+    bngl = f"""
+begin model
+begin parameters
+  k {k}
+end parameters
+begin compartments
+  EC 3 1
+  PM 2 1 EC
+end compartments
+begin molecule types
+  L(r)
+  R(l)
+end molecule types
+begin seed species
+  @EC:L(r) 10
+  @PM:R(l) 10
+end seed species
+begin observables
+  Molecules LR @PM:L(r!1)@EC.R(l!1)@PM
+end observables
+begin reaction rules
+  L(r) + R(l) -> L(r!1).R(l!1) k {modifier}
+end reaction rules
+end model
+"""
+    model = _load_bngl(bngl)
+    model.generate_network()
+    assert len(model.species) == expected_species
+    assert len(model.reactions) == expected_rxns
+
+    res = model.simulate(method="ode", t_end=t_end, n_steps=10, rtol=1e-10, atol=1e-12)
+    expected_lr = 10.0 - 10.0 / (1.0 + 10.0 * k * t_end) if expected_rxns == 1 else 0.0
+    assert float(res.observables["LR"][-1]) == pytest.approx(
+        expected_lr, rel=1e-6, abs=1e-12
+    )

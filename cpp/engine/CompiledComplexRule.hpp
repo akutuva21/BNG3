@@ -2172,9 +2172,9 @@ private:
             }
         }
 
-        if (!passesProductFilters(scratchComps_, nProds)) return;
-
-        // Validate cBNGL bond topology & infer exact outer compartment for each product.
+        // Validate cBNGL bond topology & infer exact outer compartment for each product
+        // before running product filters so prefix-compartment product filters match
+        // against the product's inferred outer compartment.
         const auto& schema = speciesIndex.schema();
         if (!schema.compDims.empty()) {
             for (std::size_t k = 0; k < nProds; ++k) {
@@ -2187,6 +2187,8 @@ private:
                 scratchComps_[k].outerCompId = inferredComp;
             }
         }
+
+        if (!passesProductFilters(scratchComps_, nProds)) return;
 
         // Fast path: zero-materialization canonical lookup when checkIso is enabled.
         using SpeciesT = std::decay_t<decltype(speciesList.get(0))>;
