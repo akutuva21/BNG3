@@ -494,3 +494,82 @@ Persistent log of daily adversarial bug-hunting and bug-fixing passes across `Ru
   - `NetWriter` -> `NetReader` (`readFile(.net)`): `0.0` round-trip diff on `Species` count-relation observables, `delay(A, 1)`, `substanceUnits("Concentration")`, and `Arrhenius` energy rules.
   - `MatlabWriter`, `MexWriter`, `XppOdeWriter`: verified fail-closed refusals on `bng3_events`, `delay(x, tau)`, and `delay=` (where unsupported).
   - `jax_ode`: verified `Hill(n=2)` zero-init, `substanceUnits("Concentration")`, and fail-closed refusals on `bng3_events`, `delay=`, and `delay(x, tau)`.
+
+
+---
+
+## 2026-12-25
+
+- **Base**: `origin/main` (`1e777d78`) in `akutuva21/BNG3` — fresh stack (`PREV_PR=none`, no open `fix/daily-redteam-*` PRs)
+- **Branch**: `fix/daily-redteam-2026-12-25`
+- **Hunted lanes**:
+  - **Lane 2**: Network Generation, Symmetry & Pattern Matching (`cpp/engine/CompiledSpeciesIndex.hpp`, `cpp/engine/CompiledComplexRule.hpp`, `cpp/engine/ObservableProjection.cpp`, `cpp/engine/NetworkRulePlan.cpp` vs `BNG2.pl` 2.9.5, `libRoadRunner` 2.10.0, exact closed-form kinetics, and Boltzmann detailed balance)
+  - **Lane 8**: Python API, CLI & Bindings (`python/bionetgen/model.py`, `bngir.py`, `crnt.py`, `identifiability.py`, `sensitivity.py`, `scan.py`, `gsa.py`, `petab.py`, `builder.py`, `network/`, `modelapi/bngmodel`)
+  - **Lane 9**: ASan / UBSan Native C++ Fuzzing (`build-asan` with `-fsanitize=address,undefined -fno-omit-frame-pointer`: full CTest, structured & mutational fuzzing of `bng_cpp` across the new `SsaSimulator`/`SsaFunctionalVm`, `NFnext`, `.net` reader, and malformed BNGL)
+- **Open PRs deduplicated against**: `#30` (`fix/cov-blindspots-2026-12-25`: `jax_ssa.py`, units, volume gradients, contact maps), `#29` (`perf/evolve-2026-12-24`: `PlaSimulator`), `#28` (`perf/daily-wasm-2026-12-24`: `cpp/atomizer/comp_flattener.cpp`, `writer_math.cpp`).
+
+### Fixed Bugs
+
+1. **RT-2026-12-25-01 (Critical — `cpp/engine/CompiledSpeciesIndex.hpp`)**: `detail::computeExactCanonKey()`'s single-molecule (`M == 1`) fast path hardcoded `nBonds = 0` and completely omitted intramolecular bonds from the canonical key, silently collapsing distinct single-molecule intramolecular bond isomers into a single species during network generation, emptying observables for swallowed isomers, redirecting reactions to the wrong product, and breaking detailed balance / reversibility.
+   - **Minimal reproducers**:
+     - `A(a,b,c,d)` with `A(a,b) -> A(a!1,b!1) k1`, `A(c,d) -> A(c!1,d!1) k1`, `A(a,c) -> A(a!1,c!1) k2`, `A(b,d) -> A(b!1,d!1) k2` forming isomers `A(a!1,b!1,c!2,d!2)` and `A(a!1,c!1,b!2,d!2)`.
+     - Reversible `A(b,b,c,c)` with `A(b,b) <-> A(b!1,b!1)`, `A(c,c) <-> A(c!1,c!1)`, `A(b,c) <-> A(b!1,c!1)` forming `A(b!1,b!1,c!2,c!2)` and `A(b!1,b!2,c!1,c!2)`.
+     - State-distinguished duplicate sites `A(x~u,x~p,y,z)` forming `A(x~u!1,x~p!2,y!1,z!2)` vs `A(x~u!1,x~p!2,y!2,z!1)`.
+   - **Independent oracle comparison (`BNG2.pl` 2.9.5 + exact closed-form integrals + Boltzmann detailed balance)**:
+     - On `A(a,b,c,d)`: `BNG2.pl` generates `7` species / `8` reactions (`IsoAB_CD(2)` and `IsoAC_BD(2)` matching closed-form integrals); before fix, BNG3 collapsed `A(a!1,c!1,b!2,d!2)` into `A(a!1,b!1,c!2,d!2)` (`6` species, `IsoAC_BD = 0`).
+     - On reversible `A(b,b,c,c)`: `BNG2.pl` generates `6` species / `12` reactions satisfying exact Boltzmann equilibrium (`BC_BC / BB_CC` species ratio `= 2`); before fix, BNG3 generated `5` species / `11` reactions with an irreversible sink and `BC_BC = 0`.
+   - **Root cause**: `computeExactCanonKey()` returned early for `M == 1` with `dst[2] = 0U` without checking `!sp.bonds.empty()`. Delegating `M == 1 && !sp.bonds.empty()` to `emitDiscreteCanonKey(sp, &rank0, sc, out.words)` canonically encodes all intramolecular bonds with zero overhead on the zero-bond monomer fast path.
+   - **Fix commit**: `b8ee0543` (`fix(netgen): encode intramolecular bonds in single-molecule canonical keys`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_25.py::test_monomer_intramolecular_bond_isomers_distinct`
+     - `tests/python/test_redteam_2026_12_25.py::test_monomer_intramolecular_duplicate_sites_detailed_balance`
+     - `tests/python/test_redteam_2026_12_25.py::test_monomer_intramolecular_state_distinguished_isomers`
+
+2. **RT-2026-12-25-02 (Critical — `cpp/engine/CompiledComplexRule.hpp`)**: `CompiledComplexRule::enumeratePatternIsos()` and `computeExactRuleSymmetryFactor()`'s `sameOrder` check ignored pattern-level prefix compartments (`outerCompId` and `outerCompIsPrefix`), causing 2-reactant rules whose reactant patterns differ only by prefix compartment to be misclassified as symmetric homodimers (`reactantsSymmetric_ = true`, `nMatchPats = 1`) and completely skip matching the second reactant compartment.
+   - **Minimal reproducers**:
+     - `@EC:A(s~u) + @PM:A(s~u) -> @EC:A(s~p) + @PM:A(s~p) k` with `EC 3 1`, `PM 2 1 EC`, `@EC:A(s~u) 10`, `@PM:A(s~u) 20`.
+     - `@EC:A(s~u) + A(s~u) -> @EC:A(s~p) + A(s~p) k` (one prefix-qualified reactant, one unqualified reactant).
+   - **Independent oracle comparison (suffix-compartment `BNG2.pl` equivalent + legacy kernel + exact closed-form bimolecular kinetics)**:
+     - On `@EC:A(s~u) + @PM:A(s~u)`: exact `4` species, `1` reaction (`@EC:A + @PM:A -> @EC:Ap + @PM:Ap` at rate `k`); before fix, BNG3 emitted `3` species and the bogus homodimer reaction `@EC:A + @EC:A -> @EC:Ap + @EC:Ap` (`Ap_PM = 0.0`, `100%` error).
+     - On `@EC:A(s~u) + A(s~u)`: exact `4` species, `2` reactions (`@EC:A + @EC:A` and `@EC:A + @PM:A`); before fix, BNG3 generated `3` species / `1` reaction and dropped `@PM:A` completely.
+   - **Root cause**: `compilePattern()` leaves `dm.compId = -1` for molecules in prefix-compartment patterns and stores the compartment on `CompiledPat::outerCompId` / `outerCompIsPrefix`, which `enumeratePatternIsos()` never compared. Checking `a.outerCompId != b.outerCompId || a.outerCompIsPrefix != b.outerCompIsPrefix` in `enumeratePatternIsos()` (and in `sameOrder`) preserves exact symmetry for identical prefix compartments (`@EC:A + @EC:A`) while keeping distinct prefix compartments distinct.
+   - **Fix commit**: `f2b0dd13` (`fix(netgen): include prefix compartment in compiled rule pattern symmetry`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_25.py::test_prefix_compartment_distinct_reactants_not_collapsed_to_homodimer`
+     - `tests/python/test_redteam_2026_12_25.py::test_prefix_compartment_qualified_and_unqualified_reactants`
+     - `tests/python/test_redteam_2026_12_25.py::test_prefix_compartment_same_compartment_homodimer_preserves_symmetry`
+
+3. **RT-2026-12-25-03 (High — `cpp/engine/CompiledComplexRule.hpp`)**: `CompiledComplexRule` only cleared `plan.reactantsSymmetric_` for reactant filters (`!f.products`), leaving the unordered bimolecular half-loop (`i0 <= i1`, `pairScale = 2.0`) enabled when product filters (`include_products` / `exclude_products`) were present on symmetric-reactant 2-product rules, causing valid reactions to be silently dropped or emitted at `2x` their true rate.
+   - **Minimal reproducers**: `A(s~u) + A(s~u) -> A(s~p) + A(s~p) k <modifier>` on `A(s~u,t~0) 10`, `A(s~u,t~1) 20` for `<modifier>` in `{include_products(1,A(t~1)), exclude_products(1,A(t~1)), include_products(2,A(t~1)), include_products(1,A(t~0)) include_products(2,A(t~1))}`.
+   - **Independent oracle comparison (`BNG2.pl` 2.9.5 + legacy kernel + exact closed-form kinetics)**:
+     - `include_products(1,A(t~1))`: `BNG2.pl` generates `4` species / `2` reactions (`1,2 -> 3,4` and `2,2 -> 3,3`, both `0.5*k`); before fix, BNG3 generated `3` species / `1` reaction (`Ap0 = 0`, `100%` error).
+     - `exclude_products(1,A(t~1))`, `include_products(2,A(t~1))`, and `include_products(1,A(t~0)) include_products(2,A(t~1))`: `BNG2.pl` emits `1,2 -> 3,4` at rate `0.5*k`; before fix, BNG3 emitted it at `1.0*k` (`2x` error).
+   - **Root cause**: Swapping `(i0, i1)` in a 2-product rule swaps product slot `0` and product slot `1`, so asymmetric product filters break unordered-pair symmetry just like reactant filters. Clearing `plan.reactantsSymmetric_ = false` whenever `!plan.filters_.empty()` evaluates both ordered pairs while retaining the exact `ruleSymmetryFactor_`.
+   - **Fix commit**: `cba77315` (`fix(netgen): disable symmetric reactant half-loop when product filters are present`).
+   - **Regression test**:
+     - `tests/python/test_redteam_2026_12_25.py::test_symmetric_reactants_with_asymmetric_product_filters` (4 parametrized modifier cases)
+
+4. **RT-2026-12-25-04 (High — `cpp/engine/CompiledComplexRule.hpp`)**: `applyMutationsAndEmit()` evaluated `passesProductFilters(scratchComps_, nProds)` before validating bond topology and inferring each product's `outerCompId`, causing prefix-compartment product filters (`include_products(1,@EC:...)`, `exclude_products(1,@PM:...)`) on compartmental binding and unbinding rules to match against stale/unset `outerCompId` (`-1` or reactant `sp0`'s compartment), dropping valid reactions and emitting excluded reactions.
+   - **Minimal reproducers**:
+     - Unbinding: `@PM:L(r!1)@EC.R(l!1)@PM 10`, `L(r!1).R(l!1) -> L(r) + R(l) k include_products(1,@EC:L())` (and `exclude_products(1,@EC:L())`).
+     - Binding: `@EC:L(r) 10`, `@PM:R(l) 10`, `L(r) + R(l) -> L(r!1).R(l!1) k include_products(1,@PM:L())` (and `exclude_products(1,@PM:L())`).
+   - **Independent oracle comparison (`BNG2.pl` 2.9.5 + exact closed-form kinetics)**:
+     - `BNG2.pl` emits `1` reaction for both `include_products` cases and `0` reactions for both `exclude_products` cases; before fix, BNG3 inverted all four (`0` reactions for both `include_products`, `1` reaction for both `exclude_products`).
+   - **Root cause**: `passesProductFilters()` ran at line 2180 before `schema.inferAndValidateCompartment(...)` populated `scratchComps_[k].outerCompId` at line 2192. Moving `passesProductFilters()` directly after compartment inference fixes both binding and unbinding.
+   - **Fix commit**: `efa0fb12` (`fix(netgen): infer product outer compartment before running product filters`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_25.py::test_prefix_compartment_product_filter_on_unbinding` (`include_products`, `exclude_products`)
+     - `tests/python/test_redteam_2026_12_25.py::test_prefix_compartment_product_filter_on_binding` (`include_products`, `exclude_products`)
+
+### Deferred / Reproduced Only
+
+- None.
+
+### Probed / Clean Surfaces
+
+- **Lane 2 — Network Generation, Symmetry & Pattern Matching (vs `BNG2.pl` 2.9.5 & exact laws)**:
+  - Asymmetric `include_reactants` / `exclude_reactants` on symmetric reactant patterns, asymmetric `include_products` on symmetric 1->2 cleavage, `{MatchOnce}` on single/two-site one-sided symmetric patterns, asymmetric 1-tag and 2-tag local functions on symmetric reactants, trimolecular 3-reactant rules (`3A` symmetric, `3A` asymmetric chain, `3A` ring, `2A+B`, `include_reactants(3, ...)`), energy BNGL `Arrhenius` (homodimer two-site, multi-pattern overlap, compartments), `DeleteMolecules` with wildcard bond `!+`, 1-reactant and 2-reactant bond swaps, double-bonded heterodimer, `Species` count-relation observables (`==`, `>=`, `>`) in global functions, `Molecules` & `Species` prefix/suffix compartment observables, `MoleculesObservables => CountUnique` and `SpeciesObservables => CountUnique`, context-multiplicity reaction-center deduplication, duplicate components (`A(b,b)` partial/omitted/state-change), and `check_iso=>0`.
+- **Lane 8 — Python API, CLI & Bindings**:
+  - `BioNetGenModel` (`set_parameter` on seed/volume/derived parameters after `generate_network`, live `add_reaction_rule`/`remove_reaction_rule`/`move_species_to_compartment`, `to_bngl()` round-trip, `substanceUnits("Concentration")`, `write_sbml()` fail-closed on energy patterns), `bngir` (`to_bngir`/`from_bngir` round-trip across Arrhenius, count-relation observables, `MatchOnce` + filters, prefix compartments, local functions, `TotalRate` + `Sat`, `MoveConnected`), `identifiability.extract_symbolic_ode_system` (homodimer, `TotalRate`, compartments, derived volume param, `Sat`, `Hill(n=2)`, zero-order compartment synthesis), `crnt.compute_crnt_eligibility` & `export_crnt_lean_network_data`, `sensitivity_analysis` (seed/rate/compartment volume/Arrhenius/local function/`substanceUnits`), `parameter_scan` (`Arrhenius`, local function, compartment volume), `petab.evaluate_nll` (condition overrides for compartment volume & seed species, preequilibration at `t=0` and `t=1`, `observableParameters`/`noiseParameters`, fail-closed on `time=inf`), `gsa.global_sensitivity` (Morris exact additive check), `ModelBuilder`, `bionetgen.bngmodel` round-trip, `bionetgen.network.Network` round-trip, and new `SsaSimulator` mean parity vs ODE across compartments, `TotalRate` homodimer, `SsaFunctionalVm`, `Sat`, and derived parameter updates.
+- **Lane 9 — ASan / UBSan Native C++ Fuzzing (`build-asan`, `-fsanitize=address,undefined -fno-omit-frame-pointer`)**:
+  - `1053/1053` CTest passed both pre-fix and post-fix (`0` sanitizer hits), plus 11 structured adversarial inputs (including new `SsaSimulator`/`SsaFunctionalVm` div-by-zero, negative propensity, huge `5e9` population homodimer, empty network, `NFnext` cyclic ring + local function + `MoveConnected` + `DeleteMolecules` + `setParameter`/`setVolume`/`setConcentration` + `continue=>1`, 80-level deep expressions), 6 malformed `.net` inputs, 80 random mutational BNGL fuzz runs, and all 4 post-fix reproducers — `0` ASan/UBSan hits or crashes.
