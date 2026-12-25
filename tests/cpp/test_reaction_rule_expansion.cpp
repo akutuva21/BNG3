@@ -3071,4 +3071,61 @@ end model
         for (const auto& rxn : net.reactions.all()) factorSum += rxn.getFactor();
         CHECK(factorSum == Catch::Approx(6.0));
     }
+
+    SECTION("Singleton-anchored degree-1 leaf fast path and pruned symmetry canonicalization") {
+        // Exercises the M>=3 singleton-anchored degree-1 leaf CanonKey fast path
+        // (repeated single-site E/F leaves on unique hub S), duplicate-site hub
+        // fallback (two E leaves on identical hub sites d,d), and singleton-skip
+        // WL-1 + prefix-pruned symmetry search on a 6-molecule directed ring.
+        auto starModel = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+  kr 0.5
+end parameters
+begin molecule types
+  S(p1~u~p,p2~u~p,p3~u~p)
+  E(s)
+end molecule types
+begin seed species
+  S(p1~u!1,p2~u!2,p3~u).E(s!1).E(s!2) 10
+  E(s!2).S(p3~u,p2~u!2,p1~u!1).E(s!1) 5
+end seed species
+begin reaction rules
+  E(s) + S(p1~u) <-> E(s!1).S(p1~u!1) kf, kr
+  E(s) + S(p2~u) <-> E(s!1).S(p2~u!1) kf, kr
+  E(s) + S(p3~u) <-> E(s!1).S(p3~u!1) kf, kr
+end reaction rules
+end model
+)");
+        REQUIRE(starModel != nullptr);
+        const auto starNet = engine::NetworkGenerator(*starModel).generateNative(10);
+        // 2 isomorphic seed permutations merge (amount 15); 8 occupancy states of S + free E = 9 species.
+        REQUIRE(starNet.species.size() == 9);
+        CHECK(starNet.species.get(0).getAmount() == Catch::Approx(15.0));
+        // 3 sites x 4 other-site configs x 2 directions = 24 reactions.
+        REQUIRE(starNet.reactions.size() == 24);
+
+        // Directed 6-spin ring: Burnside's lemma under C6 gives (64+2+4+8+4+2)/6 = 14 species.
+        auto ringModel = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+end parameters
+begin molecule types
+  R(l,r,s~0~1)
+end molecule types
+begin seed species
+  R(l!1,r!2,s~0).R(l!2,r!3,s~0).R(l!3,r!4,s~0).R(l!4,r!5,s~0).R(l!5,r!6,s~0).R(l!6,r!1,s~0) 1
+end seed species
+begin reaction rules
+  R(s~0) -> R(s~1) kf
+end reaction rules
+end model
+)");
+        REQUIRE(ringModel != nullptr);
+        const auto ringNet = engine::NetworkGenerator(*ringModel).generateNative(10);
+        CHECK(ringNet.species.size() == 14);
+        CHECK(ringNet.reactions.size() == 26);
+    }
 }

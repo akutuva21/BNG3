@@ -809,9 +809,18 @@ inline std::uint64_t mix64(std::uint64_t x) noexcept {
 }
 
 inline std::uint64_t hashCanonWords(const std::vector<std::uint32_t>& words) noexcept {
-    std::uint64_t h = 0xcbf29ce484222325ULL;
-    for (std::uint32_t w : words) {
-        h ^= static_cast<std::uint64_t>(w);
+    const std::size_t n = words.size();
+    const std::uint32_t* p = words.data();
+    std::uint64_t h = 0xcbf29ce484222325ULL ^ (static_cast<std::uint64_t>(n) * 0x9e3779b97f4a7c15ULL);
+    std::size_t i = 0;
+    for (; i + 1 < n; i += 2) {
+        std::uint64_t v = 0;
+        std::memcpy(&v, p + i, sizeof(std::uint64_t));
+        h ^= v;
+        h *= 0x100000001b3ULL;
+    }
+    if (i < n) {
+        h ^= static_cast<std::uint64_t>(p[i]);
         h *= 0x100000001b3ULL;
     }
     return mix64(h);
@@ -825,12 +834,19 @@ inline std::uint32_t packSiteTriple(std::uint16_t compNameId,
            static_cast<std::uint32_t>(bondCount & 0x3FU);
 }
 
-inline void emitDiscreteCanonKeyPrepacked(const CompactSpecies& sp,
-                                          const std::uint16_t* rankByMol,
-                                          const std::uint32_t* rawSiteTriples,
-                                          const std::uint32_t* sortedSiteTriples,
-                                          CanonScratch& sc,
-                                          std::vector<std::uint32_t>& outWords) {
+// Emits canonical key using pre-packed site triples; when `hasBest` is true,
+// compares lexicographically against `bestWords` on the fly and aborts early
+// as soon as a word is strictly greater (skipping remaining molecules and all
+// bond packing/sorting). Returns true iff !hasBest or outWords < bestWords.
+inline bool emitDiscreteCanonKeyPrepackedPruned(
+    const CompactSpecies& sp,
+    const std::uint16_t* rankByMol,
+    const std::uint32_t* rawSiteTriples,
+    const std::uint32_t* sortedSiteTriples,
+    CanonScratch& sc,
+    const std::vector<std::uint32_t>& bestWords,
+    bool hasBest,
+    std::vector<std::uint32_t>& outWords) {
     const std::size_t M = sp.mols.size();
     std::array<std::uint16_t, 64> molByRankStack{};
     std::uint16_t* molByRank = molByRankStack.data();
@@ -845,24 +861,54 @@ inline void emitDiscreteCanonKeyPrepacked(const CompactSpecies& sp,
     const std::size_t nBonds = sp.bonds.size();
     const std::size_t needed = 3 + M * 2 + sp.sites.size() + nBonds * 4;
     outWords.resize(needed);
-    std::uint32_t* dst = outWords.data();
+    std::uint32_t* base = outWords.data();
+    std::uint32_t* dst = base;
     *dst++ = static_cast<std::uint32_t>(sp.outerCompId + 1);
     *dst++ = static_cast<std::uint32_t>(M);
     *dst++ = static_cast<std::uint32_t>(nBonds);
 
+    // cmpState: 0 = equal to bestWords prefix so far, -1 = strictly less than bestWords.
+    // Note header words 0..2 are invariant across all permutations of the same species.
+    int cmpState = hasBest ? 0 : -1;
+    const std::uint32_t* bestPtr = hasBest ? bestWords.data() : nullptr;
+
     for (std::size_t r = 0; r < M; ++r) {
         const auto& m = sp.mols[molByRank[r]];
-        *dst++ = (static_cast<std::uint32_t>(m.typeId) << 16) |
-                 static_cast<std::uint32_t>(static_cast<std::uint16_t>(m.compId + 1));
-        *dst++ = m.siteCount;
+        const std::uint32_t w0 = (static_cast<std::uint32_t>(m.typeId) << 16) |
+                                 static_cast<std::uint32_t>(static_cast<std::uint16_t>(m.compId + 1));
+        const std::uint32_t w1 = m.siteCount;
+        if (cmpState == 0) {
+            const std::size_t off = static_cast<std::size_t>(dst - base);
+            if (w0 != bestPtr[off]) {
+                if (w0 > bestPtr[off]) return false;
+                cmpState = -1;
+            } else if (w1 != bestPtr[off + 1]) {
+                if (w1 > bestPtr[off + 1]) return false;
+                cmpState = -1;
+            }
+        }
+        *dst++ = w0;
+        *dst++ = w1;
         if (m.siteCount > 0) {
-            std::memcpy(dst, sortedSiteTriples + m.siteBegin,
-                        static_cast<std::size_t>(m.siteCount) * sizeof(std::uint32_t));
+            const std::uint32_t* src = sortedSiteTriples + m.siteBegin;
+            if (cmpState == 0) {
+                const std::uint32_t* bp = bestPtr + static_cast<std::size_t>(dst - base);
+                for (std::uint16_t k = 0; k < m.siteCount; ++k) {
+                    if (src[k] != bp[k]) {
+                        if (src[k] > bp[k]) return false;
+                        cmpState = -1;
+                        break;
+                    }
+                }
+            }
+            std::memcpy(dst, src, static_cast<std::size_t>(m.siteCount) * sizeof(std::uint32_t));
             dst += m.siteCount;
         }
     }
 
-    if (nBonds == 0) return;
+    if (nBonds == 0) {
+        return cmpState < 0;
+    }
 
     std::array<std::pair<std::uint64_t, std::uint64_t>, 32> bondStack;
     std::pair<std::uint64_t, std::uint64_t>* bondBuf = bondStack.data();
@@ -889,11 +935,34 @@ inline void emitDiscreteCanonKeyPrepacked(const CompactSpecies& sp,
     }
     for (std::size_t bi = 0; bi < nBonds; ++bi) {
         const auto& [ea, eb] = bondBuf[bi];
-        *dst++ = static_cast<std::uint32_t>(ea >> 32);
-        *dst++ = static_cast<std::uint32_t>(ea & 0xFFFFFFFFULL);
-        *dst++ = static_cast<std::uint32_t>(eb >> 32);
-        *dst++ = static_cast<std::uint32_t>(eb & 0xFFFFFFFFULL);
+        const std::uint32_t b0 = static_cast<std::uint32_t>(ea >> 32);
+        const std::uint32_t b1 = static_cast<std::uint32_t>(ea & 0xFFFFFFFFULL);
+        const std::uint32_t b2 = static_cast<std::uint32_t>(eb >> 32);
+        const std::uint32_t b3 = static_cast<std::uint32_t>(eb & 0xFFFFFFFFULL);
+        if (cmpState == 0) {
+            const std::uint32_t* bp = bestPtr + static_cast<std::size_t>(dst - base);
+            if (b0 != bp[0]) { if (b0 > bp[0]) return false; cmpState = -1; }
+            else if (b1 != bp[1]) { if (b1 > bp[1]) return false; cmpState = -1; }
+            else if (b2 != bp[2]) { if (b2 > bp[2]) return false; cmpState = -1; }
+            else if (b3 != bp[3]) { if (b3 > bp[3]) return false; cmpState = -1; }
+        }
+        *dst++ = b0;
+        *dst++ = b1;
+        *dst++ = b2;
+        *dst++ = b3;
     }
+    return cmpState < 0;
+}
+
+inline void emitDiscreteCanonKeyPrepacked(const CompactSpecies& sp,
+                                          const std::uint16_t* rankByMol,
+                                          const std::uint32_t* rawSiteTriples,
+                                          const std::uint32_t* sortedSiteTriples,
+                                          CanonScratch& sc,
+                                          std::vector<std::uint32_t>& outWords) {
+    static const std::vector<std::uint32_t> kEmpty;
+    emitDiscreteCanonKeyPrepackedPruned(
+        sp, rankByMol, rawSiteTriples, sortedSiteTriples, sc, kEmpty, false, outWords);
 }
 
 inline void emitDiscreteCanonKey(const CompactSpecies& sp,
@@ -976,7 +1045,7 @@ inline void emitDiscreteCanonKey(const CompactSpecies& sp,
 }
 
 // Register-sorted 64-bit hash 1-WL color refinement over precomputed bound-only CSR
-// adjacency (skips all unbound sites and avoids re-packing static edge bits per round).
+// adjacency, skipping singleton color classes (whose edges cannot split them).
 inline std::size_t refineWL1CSR(std::size_t M,
                                 const std::uint16_t* adjBegin,
                                 const std::uint16_t* adjPartner,
@@ -993,13 +1062,32 @@ inline std::size_t refineWL1CSR(std::size_t M,
         sigBuf = sc.hashSigs.data();
     }
 
+    std::array<std::uint16_t, 64> colorCntStack;
+    std::vector<std::uint16_t> colorCntHeap;
+    std::uint16_t* colorCnt = colorCntStack.data();
+    if (M > colorCntStack.size()) {
+        colorCntHeap.resize(M);
+        colorCnt = colorCntHeap.data();
+    }
+
     std::array<std::uint64_t, 16> edgeStack;
     for (std::size_t round = 0; round < M; ++round) {
+        std::memset(colorCnt, 0, prevDistinct * sizeof(std::uint16_t));
         for (std::size_t mIdx = 0; mIdx < M; ++mIdx) {
+            ++colorCnt[color[mIdx]];
+        }
+        for (std::size_t mIdx = 0; mIdx < M; ++mIdx) {
+            const std::uint16_t curC = color[mIdx];
+            if (colorCnt[curC] == 1U) {
+                // Singleton color class: strictly distinct top-16 bits, skip all edges.
+                sigBuf[mIdx] = {static_cast<std::uint64_t>(curC) << 48,
+                                static_cast<std::uint16_t>(mIdx)};
+                continue;
+            }
             const std::uint16_t eStart = adjBegin[mIdx];
             const std::uint16_t eEnd = adjBegin[mIdx + 1];
             const std::size_t eCnt = static_cast<std::size_t>(eEnd - eStart);
-            std::uint64_t h = mix64(static_cast<std::uint64_t>(color[mIdx]) ^ 0x9e3779b97f4a7c15ULL);
+            std::uint64_t h = mix64(static_cast<std::uint64_t>(curC) ^ 0x9e3779b97f4a7c15ULL);
             if (eCnt == 1) {
                 const std::uint64_t edgeSig =
                     (static_cast<std::uint64_t>(color[adjPartner[eStart]]) << 48) |
@@ -1029,7 +1117,11 @@ inline std::size_t refineWL1CSR(std::size_t M,
                     h = mix64(h ^ mix64(eBuf[ei]));
                 }
             }
-            sigBuf[mIdx] = {h, static_cast<std::uint16_t>(mIdx)};
+            // Keep curC in top 16 bits so refinement strictly subdivides each cell
+            // and can never collide with a singleton color class.
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(curC) << 48) | (h & 0x0000FFFFFFFFFFFFULL);
+            sigBuf[mIdx] = {key, static_cast<std::uint16_t>(mIdx)};
         }
         sortSmall(sigBuf, M);
         std::uint16_t nextColor = 0;
@@ -1104,26 +1196,28 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
         }
     }
 
-    // Fast path for M >= 3 when all molecules have pairwise distinct typeIds (<64):
-    // typeId alone defines a unique, strictly isomorphism-invariant canonical rank,
-    // bypassing intrinsic hashing and WL-1 refinement entirely.
+    // Fast paths for M >= 3 when all molecule typeIds < 64:
+    //  (a) allDistinctTypes (dupTypes == 0): typeId alone defines a unique
+    //      isomorphism-invariant canonical rank.
+    //  (b) singleton-anchored degree-1 leaves (dupTypes != 0, M <= 64): every
+    //      repeated-type molecule has siteCount == 1 bonded to a unique-type
+    //      hub molecule; 1-hop edge signature distinguishes all leaves in O(M)
+    //      without intrinsic hashing, CSR construction, or WL-1 refinement.
     if (M >= 3) {
         std::uint64_t seenTypes = 0;
-        bool allDistinctTypes = true;
+        std::uint64_t dupTypes = 0;
+        bool allSmallTypes = true;
         for (std::size_t m = 0; m < M; ++m) {
             const std::uint16_t tid = sp.mols[m].typeId;
             if (tid >= 64U) {
-                allDistinctTypes = false;
+                allSmallTypes = false;
                 break;
             }
             const std::uint64_t bit = std::uint64_t{1} << tid;
-            if (seenTypes & bit) {
-                allDistinctTypes = false;
-                break;
-            }
+            dupTypes |= (seenTypes & bit);
             seenTypes |= bit;
         }
-        if (allDistinctTypes) {
+        if (allSmallTypes && dupTypes == 0ULL) {
             std::array<std::uint32_t, 64> typeMolStack;
             std::uint32_t* typeMol = typeMolStack.data();
             // M <= 64 is guaranteed because allDistinctTypes implies M <= 64 distinct bits.
@@ -1139,6 +1233,74 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
             emitDiscreteCanonKey(sp, rankByMol.data(), sc, out.words);
             out.hash = hashCanonWords(out.words);
             return true;
+        }
+        if (allSmallTypes && M <= 64U) {
+            // Check if every repeated-type molecule is a single-site leaf bonded
+            // to a singleton-type molecule; build a single register-sorted 64-bit
+            // isomorphism-invariant key per molecule:
+            //   [63..58] m.typeId (6 bits)
+            //   [57..6]  52-bit 1-hop edge+comp signature (0 for singleton-type)
+            //   [5..0]   molIdx (stripped before uniqueness check)
+            bool allAnchoredLeaves = true;
+            std::array<std::uint64_t, 64> leafKeys;
+            for (std::size_t m = 0; m < M; ++m) {
+                const auto& mol = sp.mols[m];
+                const std::uint64_t bit = std::uint64_t{1} << mol.typeId;
+                if ((dupTypes & bit) == 0ULL) {
+                    leafKeys[m] = (static_cast<std::uint64_t>(mol.typeId) << 58) |
+                                  static_cast<std::uint64_t>(m);
+                    continue;
+                }
+                if (mol.siteCount != 1U) {
+                    allAnchoredLeaves = false;
+                    break;
+                }
+                const auto& s = sp.sites[mol.siteBegin];
+                if (s.bondPartner < 0) {
+                    allAnchoredLeaves = false;
+                    break;
+                }
+                const auto& ps = sp.sites[static_cast<std::size_t>(s.bondPartner)];
+                const auto& pmol = sp.mols[ps.molIdx];
+                if ((dupTypes & (std::uint64_t{1} << pmol.typeId)) != 0ULL ||
+                    mol.compId >= 255 || ps.compNameId >= 1024U ||
+                    ps.stateId >= 255 || s.stateId >= 255 || s.compNameId >= 1024U) {
+                    allAnchoredLeaves = false;
+                    break;
+                }
+                // Strictly injective 52-bit edge+state+compartment signature:
+                // compId(8) + pmol.typeId(6) + ps.compNameId(10) + ps.stateId(8) +
+                // s.compNameId(10) + s.stateId(8) = 50 bits <= 52 bits!
+                const std::uint64_t sig =
+                    (static_cast<std::uint64_t>(static_cast<std::uint8_t>(mol.compId + 1)) << 42) |
+                    (static_cast<std::uint64_t>(pmol.typeId) << 36) |
+                    (static_cast<std::uint64_t>(ps.compNameId) << 26) |
+                    (static_cast<std::uint64_t>(static_cast<std::uint8_t>(ps.stateId + 1)) << 18) |
+                    (static_cast<std::uint64_t>(s.compNameId) << 8) |
+                    static_cast<std::uint64_t>(static_cast<std::uint8_t>(s.stateId + 1));
+                leafKeys[m] = (static_cast<std::uint64_t>(mol.typeId) << 58) |
+                              (sig << 6) |
+                              static_cast<std::uint64_t>(m);
+            }
+            if (allAnchoredLeaves) {
+                sortSmall(leafKeys.data(), M);
+                bool allUnique = true;
+                for (std::size_t i = 1; i < M; ++i) {
+                    if ((leafKeys[i] >> 6) == (leafKeys[i - 1] >> 6)) {
+                        allUnique = false;
+                        break;
+                    }
+                }
+                if (allUnique) {
+                    std::array<std::uint16_t, 64> rankByMol{};
+                    for (std::size_t r = 0; r < M; ++r) {
+                        rankByMol[leafKeys[r] & 0x3FU] = static_cast<std::uint16_t>(r);
+                    }
+                    emitDiscreteCanonKey(sp, rankByMol.data(), sc, out.words);
+                    out.hash = hashCanonWords(out.words);
+                    return true;
+                }
+            }
         }
     }
 
@@ -1229,17 +1391,24 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
         return true;
     }
 
-    // Build compact bound-only CSR adjacency once for root WL-1 and all symmetry branches.
-    const std::size_t maxAdjEdges = sp.bonds.size() * 2;
+    // Build compact bound-only CSR adjacency directly from sp.bonds (touching
+    // only bound sites instead of scanning all unbound sites across M molecules).
+    const std::size_t nBonds = sp.bonds.size();
+    const std::size_t maxAdjEdges = nBonds * 2;
     std::array<std::uint16_t, 65> adjBeginStack;
+    std::array<std::uint16_t, 64> adjCursorStack;
     std::array<std::uint16_t, 128> adjPartnerStack;
     std::array<std::uint64_t, 128> adjStaticStack;
     std::uint16_t* adjBegin = adjBeginStack.data();
+    std::uint16_t* adjCursor = adjCursorStack.data();
     std::uint16_t* adjPartner = adjPartnerStack.data();
     std::uint64_t* adjStaticBits = adjStaticStack.data();
+    std::vector<std::uint16_t> adjCursorHeap;
     if (M + 1 > adjBeginStack.size()) {
         sc.adjBegin.resize(M + 1);
         adjBegin = sc.adjBegin.data();
+        adjCursorHeap.resize(M);
+        adjCursor = adjCursorHeap.data();
     }
     if (maxAdjEdges > adjPartnerStack.size()) {
         sc.adjPartner.resize(maxAdjEdges);
@@ -1247,24 +1416,35 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
         adjPartner = sc.adjPartner.data();
         adjStaticBits = sc.adjStaticBits.data();
     }
-    std::uint16_t edgeCursor = 0;
-    for (std::size_t mIdx = 0; mIdx < M; ++mIdx) {
-        adjBegin[mIdx] = edgeCursor;
-        const auto& m = sp.mols[mIdx];
-        for (std::uint16_t k = 0; k < m.siteCount; ++k) {
-            const auto& s = sp.sites[m.siteBegin + k];
-            if (s.bondPartner < 0) continue;
-            const auto& ps = sp.sites[static_cast<std::size_t>(s.bondPartner)];
-            adjPartner[edgeCursor] = ps.molIdx;
-            adjStaticBits[edgeCursor] =
-                (static_cast<std::uint64_t>(s.compNameId) << 32) |
-                (static_cast<std::uint64_t>(static_cast<std::uint16_t>(s.stateId + 1)) << 20) |
-                (static_cast<std::uint64_t>(ps.compNameId) << 10) |
-                static_cast<std::uint64_t>(static_cast<std::uint16_t>(ps.stateId + 1));
-            ++edgeCursor;
-        }
+    std::memset(adjBegin, 0, (M + 1) * sizeof(std::uint16_t));
+    for (std::size_t bi = 0; bi < nBonds; ++bi) {
+        const auto& b = sp.bonds[bi];
+        ++adjBegin[sp.sites[b.siteA].molIdx + 1];
+        ++adjBegin[sp.sites[b.siteB].molIdx + 1];
     }
-    adjBegin[M] = edgeCursor;
+    for (std::size_t mIdx = 0; mIdx < M; ++mIdx) {
+        adjBegin[mIdx + 1] = static_cast<std::uint16_t>(adjBegin[mIdx + 1] + adjBegin[mIdx]);
+        adjCursor[mIdx] = adjBegin[mIdx];
+    }
+    for (std::size_t bi = 0; bi < nBonds; ++bi) {
+        const auto& b = sp.bonds[bi];
+        const auto& sa = sp.sites[b.siteA];
+        const auto& sb = sp.sites[b.siteB];
+        const std::uint16_t posA = adjCursor[sa.molIdx]++;
+        adjPartner[posA] = sb.molIdx;
+        adjStaticBits[posA] =
+            (static_cast<std::uint64_t>(sa.compNameId) << 32) |
+            (static_cast<std::uint64_t>(static_cast<std::uint16_t>(sa.stateId + 1)) << 20) |
+            (static_cast<std::uint64_t>(sb.compNameId) << 10) |
+            static_cast<std::uint64_t>(static_cast<std::uint16_t>(sb.stateId + 1));
+        const std::uint16_t posB = adjCursor[sb.molIdx]++;
+        adjPartner[posB] = sa.molIdx;
+        adjStaticBits[posB] =
+            (static_cast<std::uint64_t>(sb.compNameId) << 32) |
+            (static_cast<std::uint64_t>(static_cast<std::uint16_t>(sb.stateId + 1)) << 20) |
+            (static_cast<std::uint64_t>(sa.compNameId) << 10) |
+            static_cast<std::uint64_t>(static_cast<std::uint16_t>(sa.stateId + 1));
+    }
 
     const std::size_t distinct =
         refineWL1CSR(M, adjBegin, adjPartner, adjStaticBits, rootColor, initDistinct, sc);
@@ -1289,8 +1469,9 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
                 budgetExceeded = true;
                 return;
             }
-            emitDiscreteCanonKeyPrepacked(sp, curColor, rawTriples, sortedTriples, sc, sc.candWords);
-            if (!hasBest || sc.candWords < sc.bestWords) {
+            if (emitDiscreteCanonKeyPrepackedPruned(
+                    sp, curColor, rawTriples, sortedTriples, sc,
+                    sc.bestWords, hasBest, sc.candWords)) {
                 sc.bestWords.swap(sc.candWords);
                 hasBest = true;
             }
