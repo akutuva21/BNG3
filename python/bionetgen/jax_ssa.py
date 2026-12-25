@@ -207,15 +207,9 @@ def simulate(
                 "normal range (subnormals may be flushed to zero by XLA); "
                 "rescale time/rate units or enable jax_enable_x64"
             )
-        # Guard against waiting-time underflow: tau = -log(u) / a0 can round
-        # into subnormals or zero when 1 / a0 approaches float_limits.tiny.
-        max_rate = float(np.max(raw_rates)) if raw_rates.size else 0.0
-        if max_rate > 0.0 and (1.0 / max_rate) < 1e4 * float(float_limits.tiny):
-            raise OverflowError(
-                f"JAX SSA waiting-time scale (1/rate ≈ {1.0 / max_rate:.3e}) approaches "
-                f"{np_float_dtype.name} subnormal underflow; rescale time/rate units or "
-                "enable jax_enable_x64"
-            )
+        # tau = -log(u) / a0. Keep the waiting-time safety margin in
+        # propensity units so the check itself never forms a subnormal.
+        max_safe_a0 = 1.0 / (1e4 * float(float_limits.tiny))
         if final_time > float_limits.max or final_time < float_limits.tiny:
             raise OverflowError(
                 f"JAX SSA t_end lies outside {np_float_dtype.name} normal range; "
@@ -307,6 +301,7 @@ def simulate(
                     jnp.bool_(False),
                     jnp.bool_(False),
                     jnp.bool_(False),
+                    jnp.bool_(False),
                 )
             obs_history = (
                 jnp.zeros((n_steps + 1, G), dtype=float_dtype).at[0].set(init_obs)
@@ -327,6 +322,7 @@ def simulate(
                 jnp.bool_(False),
                 jnp.bool_(False),
                 jnp.bool_(False),
+                jnp.bool_(False),
             )
 
             def cond_fun(val):
@@ -339,12 +335,14 @@ def simulate(
                     obs,
                     next_idx,
                     prop_overflowed,
+                    wait_underflowed,
                     pop_overflowed,
                     pop_underflowed,
                 ) = val
                 not_done = (
                     (next_idx <= n_steps)
                     & (~prop_overflowed)
+                    & (~wait_underflowed)
                     & (~pop_overflowed)
                     & (~pop_underflowed)
                 )
@@ -362,6 +360,7 @@ def simulate(
                     obs,
                     next_idx,
                     prop_overflowed,
+                    wait_underflowed,
                     pop_overflowed,
                     pop_underflowed,
                 ) = val
@@ -369,6 +368,9 @@ def simulate(
                 cum = jnp.cumsum(props)
                 a0 = cum[-1]
                 is_overflow = (~jnp.isfinite(a0)) | (~jnp.all(jnp.isfinite(props)))
+
+                unsafe_wait = (~is_overflow) & (a0 > max_safe_a0)
+                invalid_scale = is_overflow | unsafe_wait
 
                 key, k1, k2 = jax.random.split(key, 3)
                 u1 = jax.random.uniform(
@@ -387,7 +389,7 @@ def simulate(
                 )
 
                 # An absorbing state has no next reaction at any finite time.
-                valid_a0 = (a0 > zero_f) & (~is_overflow)
+                valid_a0 = (a0 > zero_f) & (~invalid_scale)
                 safe_a0 = jnp.where(valid_a0, a0, jnp.asarray(1.0, dtype=float_dtype))
                 tau = jnp.where(
                     valid_a0,
@@ -421,7 +423,7 @@ def simulate(
                     | ((dt_hi == safe_ev_hi) & (dt_lo <= ev_lo))
                 )
 
-                def step_overflow():
+                def step_invalid_scale():
                     return (
                         t_hi,
                         t_lo,
@@ -430,7 +432,8 @@ def simulate(
                         events,
                         obs,
                         next_idx,
-                        jnp.bool_(True),
+                        is_overflow,
+                        unsafe_wait,
                         pop_overflowed,
                         pop_underflowed,
                     )
@@ -447,6 +450,7 @@ def simulate(
                         new_obs,
                         next_idx + 1,
                         prop_overflowed,
+                        wait_underflowed,
                         pop_overflowed,
                         pop_underflowed,
                     )
@@ -462,7 +466,7 @@ def simulate(
                         jnp.argmax(gt_mask).astype(jnp.int32),
                         last_pos,
                     )
-                    can_fire = (last_pos >= 0) & (~is_overflow)
+                    can_fire = (last_pos >= 0) & (~invalid_scale)
                     safe_idx = jnp.maximum(r_idx, jnp.int32(0))
                     delta = j_delta_V[safe_idx]
                     will_overflow = can_fire & jnp.any(
@@ -484,13 +488,14 @@ def simulate(
                         obs,
                         next_idx,
                         prop_overflowed,
+                        wait_underflowed,
                         pop_overflowed | will_overflow,
                         pop_underflowed | will_underflow,
                     )
 
                 return lax.cond(
-                    is_overflow,
-                    step_overflow,
+                    invalid_scale,
+                    step_invalid_scale,
                     lambda: lax.cond(reach_grid, step_grid, step_event),
                 )
 
@@ -503,6 +508,7 @@ def simulate(
                 final_obs,
                 final_idx,
                 final_prop_overflow,
+                final_wait_underflow,
                 final_pop_overflow,
                 final_pop_underflow,
             ) = lax.while_loop(cond_fun, body_fun, init_val)
@@ -525,6 +531,7 @@ def simulate(
                 final_events,
                 completed_obs,
                 final_prop_overflow,
+                final_wait_underflow,
                 final_pop_overflow,
                 final_pop_underflow,
             )
@@ -548,6 +555,7 @@ def simulate(
             events_batch,
             obs_batch,
             prop_overflow_batch,
+            wait_underflow_batch,
             pop_overflow_batch,
             pop_underflow_batch,
         ) = vmapped_sim(keys)
@@ -556,6 +564,7 @@ def simulate(
 
         has_pop_overflow = bool(jnp.any(pop_overflow_batch))
         has_pop_underflow = bool(jnp.any(pop_underflow_batch))
+        has_wait_underflow = bool(jnp.any(wait_underflow_batch))
         has_prop_overflow = bool(jnp.any(prop_overflow_batch))
 
     if has_pop_overflow:
@@ -572,6 +581,13 @@ def simulate(
         raise ValueError(
             "JAX SSA propensity overflowed floating-point precision; "
             "reduce rate scale or enable jax_enable_x64"
+        )
+
+    if has_wait_underflow:
+        raise OverflowError(
+            "JAX SSA waiting-time scale (1/total propensity) approaches "
+            f"{np_float_dtype.name} subnormal underflow; rescale time/rate units or "
+            "enable jax_enable_x64"
         )
 
     sim_time_sec = max(1e-6, t_sim_end - t_sim_start)
