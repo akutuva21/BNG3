@@ -2,7 +2,7 @@
 
 BioNetGen 3 provides two command-line surfaces:
 
-1. **The `bionetgen` Python CLI** (installed with the Python wheel/package; Click-based, exposing 12 subcommands over the in-process C++ engine).
+1. **The `bionetgen` Python CLI** (installed with the Python wheel/package; Click-based, exposing 13 subcommands over the in-process C++ engine).
 2. **Standalone C++ binaries (`bng_cpp` and `NFsim`)** shipped in the platform CLI archives (`bionetgen-<platform>.tar.gz`) on [GitHub Releases](https://github.com/RuleWorld/BNG3/releases/tag/v3.0.0a1) with no Python or Perl dependency.
 
 For support boundaries see the [Capability Guide](capabilities.md) (and [CAPABILITY_UNION_INVENTORY.md](CAPABILITY_UNION_INVENTORY.md)); final policy is in [DECISIONS.md](DECISIONS.md) and qualification evidence is in [CURRENT_PROGRESS.md](CURRENT_PROGRESS.md).
@@ -48,6 +48,7 @@ Options:
 - `-v, --verbose` — Show progress output.
 - `-l, --log PATH` — Write worker stdout/stderr diagnostics to a log file (runs in a bounded native subprocess).
 - `--timeout INT` — Wall-clock deadline in seconds (runs in a bounded native subprocess).
+- `--backend [auto|native|bngsim]` — Finite-network simulation backend (default: `auto`).
 - `--no-bngsim` — Force native execution in a separate subprocess.
 - `--format TEXT` — Input format hint (only `bngl` is accepted; convert other formats first).
 - `--traceback-depth INT` — Python traceback depth (default `0`, legacy option).
@@ -113,6 +114,7 @@ Options & defaults:
 - `--t-start FLOAT` (default `0.0`), `--t-end FLOAT` (default `100.0`), `--n-steps INT` (default `100`)
 - `--rtol FLOAT` (default `1e-8`), `--atol FLOAT` (default `1e-12`), `--seed INT` (default `0`)
 - `--pla-config TEXT`, `--psa-poplevel FLOAT` (default `100.0`)
+- `--backend [auto|native|bngsim]` — Finite-network simulation backend (default: `auto`)
 - `--parallel INT` (default `0`, worker process count)
 - `-o, --output PATH` — Optional CSV output path
 - `-v, --verbose`
@@ -135,6 +137,7 @@ Options & defaults:
 - `--t-start FLOAT` (default `0.0`), `--t-end FLOAT` (default `100.0`), `--n-steps INT` (default `100`)
 - `--rtol FLOAT` (default `1e-8`), `--atol FLOAT` (default `1e-12`), `--seed INT` (default `0`)
 - `--pla-config TEXT`, `--psa-poplevel FLOAT` (default `100.0`)
+- `--backend [auto|native|bngsim]` — Finite-network simulation backend (default: `auto`)
 - `--delta FLOAT` (default `0.01`, relative perturbation size)
 - `--parallel INT` (default `0`)
 - `-o, --output PATH` — Optional CSV output path
@@ -214,6 +217,18 @@ Print installed BioNetGen version, package directory, Python executable, and opt
 ```bash
 bionetgen info [--detail]
 ```
+
+---
+
+## `bionetgen mcp`
+
+Run the native BioNetGen 3 Scientific MCP Server over `stdio` (JSON-RPC 2.0). See [MCP Server](mcp-server.md) for client configuration, tool inventory, RuleHub resources, and interactive MCP Apps.
+
+```bash
+bionetgen mcp [--profile full|stable]
+```
+
+- `--profile [full|stable]` — Tool profile to expose over MCP `stdio` (default `full`: 42 tools; `stable`: 39 task-oriented tools excluding legacy export aliases).
 
 ---
 

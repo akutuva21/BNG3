@@ -148,7 +148,7 @@ model.simulate(
     max_sim_steps=0,            # SSA/NF event limit (0 = unlimited for SSA; 1_000_000 default for NFnext)
     output_step_interval=0,     # SSA only
     sparse=False,               # ODE linear solver: False = dense (default, BNG2); True = iterative GMRES
-    check_product_scale=0.0,    # ODE warning threshold
+    check_product_scale=None,   # ODE warning threshold (None disables check)
     equilibrate=0.0,            # NFcore only (method="nfcore")
     traversal_limit=-1,         # NFcore only (-1 = auto, >=0 = NFsim -utl)
     backend=None,               # Finite solvers: None/"auto", "native", or "bngsim"
@@ -229,6 +229,27 @@ Programmatic BNGL construction (`from bionetgen import ModelBuilder` or `from bi
 ### CRN & CRNT Record Types
 
 Immutable dataclasses exported at top level: `CRNSpecies(index, name)`, `CRNComplex(index, species)`, `CRNRateLaw(type, expression, factor, rule_name, parameters, functions, observables, parameter_units)`, `CRNReaction(index, label, reactants, products, reactant_complex, product_complex, rate_law)`, plus strict provenance and `crnt-lean` types (`CRNProvenance`, `CRNTEligibility`, `CRNTLeanNetworkPayload`, `CRNTAnalysisResult`, `CRNTLeanCertificate`, `CRNTSimulationAdvisory`).
+
+---
+
+## Module: `bionetgen.petab`
+
+Native PEtab v1 and v2 import and benchmark negative log-likelihood evaluation:
+
+- `load_petab(yaml_path) -> PEtabProblem` — Load a PEtab YAML problem directory.
+- `load_petab_from_strings(...) -> PEtabProblem` — Parse PEtab tables and model text in memory.
+- `evaluate_nll(problem, parameter_overrides=None, ...) -> PEtabEvaluationResult` — Simulate conditions and compute residuals and negative log-likelihood.
+
+---
+
+## Native Analysis Helpers (`bionetgen._bionetgen_cpp.analysis`)
+
+Low-level C++20 analysis bindings exposed on `bionetgen._bionetgen_cpp.analysis`:
+
+- `analyze_residuals(sim_times, sim_observables, experimental_data) -> str` — Compute per-observable and overall residual statistics via piecewise-linear interpolation over `sim_times` and return JSON.
+- `posterior_predictive(model, network, param_names, particles, weights=..., n_samples=200, t_end=100.0, n_steps=100, credible_levels=[0.5, 0.9, 0.95], method="ode", ssa_replicates=1, observables=[], seed=12345, keep_trajectories=False) -> str` — Run posterior predictive forward simulations from weighted ABC-SMC particles and return JSON with pointwise credible bands.
+- `check_mass_balance(model, network=None) -> list[dict]` — Check molecule-level stoichiometry conservation across reaction rules and optional expanded network reactions.
+- `network_metrics(network, ...)` / `network_metrics_adjacency(nodes, edges, ...)` — Compute per-node centrality metrics, hub rankings, and community IDs as JSON.
 
 ---
 
