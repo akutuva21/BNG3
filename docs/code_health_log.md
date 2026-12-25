@@ -209,3 +209,38 @@ Tracks strictly behavior-preserving C++ and Python code-health, compiler-warning
 - Full C++ CTest: **1045/1045 passed** (`11.90s`), including `architecture_layer_dependencies`.
 - Python architecture & affected suites (`test_architecture_dependencies.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_h_r1_parser_core.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_xml_writer_molecule_deletion.py`): **20 passed, 15 skipped, 0 failed** (`0.47s`).
 - `git diff --check`: clean.
+
+
+---
+
+## 2026-12-25 (`chore/daily-code-health-2026-12-25`, base: `main`)
+
+### Summary
+- **Non-NFsim first-party `-Wall -Wextra -Woverloaded-virtual -Wshadow` warnings (295 TUs)**: **16 -> 5** (**-11 / -68.8%**; **0 warnings** across all active non-NFsim C++ sources — sole remaining 5 are upstream BNGcore `cpp/core/Map.cpp:127` `-Wfor-loop-analysis` and 4 in legacy C validation fixture `tests/validation/Validate/DAT_validate/localfunc_mex_cvode.c`).
+- **Default Release build warnings**: **64 -> 39** (**-25 / -39.1%**); macOS `ld: warning: ignoring duplicate libraries` linker warnings dropped **33 -> 8** (**-25 / -75.8%**, preserving the documented GNU-ld static-archive cycle repeaters `bionetgen_core ... bng_parser` and architecture-contract targets).
+- **Dead code removal**: deleted dead 35-line unused lambda `siteCanEverBeBound` in `cpp/nfnext/src/from_bng.cpp` and unused private member `model_` in `cpp/nfnext/include/nfnext/incremental_index.hpp`.
+- **Header fan-out & compile-time decoupling**:
+  - Moved `TfunTable::interpolate`, `TfunReader::read`/`resolvePathForModel`/`readForModel`, and `TfunRegistry::load`/`evaluate` out-of-line into `cpp/io/TfunReader.cpp` (registered in `bng_engine` and `bng_hosted_core`) and moved `OdeIntegrator::loadTfun` out-of-line into `cpp/engine/OdeIntegrator.cpp`.
+  - Forward-declared heavy types across **6** headers (`cpp/io/NetReader.hpp`, `cpp/io/PythonExportWriter.hpp`, `cpp/engine/PsaSimulator.hpp`, `cpp/engine/BngsimAdapter.hpp`, `cpp/engine/NetworkRulePlan.hpp`, `cpp/compile/LegacyAstLowering.hpp`) and trimmed unused stdlib includes across **12** headers while keeping `provenance/architecture/ast_compat_allowlist.txt` untouched and passing `tools/check_architecture_dependencies.py`.
+  - Preprocessed line reductions (`clang++ -E`): `LegacyAstLowering.hpp` **81,675 -> 65,802** (**-15,873 / -19.4%**), `BngsimAdapter.hpp` **103,139 -> 87,147** (**-15,992 / -15.5%**), `NetworkRulePlan.hpp` **81,664 -> 71,217** (**-10,447 / -12.8%**), `PythonExportWriter.hpp` **105,062 -> 96,782** (**-8,280 / -7.9%**), `PsaSimulator.hpp` **108,795 -> 102,960** (**-5,835 / -5.4%**), `NetReader.hpp` **97,860 -> 93,031** (**-4,829 / -4.9%**), `TfunReader.hpp` **89,297 -> 87,043** (**-2,254 / -2.5%**), `OdeIntegrator.hpp` **108,640 -> 106,374** (**-2,266 / -2.1%** across 29 TUs).
+  - Clean full-tree Release build (`cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build`): baseline `135.59s` real / `1017.12s` user / `59.18s` sys; post-change `103.24s` real / `1060.57s` user / `60.88s` sys (**-32.35s wall-clock / -23.9%**; preprocessed header reductions confirmed directly via `clang++ -E`).
+- **Open-PR conflict hygiene**: 0 overlapping files across all 4 open PRs (`#28`, `#29`, `#30`, `#31`).
+
+### Changes
+1. **`chore(cpp): fix remaining non-NFsim -Wall -Wextra -Wshadow warnings and remove dead lambda`**
+   - `cpp/nfnext/src/from_bng.cpp`: removed dead unused lambda `siteCanEverBeBound` (-35 lines, `-Wunused-variable`), value-initialized `a`/`b`/`sa`/`sb` in `Unbind`/`Bind` handlers (-2 `-Wsometimes-uninitialized`), and renamed shadowed `location` iterator to `locIt` (-3 `-Wshadow`).
+   - `cpp/nfnext/include/nfnext/incremental_index.hpp`: removed unused private member `model_` (`-Wunused-private-field`).
+   - `cpp/host/host_json.hpp`: scoped `tokEnd` inside `#if defined(__cpp_lib_to_chars)` (`-Wunused-variable`).
+   - `tests/architecture_contracts/nfnext/test_nfnext.cpp` & `future_contract/test_memory_arena_contract.cpp`: resolved 2 `-Wshadow` locals and 1 `-Wsign-compare` in `REQUIRE_EQ`.
+2. **`chore(cmake): remove redundant transitive libraries from test targets`**
+   - Removed redundant transitive `bng_ast`, `bng_core`, `bng_parser`, `bng_compile`, `bng_tinyxml`, `bng_nfnext`, `nfsim_core`, and `antlr4_static` entries from test targets in `tests/cpp/CMakeLists.txt` and `tests/energy/cmake/energy_tests.cmake` that already link `bng_engine`, `bng_analysis`, `bionetgen_core`, `bng_parser`, or `bng_compile`, eliminating 25 `ld: warning: ignoring duplicate libraries` warnings while preserving GNU-ld static-archive cycle repeaters.
+3. **`chore(cpp): move TfunReader and OdeIntegrator::loadTfun out of line to cut header fan-out`**
+   - Added `cpp/io/TfunReader.cpp` (wired into `bng_engine` and `bng_hosted_core` including Emscripten no-RTTI sources) and moved `OdeIntegrator::loadTfun` into `cpp/engine/OdeIntegrator.cpp`, removing `<algorithm>`, `<cmath>`, `<fstream>`, `<limits>`, `<sstream>`, and `<stdexcept>` from `cpp/io/TfunReader.hpp` and unused `<functional>` from `cpp/engine/OdeIntegrator.hpp`.
+4. **`chore(cpp): decouple 6 heavy headers via forward declarations and trim unused includes`**
+   - Decoupled `cpp/io/NetReader.hpp`, `cpp/io/PythonExportWriter.hpp`, `cpp/engine/PsaSimulator.hpp`, `cpp/engine/BngsimAdapter.hpp`, `cpp/engine/NetworkRulePlan.hpp`, and `cpp/compile/LegacyAstLowering.hpp` via forward declarations and minimal AST includes (`Compartment.hpp`, `ParameterList.hpp`), adding direct includes to `PsaSimulator.cpp`, `NetworkRulePlan.cpp`, `LegacyAstLowering.cpp`, `XmlWriter.cpp`, and `test_memory_arena_contract.cpp`.
+   - Removed unused stdlib includes from `NetworkGenerator.hpp`, `HNauty.hpp`, `CompiledRule.hpp`, `ModelFunctionEvaluator.hpp`, `ReactionRule.hpp`, `BatchSsa.hpp`, `xml_dom.hpp`, `arena_v2.hpp`, `lattice_kernel.hpp`, `observables.hpp`, `replay.hpp`, and `scheduler.hpp`.
+
+### Verification
+- Full C++ CTest: **1053/1053 passed** (`1.72s`), including `architecture_layer_dependencies`.
+- Python architecture & affected suites (`test_architecture_dependencies.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_h_r1_parser_core.py`, `test_h_r2_writers_io.py`, `test_audit_loop2_parser_bindings.py`, `test_audit_loop3_writers.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_xml_writer_molecule_deletion.py`): **98 passed, 15 skipped, 0 failed** (`1.50s`).
+- `git diff --check`: clean.
