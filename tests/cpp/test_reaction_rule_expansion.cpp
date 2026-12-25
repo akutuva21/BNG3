@@ -3211,4 +3211,53 @@ end model
         CHECK(foundSplit22);
         CHECK(foundCat);
     }
+
+    SECTION("Pre-clone max_stoich and negative-limit pruning preserve exact legacy and compiled networks") {
+        auto model = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+  kr 0.5
+end parameters
+begin seed species
+  R(r,r) 10
+  L(l,l) 10
+end seed species
+begin reaction rules
+  R(r) + L(l,l) <-> R(r!1).L(l!1,l) kf, kr
+  R(r) + L(l,l!+) <-> R(r!1).L(l!1,l!+) kf, kr
+end reaction rules
+end model
+generate_network({overwrite=>1,max_stoich=>{'R'=>2,'L'=>2}})
+)");
+        REQUIRE(model != nullptr);
+        const auto net = engine::NetworkGenerator(*model).generateNative(10);
+        CHECK(net.generationPrunedSpecies);
+        CHECK(net.species.size() == 6);
+
+        auto negModel = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b) 10
+  B(a) 10
+end seed species
+begin reaction rules
+  A(b) + B(a) -> A(b!1).B(a!1) kf
+end reaction rules
+end model
+generate_network({overwrite=>1,max_stoich=>{'A'=>-1}})
+)");
+        REQUIRE(negModel != nullptr);
+        const auto negNet = engine::NetworkGenerator(*negModel).generateNative(5);
+        CHECK(negNet.generationPrunedSpecies);
+        CHECK(negNet.species.size() == 2);
+        CHECK(negNet.reactions.size() == 0);
+    }
 }

@@ -49,6 +49,11 @@ public:
         // before product species are inserted.
         std::function<bool(const RateCandidateContext &)> rejectZeroRate;
 
+        // Optional pre-clone stoichiometry/aggregate-size check for pure
+        // bimolecular binding merges (2 reactants -> 1 connected product, no
+        // molecule add/delete, no product filters, no compartments).
+        std::function<bool(std::size_t, std::size_t)> preCheckPureBinaryMerge;
+
         // Compiled network plans supply deletion decisions here so the
         // compatibility expansion code does not need to reconstruct them
         // from modifier text or graph edits. An unset value preserves direct

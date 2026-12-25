@@ -724,3 +724,27 @@ TEST_CASE("RxnIndexList inline and overflow storage with ColdExtra copy/move") {
     REQUIRE(rxnMoved.getOriginRuleComment() == "RuleA,RuleB,RuleC");
     REQUIRE(rxnMoved.getDelayExpression()->numberValue() == 3.5);
 }
+
+TEST_CASE("Two-watermark SpeciesList preserves exact and compartmented lazy dedup") {
+    // Compartmented SpeciesList two-watermark lazy indexing: addKnownUnique + findExact + label lookup.
+    BNGcore::EntityType typeM("M", BNGcore::ENTITY_NODE_TYPE, BNGcore::NULL_STATE_TYPE);
+    auto makeCompMonomer = [&](const std::string& comp) {
+        BNGcore::PatternGraph pg;
+        auto* n = new BNGcore::Node(typeM);
+        n->set_compartment(comp);
+        pg.add_node(n);
+        return bng::ast::Species(bng::ast::SpeciesGraph(std::move(pg), comp), 0.0, false, comp);
+    };
+    bng::ast::SpeciesList list;
+    const std::size_t i0 = list.addKnownUnique(makeCompMonomer("EC"));
+    const std::size_t i1 = list.addKnownUnique(makeCompMonomer("CP"));
+    REQUIRE(i0 == 0);
+    REQUIRE(i1 == 1);
+    std::string exactKey;
+    const auto hitEC = list.findExact(makeCompMonomer("EC"), exactKey);
+    REQUIRE(hitEC.has_value());
+    REQUIRE(*hitEC == i0);
+    const auto [dupCP, insertedCP] = list.add(makeCompMonomer("CP"));
+    REQUIRE_FALSE(insertedCP);
+    REQUIRE(dupCP == i1);
+}

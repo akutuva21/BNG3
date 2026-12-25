@@ -634,38 +634,50 @@ FlatNodeMap cloneGraphIntoTarget(
     }
 
     target.reserve_nodes(target.size() + n);
-    std::vector<BNGcore::Node*> srcNodes;
-    std::vector<int> savedIndices;
-    srcNodes.reserve(n);
-    savedIndices.reserve(n);
+    std::array<BNGcore::Node*, 128> srcNodesStack{};
+    std::array<int, 128> savedIndicesStack{};
+    std::vector<BNGcore::Node*> srcNodesHeap;
+    std::vector<int> savedIndicesHeap;
+    BNGcore::Node** srcNodes = srcNodesStack.data();
+    int* savedIndices = savedIndicesStack.data();
+    if (n > srcNodesStack.size()) {
+        srcNodesHeap.resize(n);
+        savedIndicesHeap.resize(n);
+        srcNodes = srcNodesHeap.data();
+        savedIndices = savedIndicesHeap.data();
+    }
+    std::size_t srcCount = 0;
     for (auto nodeIter = source.begin(); nodeIter != source.end(); ++nodeIter) {
         BNGcore::Node* src = *nodeIter;
-        savedIndices.push_back(src->get_index());
-        src->set_index(static_cast<int>(srcNodes.size()));
-        srcNodes.push_back(src);
+        const int prevIdx = src->get_index();
+        savedIndices[srcCount] = prevIdx;
+        src->set_index(static_cast<int>(srcCount));
+        srcNodes[srcCount] = src;
+        ++srcCount;
         auto* clone = src->clone();
-        clone->set_index(savedIndices.back());
+        clone->set_index(prevIdx);
         clone->reserve_edges(src->in_degree(), src->out_degree());
         target.add_node_bulk(clone);
         clones.entries.emplace_back(src, clone);
     }
 
     struct RestoreIndices {
-        const std::vector<BNGcore::Node*>& nodes;
-        const std::vector<int>& saved;
+        BNGcore::Node** nodes;
+        const int* saved;
+        std::size_t count;
         ~RestoreIndices() {
-            for (std::size_t i = 0; i < nodes.size(); ++i) {
+            for (std::size_t i = 0; i < count; ++i) {
                 nodes[i]->set_index(saved[i]);
             }
         }
-    } restore{srcNodes, savedIndices};
+    } restore{srcNodes, savedIndices, srcCount};
 
-    for (std::size_t idx = 0; idx < n; ++idx) {
+    for (std::size_t idx = 0; idx < srcCount; ++idx) {
         auto* srcNode = srcNodes[idx];
         auto* srcClone = clones.entries[idx].second;
         for (auto edge = srcNode->edges_out_begin(); edge != srcNode->edges_out_end(); ++edge) {
             const int dstIdx = (*edge)->get_index();
-            if (dstIdx >= 0 && static_cast<std::size_t>(dstIdx) < n &&
+            if (dstIdx >= 0 && static_cast<std::size_t>(dstIdx) < srcCount &&
                 srcNodes[static_cast<std::size_t>(dstIdx)] == *edge) {
                 target.add_edge_bulk(srcClone, clones.entries[static_cast<std::size_t>(dstIdx)].second);
             }
@@ -702,10 +714,15 @@ std::vector<SpeciesGraph> splitIntoSpeciesGraphsByMove(
         }
     } cleanup{nodes};
 
-    std::vector<int> savedIndices;
-    savedIndices.reserve(n);
+    std::array<int, 128> savedIndicesStack{};
+    std::vector<int> savedIndicesHeap;
+    int* savedIndices = savedIndicesStack.data();
+    if (n > savedIndicesStack.size()) {
+        savedIndicesHeap.resize(n);
+        savedIndices = savedIndicesHeap.data();
+    }
     for (std::size_t i = 0; i < n; ++i) {
-        savedIndices.push_back(nodes[i]->get_index());
+        savedIndices[i] = nodes[i]->get_index();
         nodes[i]->set_index(static_cast<int>(i));
     }
 
@@ -721,11 +738,25 @@ std::vector<SpeciesGraph> splitIntoSpeciesGraphsByMove(
         return -1;
     };
 
-    std::vector<unsigned char> visited(n, 0);
-    std::vector<std::size_t> stack;
-    std::vector<std::size_t> component;
-    stack.reserve(n);
-    component.reserve(n);
+    std::array<unsigned char, 128> visitedStack{};
+    std::vector<unsigned char> visitedHeap;
+    unsigned char* visited = visitedStack.data();
+    if (n > visitedStack.size()) {
+        visitedHeap.assign(n, 0);
+        visited = visitedHeap.data();
+    }
+    std::array<std::size_t, 128> stackBuf{};
+    std::array<std::size_t, 128> compBuf{};
+    std::vector<std::size_t> stackHeap;
+    std::vector<std::size_t> compHeap;
+    std::size_t* stackArr = stackBuf.data();
+    std::size_t* compArr = compBuf.data();
+    if (n > stackBuf.size()) {
+        stackHeap.resize(n);
+        compHeap.resize(n);
+        stackArr = stackHeap.data();
+        compArr = compHeap.data();
+    }
 
     for (std::size_t rootIdx = 0; rootIdx < n; ++rootIdx) {
         if (visited[rootIdx]) {
@@ -733,35 +764,34 @@ std::vector<SpeciesGraph> splitIntoSpeciesGraphsByMove(
         }
 
         const std::size_t compIndex = products.size();
-        stack.clear();
-        component.clear();
-        stack.push_back(rootIdx);
-        while (!stack.empty()) {
-            const std::size_t idx = stack.back();
-            stack.pop_back();
-            if (visited[idx]) {
-                continue;
-            }
-            visited[idx] = 1;
+        std::size_t stackTop = 0;
+        std::size_t compSize = 0;
+        visited[rootIdx] = 1;
+        stackArr[stackTop++] = rootIdx;
+        while (stackTop > 0) {
+            const std::size_t idx = stackArr[--stackTop];
             BNGcore::Node* node = nodes[idx];
-            component.push_back(idx);
+            compArr[compSize++] = idx;
             for (auto edge = node->edges_in_begin(); edge != node->edges_in_end(); ++edge) {
                 const int eIdx = denseIndexOf(*edge);
                 if (eIdx >= 0 && !visited[static_cast<std::size_t>(eIdx)]) {
-                    stack.push_back(static_cast<std::size_t>(eIdx));
+                    visited[static_cast<std::size_t>(eIdx)] = 1;
+                    stackArr[stackTop++] = static_cast<std::size_t>(eIdx);
                 }
             }
             for (auto edge = node->edges_out_begin(); edge != node->edges_out_end(); ++edge) {
                 const int eIdx = denseIndexOf(*edge);
                 if (eIdx >= 0 && !visited[static_cast<std::size_t>(eIdx)]) {
-                    stack.push_back(static_cast<std::size_t>(eIdx));
+                    visited[static_cast<std::size_t>(eIdx)] = 1;
+                    stackArr[stackTop++] = static_cast<std::size_t>(eIdx);
                 }
             }
         }
 
         BNGcore::PatternGraph componentGraph;
-        componentGraph.reserve_nodes(component.size());
-        for (const std::size_t idx : component) {
+        componentGraph.reserve_nodes(compSize);
+        for (std::size_t ci = 0; ci < compSize; ++ci) {
+            const std::size_t idx = compArr[ci];
             BNGcore::Node* node = nodes[idx];
             node->set_index(savedIndices[idx]);
             componentGraph.add_node_bulk(node);
@@ -2014,6 +2044,7 @@ struct ReactionRule::PatternCache {
     bool hasAddMoleculeOp = false;
     bool hasDeleteMoleculeOp = false;
     bool isPureBondRule = true;
+    bool hasDeleteBondOp = false;
     std::vector<bool> deletesWholePattern;
     std::vector<std::vector<std::optional<ComponentRef>>> prodMolToReactRef;
     std::vector<ReactantMatchPlan> reactantMatchPlans;
@@ -2318,6 +2349,7 @@ void ReactionRule::initialize() {
     const auto finalizeRuleMetadataCache = [&]() {
         patternCache_->hasAddMoleculeOp = false;
         patternCache_->hasDeleteMoleculeOp = false;
+        patternCache_->hasDeleteBondOp = false;
         patternCache_->isPureBondRule = true;
         for (const auto& op : operations_) {
             if (op.type == TransformOp::Type::AddMolecule) {
@@ -2326,6 +2358,8 @@ void ReactionRule::initialize() {
             } else if (op.type == TransformOp::Type::DeleteMolecule) {
                 patternCache_->hasDeleteMoleculeOp = true;
                 patternCache_->isPureBondRule = false;
+            } else if (op.type == TransformOp::Type::DeleteBond) {
+                patternCache_->hasDeleteBondOp = true;
             }
         }
         patternCache_->deletesWholePattern.assign(reactantPatterns_.size(), false);
@@ -4289,46 +4323,9 @@ bool ReactionRule::buildReaction(
             return false;
         }
     }
-    std::vector<std::size_t> reactantIndices;
-    reactantIndices.reserve(matchSet.size());
-    std::vector<std::string> allReactantCompartments;
-    allReactantCompartments.reserve(matchSet.size());
-    std::string inferredCompartment;
-    bool sameCompartment = true;
-
-    BNGcore::PatternGraph aggregateGraph;
-    std::vector<FlatNodeMap> cloneMaps;
-    cloneMaps.reserve(matchSet.size());
-    std::unordered_map<const BNGcore::Node*, std::string> aggMolSpeciesComp;
-
-    for (const auto& match : matchSet) {
-        const auto& matchedGraph = speciesList.get(match.speciesIndex).getSpeciesGraph().getGraph();
-        auto cloneMap = cloneGraphIntoTarget(matchedGraph, aggregateGraph);
-        const auto& compartment = speciesList.get(match.speciesIndex).getCompartment();
-        if (!compartment.empty()) {
-            for (const auto& [srcNode, dstNode] : cloneMap.entries) {
-                (void)srcNode;
-                if (dstNode != nullptr && isMoleculeNode(*dstNode) &&
-                    dstNode->get_compartment().empty()) {
-                    aggMolSpeciesComp[dstNode] = compartment;
-                }
-            }
-        }
-        cloneMaps.push_back(std::move(cloneMap));
-        reactantIndices.push_back(match.speciesIndex);
-        allReactantCompartments.push_back(compartment);
-        if (reactantIndices.size() == 1) {
-            inferredCompartment = compartment;
-        } else if (compartment != inferredCompartment) {
-            sameCompartment = false;
-        }
-    }
-
-    // Perl's interactingSet check (SpeciesGraph.pm:955-1009):
-    // Reactant species must be compartment-compatible:
-    // - All surfaces must be the same, all volumes must be the same
-    // - If surface + volume, they must be adjacent
-    // - No mix of compartment/no-compartment species
+    // Perl's interactingSet check (SpeciesGraph.pm:955-1009) runs BEFORE
+    // cloning reactant graphs so non-interacting compartment pairs pay zero
+    // PatternGraph/Node allocation cost.
     if (matchSet.size() > 1 && !g_compartmentDimensions.empty()) {
         std::vector<std::string> reactantCompartments;
         reactantCompartments.reserve(matchSet.size());
@@ -4346,9 +4343,6 @@ bool ReactionRule::buildReaction(
             }
         }
         if (!compartmentsFormInteractingSet(reactantCompartments)) {
-            // Only permit distinct 3D volumes for explicitly-compartmented
-            // population replacement or SBML absolute-flux rules with no bond
-            // operations (e.g. `@left:R() + @right:G() -> @left:RG()`).
             bool allPatternsExplicitlyCompartmented = !reactantPatterns_.empty();
             for (std::size_t pi = 0; pi < reactantPatterns_.size(); ++pi) {
                 bool hasExplicitComp = !reactantPatterns_[pi].getCompartment().empty();
@@ -4436,6 +4430,55 @@ bool ReactionRule::buildReaction(
             if (!allowedPopulationCrossVolume) {
                 return false;
             }
+        }
+    }
+
+    // Pre-clone max_stoich / max_agg pruning for pure bimolecular merges
+    // (2 reactants -> 1 connected product, no molecule add/delete, no product
+    // filters, no compartments): exact molecule counts equal sp0 + sp1.
+    if (hooks != nullptr && hooks->preCheckPureBinaryMerge &&
+        matchSet.size() == 2 && productPatterns_.size() == 1 &&
+        patternCache_->isPureBondRule && !patternCache_->hasDeleteBondOp &&
+        !hasMoleculeTypeMismatch_ && g_compartmentDimensions.empty() &&
+        productFilters_.empty() && !hooks->productFilter &&
+        (!hooks->deleteMolecules || !*hooks->deleteMolecules)) {
+        if (!hooks->preCheckPureBinaryMerge(matchSet[0].speciesIndex, matchSet[1].speciesIndex)) {
+            return false;
+        }
+    }
+
+    std::vector<std::size_t> reactantIndices;
+    reactantIndices.reserve(matchSet.size());
+    std::vector<std::string> allReactantCompartments;
+    allReactantCompartments.reserve(matchSet.size());
+    std::string inferredCompartment;
+    bool sameCompartment = true;
+
+    BNGcore::PatternGraph aggregateGraph;
+    std::vector<FlatNodeMap> cloneMaps;
+    cloneMaps.reserve(matchSet.size());
+    std::unordered_map<const BNGcore::Node*, std::string> aggMolSpeciesComp;
+
+    for (const auto& match : matchSet) {
+        const auto& matchedGraph = speciesList.get(match.speciesIndex).getSpeciesGraph().getGraph();
+        auto cloneMap = cloneGraphIntoTarget(matchedGraph, aggregateGraph);
+        const auto& compartment = speciesList.get(match.speciesIndex).getCompartment();
+        if (!compartment.empty()) {
+            for (const auto& [srcNode, dstNode] : cloneMap.entries) {
+                (void)srcNode;
+                if (dstNode != nullptr && isMoleculeNode(*dstNode) &&
+                    dstNode->get_compartment().empty()) {
+                    aggMolSpeciesComp[dstNode] = compartment;
+                }
+            }
+        }
+        cloneMaps.push_back(std::move(cloneMap));
+        reactantIndices.push_back(match.speciesIndex);
+        allReactantCompartments.push_back(compartment);
+        if (reactantIndices.size() == 1) {
+            inferredCompartment = compartment;
+        } else if (compartment != inferredCompartment) {
+            sameCompartment = false;
         }
     }
 

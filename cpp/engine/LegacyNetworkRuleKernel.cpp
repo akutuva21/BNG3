@@ -122,6 +122,11 @@ void LegacyNetworkRuleKernel::setHooks(LegacyNetworkRuleHooks hooks) {
     impl_->refreshHooks();
 }
 
+void LegacyNetworkRuleKernel::setPreCheckPureBinaryMerge(
+    std::function<bool(std::size_t, std::size_t)> fn) {
+    impl_->astHooks.preCheckPureBinaryMerge = std::move(fn);
+}
+
 void LegacyNetworkRuleKernel::clearPatternMatchCache() {
     impl_->rule.clearPatternMatchCache(*impl_->state);
 }

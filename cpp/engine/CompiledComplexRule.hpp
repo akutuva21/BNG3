@@ -742,6 +742,10 @@ public:
         return created;
     }
 
+    void setPreCheckPureBinaryMerge(std::function<bool(std::size_t, std::size_t)> fn) {
+        preCheckPureBinaryMerge_ = std::move(fn);
+    }
+
     static bool compilePatternPublic(const compile::Pattern& src,
                                      const compile::CompiledModel& model,
                                      const CompiledModelSchema& schema,
@@ -909,6 +913,7 @@ private:
     std::array<CanonKey, 2> scratchCanonKeys_;
     std::vector<PendingRxn> pendingRxns_;
     FlatPendingRxnMap pendingRxnMap_;
+    std::function<bool(std::size_t, std::size_t)> preCheckPureBinaryMerge_;
 
     static bool exprUsesFunctionProduct(const compile::ResolvedExpression& expression,
                                         const compile::CompiledModel& model,
@@ -2664,6 +2669,13 @@ private:
         const auto& sp1 = speciesIndex.get(emb1.speciesIdx);
         if (!speciesIndex.schema().compartmentsInteract(sp0.outerCompId, sp1.outerCompId)) {
             return;
+        }
+        if (preCheckPureBinaryMerge_ && nProductPatterns_ == 1 &&
+            !hasDeleteBondMutation_ && !hasProductFilters_ &&
+            speciesIndex.schema().compDims.empty()) {
+            if (!preCheckPureBinaryMerge_(emb0.speciesIdx, emb1.speciesIdx)) {
+                return;
+            }
         }
 
         if (scratchComps_.size() < 2) scratchComps_.resize(2);
