@@ -913,3 +913,66 @@ Daily profile-guided optimization ledger strictly scoped to BNG3's unique perfor
 ### Rejected / Deferred Experiments
 - **Three-pass `initialize()` applied unconditionally to `!noBonds` models**: Splitting `IncrementalRuleIndex::initialize()` into separate `maxSlotForType`, `SingleNodeList`, and bond/connected passes regressed pre-bonded seed models (`ANx_noAct` -3.92%) by ~0.045 ms due to extra scans over `slots`. Restored the original single-pass loop for `!noBonds` while retaining the list-outer `noBonds` fast path (`9a04d42b`), lifting `ANx_noAct` to **+12.20%** and `ANx` to **+3.92%** (both bit-exact).
 - **Next alternating focus**: **Network Generation & Pattern Matching** (`cpp/engine/`, `cpp/ast/`, `cpp/core/`) to keep both surfaces balanced.
+
+---
+
+## 2026-12-25 — Network Generation, Canonicalization & Pattern Matching Pass (4 Optimizations)
+
+- **Branch**: `perf/daily-netgen-nfnext-2026-12-25`
+- **Base**: `main` (`1e777d78`; no open `perf/daily-netgen-nfnext-*` PRs)
+- **Deduplication note**: Alternates cleanly from the previous `NFnext` CPU & Metal GPU pass (`#21`, merged into `main`) back onto **Network Generation, Canonicalization & Pattern Matching** (`cpp/ast/Rxn.*`, `cpp/ast/SpeciesList.*`, `cpp/ast/ReactionRule.*`, `cpp/engine/CompiledSpeciesIndex.hpp`, `cpp/engine/CompiledComplexRule.hpp`, `cpp/engine/LegacyNetworkRuleKernel.*`, `cpp/engine/NetworkRulePlan.*`, `cpp/engine/NetworkGenerator.cpp`). Strictly clean-room inside BNG3 and scoped away from ODE/SSA solvers.
+- **Hardware**: Apple M5 Pro, 15 CPU cores, 24 GiB RAM (macOS, arm64)
+- **Build configuration**: Identical Release builds (`cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release`) in isolated baseline (`1e777d78`) and candidate worktrees
+- **Methodology**: CPU call-stack sampling (`sample` at 1 ms across `e7_gen`, `egfr_net_gen`, `fceri_ji_gen`, `blbr_gen`, `Motivating_cBNGL`, and `isingspin_localfcn`, both before and after Opt 1–2), followed by isolated subprocess per-model warmup (1 run) + interleaved A/B/B/A timing (5 reps × 5 inner runs on small/medium models, 5 reps × 2 inner runs on `e6_gen`, 3 reps × 1 inner run on `e7_gen`, alternating order per rep), measuring `NetworkGenerator::generateNative` total C++ time (`BNG_NG_TIMING=1`), checking SHA-256 byte-exact `.net` parity against unmodified baseline `1e777d78`, and verifying exact species/reaction counts against independent `BNG2.pl`.
+
+### Accepted Optimizations
+
+1. **`0bebd683` — `perf(ast,netgen): zero-malloc RxnIndexList, compact ColdExtra, and inline compiled Rxn ctor`** (`cpp/ast/Rxn.hpp`, `cpp/ast/Rxn.cpp`, `tests/cpp/test_network_generator.cpp`)
+   - Replaced `std::vector<std::size_t>` for `Rxn::reactants_` and `Rxn::products_` with a 24-byte `RxnIndexList` storing up to 2 species indices inline with zero heap allocation (spilling to heap `std::vector<std::size_t>` only when `size > 2`), eliminating 344k `malloc`/`free` pairs on `e7_gen`.
+   - Outlined rarely-populated `originRuleNames_` and `delayExpression_` into a lazily allocated `ColdExtra*` (shrinking `sizeof(Rxn)` from 192 B to 160 B) and inlined the compiled lazy-label constructor, move constructor/assignment, and destructor in `Rxn.hpp`.
+   - Added focused regression test covering inline (0/1/2) and overflow (3+) `RxnIndexList` copy/move/conversion and `ColdExtra` copy/move independence.
+   - Individual interleaved gain vs `main`: `fceri_ji_gen` **+10.91%**, `e6_gen` **+5.96%**, `isingspin_localfcn` **+5.72%**, `e5_gen` **+5.29%**, `e7_gen` **+5.28%**, `blbr_gen` **+3.82%**, **10/10 Byte-EXACT**.
+
+2. **`96ffa935` — `perf(netgen): singleton-anchored leaf CanonKey fast path, singleton-skip WL-1, and pruned symmetry search`** (`cpp/engine/CompiledSpeciesIndex.hpp`, `tests/cpp/test_reaction_rule_expansion.cpp`)
+   - Added an O(M) isomorphism-invariant fast path in `detail::computeExactCanonKey()` for `M >= 3` complexes whose repeated-type molecules are single-site leaves bonded to unique-type hubs (bypassing intrinsic site hashing, CSR construction, and WL-1 refinement on multisite hub complexes like `e5_gen`/`e6_gen`/`e7_gen`).
+   - Built CSR adjacency directly from `sp.bonds` (skipping unbound sites), skipped singleton color classes inside `refineWL1CSR()`, added on-the-fly lexicographical prefix pruning in `emitDiscreteCanonKeyPrepackedPruned()` during symmetry search, and switched `hashCanonWords()` to 64-bit word folding.
+   - Added focused regression test covering singleton-anchored degree-1 leaf permutation invariance and 6-molecule directed ring symmetry deduplication.
+   - Cumulative interleaved gain (Opt 1–2) vs `main`: `e7_gen` **+24.52%**, `e6_gen` **+24.17%**, `e5_gen` **+23.43%**, `isingspin_energy` **+8.67%**, `isingspin_localfcn` **+8.01%**, `egfr_net_gen` **+5.88%**, `fceri_ji_gen` **+5.84%**, `Motivating_cBNGL` **+5.58%**, **10/10 Byte-EXACT**.
+
+3. **`1e36836f` — `perf(netgen): canonical-slot matching, direct detached-leaf split, single-BFS split, and 16B CanonTable slots`** (`cpp/engine/CompiledSpeciesIndex.hpp`, `cpp/engine/CompiledComplexRule.hpp`, `tests/cpp/test_reaction_rule_expansion.cpp`)
+   - Tracked `CompactSpecies::allSitesCanonicalSlot` and `PatMol::allSitesFixedSlot` so `CompiledComplexRule::matchRecursive()` checks non-duplicate molecule sites directly at O(1) schema offsets without scanning `sm.siteCount` or recursing through `matchSitesRecursive()`.
+   - Added zero-intermediate-copy `CompactSpecies::splitDetachedLeafDeletingBond()` for unary single-bond dissociation/catalysis (avoiding copying the reactant species into `scratchAgg_` before splitting), returned per-molecule component IDs from `splitComponentsReuse()` to eliminate two redundant `molsConnected()` BFS traversals, and shrank `FlatCanonTable::Slot` from 24 B to 16 B.
+   - Added focused regression test covering canonical-slot vs non-canonical site order parity, simultaneous leaf+hub state-change dissociation, and 2+2 non-leaf dissociation.
+   - Cumulative interleaved gain (Opt 1–3) vs `main`: `e7_gen` **+26.28%**, `e6_gen` **+24.92%**, `e5_gen` **+22.32%**, `isingspin_localfcn` **+10.12%**, `egfr_net_gen` **+10.21%**, `isingspin_energy` **+6.70%**, **10/10 Byte-EXACT**.
+
+4. **`cf8f0e6d` — `perf(ast,netgen): pre-clone stoich/compartment pruning, two-watermark SpeciesList, and stack graph buffers`** (`cpp/ast/SpeciesList.*`, `cpp/ast/ReactionRule.*`, `cpp/engine/LegacyNetworkRuleKernel.*`, `cpp/engine/NetworkRulePlan.*`, `cpp/engine/CompiledComplexRule.hpp`, `cpp/engine/NetworkGenerator.cpp`, `tests/cpp/test_network_generator.cpp`, `tests/cpp/test_reaction_rule_expansion.cpp`)
+   - Split `SpeciesList::indexedUpTo_` into two watermarks (`exactIndexedUpTo_` for cheap exact-string dedup in `findExact()`, and `labelIndexedUpTo_` for lazy Nauty canonical labeling only on exact miss or label queries).
+   - Hoisted Perl `interactingSet` compartment compatibility checks above `cloneGraphIntoTarget()` in `ReactionRule::buildReaction()`, added O(1) pre-clone `max_stoich` / `max_agg` pruning for pure bimolecular binding merges (with lazily cached per-species molecule counts in `NetworkGenerator::generateNative()`), and replaced per-call heap scratch vectors in `cloneGraphIntoTarget()` and `splitIntoSpeciesGraphsByMove()` with 128-entry stack buffers.
+   - Added focused regression tests covering two-watermark compartmented `SpeciesList` dedup, pre-clone `max_stoich` pruning, and negative-limit pruning.
+
+### Interleaved A/B/B/A Results (Cumulative vs Base `1e777d78`)
+
+| Model | Class | Species / Rxns | Base `1e777d78` (ms) | Candidate (ms) | Speedup vs Base | `.net` Parity vs Base | `BNG2.pl` Oracle |
+|---|---|---:|---:|---:|---:|---|---|
+| `tlbr_gen` | Small / polyvalent | 19 / 29 | 0.361 | 0.349 | **+3.32%** (1.03x) | Byte-EXACT | MATCH (19/29) |
+| `blbr_gen` | Medium / polyvalent | 20 / 92 | 1.035 | 0.643 | **+37.87%** (1.61x) | Byte-EXACT | MATCH (20/92) |
+| `Motivating_cBNGL` | Compartmental | 78 / 354 | 1.120 | 1.033 | **+7.77%** (1.08x) | Byte-EXACT | MATCH (78/354) |
+| `egfr_net_gen` | Large signaling | 356 / 3,749 | 3.016 | 2.808 | **+6.90%** (1.07x) | Byte-EXACT | MATCH (356/3,749) |
+| `fceri_ji_gen` | Large signaling | 354 / 3,680 | 1.796 | 1.702 | **+5.23%** (1.06x) | Byte-EXACT | N/A (Perl error)* |
+| `e5_gen` | Combinatorial multisite | 1,026 / 7,680 | 2.979 | 2.382 | **+20.04%** (1.25x) | Byte-EXACT | MATCH (1,026/7,680) |
+| `e6_gen` | Large combinatorial | 4,098 / 36,864 | 16.689 | 12.457 | **+25.36%** (1.34x) | Byte-EXACT | — |
+| `e7_gen` | Very large combinatorial | 16,386 / 172,032 | 84.338 | 62.237 | **+26.21%** (1.36x) | Byte-EXACT | — |
+| `isingspin_localfcn` | Local functions | 64 / 496 | 0.685 | 0.596 | **+12.99%** (1.15x) | Byte-EXACT | MATCH (64/496) |
+| `isingspin_energy` | Energy / Arrhenius | 64 / 480 | 0.542 | 0.498 | **+8.12%** (1.09x) | Byte-EXACT | MATCH (64/480) |
+
+\* `fceri_ji_gen.bngl` exits nonzero under legacy `BNG2.pl`; BNG3 candidate output is byte-identical to BNG3 baseline `1e777d78`.
+
+### Verification Summary
+- **C++ CTest**: `1,055/1,055` passed (100%, 0 failures, 1.46s, including `architecture`, `dependency-ratchet`, `execution-boundary`, `energy`, `nfcore2`, `nfnext`, and new regression tests for `RxnIndexList`/`ColdExtra`, singleton-anchored leaf canonicalization + 6-ring symmetry, canonical-slot matching + direct detached-leaf catalysis + 2+2 non-leaf split, and two-watermark `SpeciesList` + pre-clone `max_stoich` pruning).
+- **Python full `tests/python`**: `6,037` passed, `32` skipped, `2` xfailed, `0` regressions (the 2 environment-specific failures—`test_b18_jax_ssa_never_fires_zero_propensity_or_goes_negative` and `test_formal_lean_crnt_export_bridge`—are unchanged pre-existing local environment failures).
+- **Oracle & `.net` parity**: `10/10` models are **Byte-EXACT** (SHA-256 identical) vs unmodified baseline `1e777d78`; `7/7` compatible models match independent `BNG2.pl` species and reaction counts exactly.
+- **Diff & license hygiene**: `git diff --check` clean (no Python files modified); forbidden-attribution grep returned 0 matches.
+
+### Rejected / Deferred Experiments
+- **Sorting `CompactSpecies` sites by `compSlot` unconditionally in `ingest()`**: Deferred to avoid perturbing `.net` component printing order on models whose seed species list components in a different order than `molecule types` (`CompactSpecies::materializeGraph` emits component nodes in `sites` order); tracking `allSitesCanonicalSlot` preserves 100% byte-exact `.net` output while activating the O(1) direct-slot fast path on all canonical-order models.
+- **Next alternating focus**: `NFnext` (`cpp/nfnext/` and Metal GPU `cpp/engine/gpu/NfnextMetalBackend.mm`) to keep both surfaces balanced.

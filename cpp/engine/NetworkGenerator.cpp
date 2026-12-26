@@ -23,6 +23,26 @@
 
 namespace bng::engine {
 
+bool parseBooleanLike(std::string text) {
+    text.erase(std::remove_if(text.begin(), text.end(), [](unsigned char c) {
+        return std::isspace(c) != 0;
+    }), text.end());
+    if (text.size() >= 2 && ((text.front() == '"' && text.back() == '"') || (text.front() == '\'' && text.back() == '\''))) {
+        text = text.substr(1, text.size() - 2);
+    }
+    const auto caseInsensitiveEqual = [](const std::string& value, std::string_view expected) {
+        if (value.size() != expected.size()) return false;
+        return std::equal(value.begin(), value.end(), expected.begin(), [](char lhs, char rhs) {
+            return std::tolower(static_cast<unsigned char>(lhs)) ==
+                   std::tolower(static_cast<unsigned char>(rhs));
+        });
+    };
+    return caseInsensitiveEqual(text, "1") ||
+           caseInsensitiveEqual(text, "true") ||
+           caseInsensitiveEqual(text, "yes") ||
+           caseInsensitiveEqual(text, "on");
+}
+
 namespace {
 
 std::size_t maxIterations(const compile::SimulationProtocol& protocol) {
@@ -61,26 +81,6 @@ compile::ProtocolAction::GenerateNetworkOptions::MaxStoichLimits parseMaxStoich(
         }
     }
     return {};
-}
-
-bool parseBooleanLike(std::string text) {
-    text.erase(std::remove_if(text.begin(), text.end(), [](unsigned char c) {
-        return std::isspace(c) != 0;
-    }), text.end());
-    if (text.size() >= 2 && ((text.front() == '"' && text.back() == '"') || (text.front() == '\'' && text.back() == '\''))) {
-        text = text.substr(1, text.size() - 2);
-    }
-    const auto caseInsensitiveEqual = [](const std::string& value, std::string_view expected) {
-        if (value.size() != expected.size()) return false;
-        return std::equal(value.begin(), value.end(), expected.begin(), [](char lhs, char rhs) {
-            return std::tolower(static_cast<unsigned char>(lhs)) ==
-                   std::tolower(static_cast<unsigned char>(rhs));
-        });
-    };
-    return caseInsensitiveEqual(text, "1") ||
-           caseInsensitiveEqual(text, "true") ||
-           caseInsensitiveEqual(text, "yes") ||
-           caseInsensitiveEqual(text, "on");
 }
 
 std::optional<double> parseMaxAgg(const compile::SimulationProtocol& protocol) {
@@ -550,17 +550,82 @@ GeneratedNetwork NetworkGenerator::generateNative(
         options.maxSpecies.has_value() || options.maxReactions.has_value();
 
     std::vector<CompiledStoichLimit> compiledStoichLimits;
+    bool hasNegativeStoichLimit = false;
     if (!maxStoich.empty()) {
         compiledStoichLimits.reserve(maxStoich.size());
         const auto& schema = speciesIndex.schema();
         for (const auto& [name, limit] : maxStoich) {
             if (!limit.has_value()) continue;
+            if (*limit < 0.0) hasNegativeStoichLimit = true;
             const BNGcore::NodeType* entityType = nullptr;
             const auto it = schema.molNameToId.find(name);
             if (it != schema.molNameToId.end()) {
                 entityType = schema.molTypes[it->second].entityType;
             }
             compiledStoichLimits.push_back(CompiledStoichLimit{entityType, name, *limit});
+        }
+    }
+
+    // Lazily cached per-species molecule counts for O(1) pre-clone max_stoich /
+    // max_agg pruning of pure bimolecular merges (avoids cloning/splitting
+    // reactant PatternGraphs that are guaranteed to exceed stoich/agg budgets).
+    std::vector<std::uint32_t> cachedTotalMols;
+    std::vector<std::uint32_t> cachedStoichCounts;
+    const std::size_t nStoichLim = compiledStoichLimits.size();
+    const bool hasStoichOrAgg = (nStoichLim > 0) || maxAgg.has_value();
+    if (hasStoichOrAgg) {
+        auto preCheckMerge = [&](std::size_t sp0, std::size_t sp1) -> bool {
+            if (hasNegativeStoichLimit) {
+                network.generationPrunedSpecies = true;
+                return false;
+            }
+            const std::size_t need = std::max(sp0, sp1) + 1;
+            if (need > cachedTotalMols.size()) {
+                const std::size_t oldSz = cachedTotalMols.size();
+                cachedTotalMols.resize(need, 0);
+                if (nStoichLim > 0) {
+                    cachedStoichCounts.resize(need * nStoichLim, 0);
+                }
+                for (std::size_t idx = oldSz; idx < need; ++idx) {
+                    std::uint32_t total = 0;
+                    std::uint32_t* row = nStoichLim > 0 ? (cachedStoichCounts.data() + idx * nStoichLim) : nullptr;
+                    for (const BNGcore::Node* node : network.species.get(idx).getSpeciesGraph().getGraph().node_vector()) {
+                        if (node->in_degree() != 0 || node->get_type().is_bond_type()) continue;
+                        ++total;
+                        if (nStoichLim > 0) {
+                            const BNGcore::NodeType* nt = &node->get_type();
+                            for (std::size_t i = 0; i < nStoichLim; ++i) {
+                                if (nt == compiledStoichLimits[i].entityType ||
+                                    (compiledStoichLimits[i].entityType == nullptr &&
+                                     nt->get_type_name() == compiledStoichLimits[i].name)) {
+                                    ++row[i];
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    cachedTotalMols[idx] = total;
+                }
+            }
+            if (nStoichLim > 0) {
+                const std::uint32_t* r0 = cachedStoichCounts.data() + sp0 * nStoichLim;
+                const std::uint32_t* r1 = cachedStoichCounts.data() + sp1 * nStoichLim;
+                for (std::size_t i = 0; i < nStoichLim; ++i) {
+                    if (static_cast<double>(r0[i] + r1[i]) > compiledStoichLimits[i].limit) {
+                        network.generationPrunedSpecies = true;
+                        return false;
+                    }
+                }
+            }
+            if (maxAgg.has_value() &&
+                static_cast<double>(cachedTotalMols[sp0] + cachedTotalMols[sp1]) > *maxAgg) {
+                network.generationPrunedSpecies = true;
+                return false;
+            }
+            return true;
+        };
+        for (auto& plan : rulePlans) {
+            plan.setPreCheckPureBinaryMerge(preCheckMerge);
         }
     }
 

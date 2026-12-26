@@ -3071,4 +3071,193 @@ end model
         for (const auto& rxn : net.reactions.all()) factorSum += rxn.getFactor();
         CHECK(factorSum == Catch::Approx(6.0));
     }
+
+    SECTION("Singleton-anchored degree-1 leaf fast path and pruned symmetry canonicalization") {
+        // Exercises the M>=3 singleton-anchored degree-1 leaf CanonKey fast path
+        // (repeated single-site E/F leaves on unique hub S), duplicate-site hub
+        // fallback (two E leaves on identical hub sites d,d), and singleton-skip
+        // WL-1 + prefix-pruned symmetry search on a 6-molecule directed ring.
+        auto starModel = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+  kr 0.5
+end parameters
+begin molecule types
+  S(p1~u~p,p2~u~p,p3~u~p)
+  E(s)
+end molecule types
+begin seed species
+  S(p1~u!1,p2~u!2,p3~u).E(s!1).E(s!2) 10
+  E(s!2).S(p3~u,p2~u!2,p1~u!1).E(s!1) 5
+end seed species
+begin reaction rules
+  E(s) + S(p1~u) <-> E(s!1).S(p1~u!1) kf, kr
+  E(s) + S(p2~u) <-> E(s!1).S(p2~u!1) kf, kr
+  E(s) + S(p3~u) <-> E(s!1).S(p3~u!1) kf, kr
+end reaction rules
+end model
+)");
+        REQUIRE(starModel != nullptr);
+        const auto starNet = engine::NetworkGenerator(*starModel).generateNative(10);
+        // 2 isomorphic seed permutations merge (amount 15); 8 occupancy states of S + free E = 9 species.
+        REQUIRE(starNet.species.size() == 9);
+        CHECK(starNet.species.get(0).getAmount() == Catch::Approx(15.0));
+        // 3 sites x 4 other-site configs x 2 directions = 24 reactions.
+        REQUIRE(starNet.reactions.size() == 24);
+
+        // Directed 6-spin ring: Burnside's lemma under C6 gives (64+2+4+8+4+2)/6 = 14 species.
+        auto ringModel = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+end parameters
+begin molecule types
+  R(l,r,s~0~1)
+end molecule types
+begin seed species
+  R(l!1,r!2,s~0).R(l!2,r!3,s~0).R(l!3,r!4,s~0).R(l!4,r!5,s~0).R(l!5,r!6,s~0).R(l!6,r!1,s~0) 1
+end seed species
+begin reaction rules
+  R(s~0) -> R(s~1) kf
+end reaction rules
+end model
+)");
+        REQUIRE(ringModel != nullptr);
+        const auto ringNet = engine::NetworkGenerator(*ringModel).generateNative(10);
+        CHECK(ringNet.species.size() == 14);
+        CHECK(ringNet.reactions.size() == 26);
+    }
+
+    SECTION("Canonical-slot matching, direct detached-leaf catalysis, and single-BFS non-leaf split") {
+        // Exercises:
+        //  (1) O(1) canonical-slot match vs non-canonical seed site order fallback
+        //  (2) Zero-copy splitDetachedLeafDeletingBond with ChangeState on both leaf and rest
+        //  (3) Single-BFS splitComponentsReuse(outMolComp) for 2+2 non-leaf dissociation
+        auto modelCanon = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+  kcat 2.0
+  koff 0.5
+end parameters
+begin molecule types
+  E(s~off~on)
+  S(p1~u~p,p2~u~p)
+  A(x,y)
+  B(x)
+end molecule types
+begin seed species
+  E(s~off!1).S(p1~u!1,p2~u!2).E(s~off!2) 10
+  A(x!1,y!2).B(x!1).A(x!3,y!2).B(x!3) 5
+end seed species
+begin reaction rules
+  # Leaf unbinding with simultaneous state change on BOTH detached leaf E and hub S
+  cat: E(s~off!1).S(p1~u!1) -> E(s~on) + S(p1~p) kcat
+  # Non-leaf 2-mol + 2-mol dissociation (tests single-BFS outMolComp ordering)
+  split22: A(y!1).A(y!1) -> A(y) + A(y) koff
+end reaction rules
+end model
+)");
+        REQUIRE(modelCanon != nullptr);
+        const auto netCanon = engine::NetworkGenerator(*modelCanon).generateNative(10);
+
+        // Identical model with reversed seed site order (forces non-canonical fallback path)
+        auto modelNonCanon = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+  kcat 2.0
+  koff 0.5
+end parameters
+begin molecule types
+  E(s~off~on)
+  S(p1~u~p,p2~u~p)
+  A(x,y)
+  B(x)
+end molecule types
+begin seed species
+  E(s~off!1).S(p2~u!2,p1~u!1).E(s~off!2) 10
+  A(y!2,x!1).B(x!1).A(y!2,x!3).B(x!3) 5
+end seed species
+begin reaction rules
+  cat: E(s~off!1).S(p1~u!1) -> E(s~on) + S(p1~p) kcat
+  split22: A(y!1).A(y!1) -> A(y) + A(y) koff
+end reaction rules
+end model
+)");
+        REQUIRE(modelNonCanon != nullptr);
+        const auto netNonCanon = engine::NetworkGenerator(*modelNonCanon).generateNative(10);
+
+        // Expected species: 2 seeds + E(s~on) + E(s~off!2).S(p1~p,p2~u!2) + A(x!1,y).B(x!1) = 5
+        REQUIRE(netCanon.species.size() == 5);
+        REQUIRE(netCanon.reactions.size() == 2);
+        CHECK(netNonCanon.species.size() == netCanon.species.size());
+        CHECK(netNonCanon.reactions.size() == netCanon.reactions.size());
+        // split22 has symmetric products A.B + A.B (same species index); cat has 2 distinct products.
+        bool foundSplit22 = false;
+        bool foundCat = false;
+        for (const auto& rxn : netCanon.reactions.all()) {
+            if (rxn.getRateLaw() == "koff") {
+                REQUIRE(rxn.getProducts().size() == 2);
+                CHECK(rxn.getProducts()[0] == rxn.getProducts()[1]);
+                foundSplit22 = true;
+            } else if (rxn.getRateLaw() == "kcat") {
+                REQUIRE(rxn.getProducts().size() == 2);
+                CHECK(rxn.getProducts()[0] != rxn.getProducts()[1]);
+                foundCat = true;
+            }
+        }
+        CHECK(foundSplit22);
+        CHECK(foundCat);
+    }
+
+    SECTION("Pre-clone max_stoich and negative-limit pruning preserve exact legacy and compiled networks") {
+        auto model = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+  kr 0.5
+end parameters
+begin seed species
+  R(r,r) 10
+  L(l,l) 10
+end seed species
+begin reaction rules
+  R(r) + L(l,l) <-> R(r!1).L(l!1,l) kf, kr
+  R(r) + L(l,l!+) <-> R(r!1).L(l!1,l!+) kf, kr
+end reaction rules
+end model
+generate_network({overwrite=>1,max_stoich=>{'R'=>2,'L'=>2}})
+)");
+        REQUIRE(model != nullptr);
+        const auto net = engine::NetworkGenerator(*model).generateNative(10);
+        CHECK(net.generationPrunedSpecies);
+        CHECK(net.species.size() == 6);
+
+        auto negModel = parseModel(R"(
+begin model
+begin parameters
+  kf 1.0
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b) 10
+  B(a) 10
+end seed species
+begin reaction rules
+  A(b) + B(a) -> A(b!1).B(a!1) kf
+end reaction rules
+end model
+generate_network({overwrite=>1,max_stoich=>{'A'=>-1}})
+)");
+        REQUIRE(negModel != nullptr);
+        const auto negNet = engine::NetworkGenerator(*negModel).generateNative(5);
+        CHECK(negNet.generationPrunedSpecies);
+        CHECK(negNet.species.size() == 2);
+        CHECK(negNet.reactions.size() == 0);
+    }
 }

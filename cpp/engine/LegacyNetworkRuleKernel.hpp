@@ -54,6 +54,7 @@ public:
 
     const std::string& name() const noexcept;
     void setHooks(LegacyNetworkRuleHooks hooks);
+    void setPreCheckPureBinaryMerge(std::function<bool(std::size_t, std::size_t)> fn);
     void clearPatternMatchCache();
     std::size_t expand(ast::SpeciesList& species,
                        ast::RxnList& reactions,

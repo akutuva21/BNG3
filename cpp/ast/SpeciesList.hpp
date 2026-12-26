@@ -42,13 +42,15 @@ public:
 private:
     std::pair<std::size_t, bool> addChecked(
         Species species, std::string exact, bool hasExact, bool skipInitialExactLookup = false);
+    void ensureExactIndexPopulated() const;
     void ensureIndicesPopulated() const;
     void ensureFingerprintIndexPopulated();
     std::vector<Species> species_;
     mutable std::unordered_map<std::string, std::vector<std::size_t>> indicesByLabel_;
     mutable std::unordered_map<std::string, std::vector<std::size_t>> indicesByExactString_;
     mutable std::unordered_map<std::string, std::vector<std::size_t>> indicesByFingerprint_;
-    mutable std::size_t indexedUpTo_ = 0;
+    mutable std::size_t exactIndexedUpTo_ = 0;
+    mutable std::size_t labelIndexedUpTo_ = 0;
     bool checkIso_ = true;
     bool hasNonNautyCompleteSpecies_ = false;
 };

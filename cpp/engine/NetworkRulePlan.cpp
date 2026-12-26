@@ -2361,6 +2361,16 @@ bool NetworkRulePlan::usesLegacyKernel() const noexcept {
     return static_cast<bool>(impl_->kernel);
 }
 
+void NetworkRulePlan::setPreCheckPureBinaryMerge(
+    std::function<bool(std::size_t, std::size_t)> fn) {
+    if (impl_->compiledComplex.has_value()) {
+        impl_->compiledComplex->setPreCheckPureBinaryMerge(fn);
+    }
+    if (impl_->kernel != nullptr) {
+        impl_->kernel->setPreCheckPureBinaryMerge(std::move(fn));
+    }
+}
+
 void NetworkRulePlan::clearPatternMatchCache() {
     if (impl_->kernel) impl_->kernel->clearPatternMatchCache();
     if (impl_->compiledComplex) impl_->compiledComplex->clearCache();

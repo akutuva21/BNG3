@@ -50,6 +50,7 @@ public:
         std::uint16_t typeId = 0;
         std::int16_t compId = -1;
         bool requireAnyBond = false;
+        bool allSitesFixedSlot = false;
         std::vector<PatSite> sites;
     };
 
@@ -263,12 +264,17 @@ public:
 
         // Check mutations: only ChangeState, AddBond, DeleteBond.
         std::size_t deleteBondCount = 0;
+        std::size_t addBondCount = 0;
+        std::size_t singleDeleteBondIdx = 0;
         bool allChangeState = !direction.mutations.empty();
-        for (const auto& mut : direction.mutations) {
+        for (std::size_t mi = 0; mi < direction.mutations.size(); ++mi) {
+            const auto& mut = direction.mutations[mi];
             if (mut.kind == compile::MutationKind::DeleteBond) {
                 ++deleteBondCount;
+                singleDeleteBondIdx = mi;
                 allChangeState = false;
             } else if (mut.kind == compile::MutationKind::AddBond) {
+                ++addBondCount;
                 allChangeState = false;
             } else if (mut.kind != compile::MutationKind::ChangeState) {
                 return std::nullopt;
@@ -278,6 +284,8 @@ public:
         CompiledComplexRule plan;
         plan.hasDeleteBondMutation_ = (deleteBondCount > 0);
         plan.singleDeleteBond_ = (deleteBondCount == 1);
+        plan.hasAddBondMutation_ = (addBondCount > 0);
+        plan.singleDeleteBondIdx_ = singleDeleteBondIdx;
         plan.isPureStateChange_ = (nR == 1 && nP == 1 && allChangeState && schema.compDims.empty());
         plan.ruleName_ = std::move(ruleName);
         plan.ruleLabel_ = reverseDirection
@@ -734,6 +742,10 @@ public:
         return created;
     }
 
+    void setPreCheckPureBinaryMerge(std::function<bool(std::size_t, std::size_t)> fn) {
+        preCheckPureBinaryMerge_ = std::move(fn);
+    }
+
     static bool compilePatternPublic(const compile::Pattern& src,
                                      const compile::CompiledModel& model,
                                      const CompiledModelSchema& schema,
@@ -866,6 +878,8 @@ private:
     bool qualifyLocalScope_ = false;
     bool hasDeleteBondMutation_ = false;
     bool singleDeleteBond_ = false;
+    bool hasAddBondMutation_ = false;
+    std::size_t singleDeleteBondIdx_ = 0;
     bool isPureStateChange_ = false;
     bool hasProductFilters_ = false;
     std::optional<double> staticRate_;
@@ -899,6 +913,7 @@ private:
     std::array<CanonKey, 2> scratchCanonKeys_;
     std::vector<PendingRxn> pendingRxns_;
     FlatPendingRxnMap pendingRxnMap_;
+    std::function<bool(std::size_t, std::size_t)> preCheckPureBinaryMerge_;
 
     static bool exprUsesFunctionProduct(const compile::ResolvedExpression& expression,
                                         const compile::CompiledModel& model,
@@ -1599,6 +1614,18 @@ private:
                     }
                 }
             }
+            if (!mtMeta.hasDuplicateCompNames) {
+                bool distinctSlots = true;
+                for (std::size_t a = 0; a < dm.sites.size() && distinctSlots; ++a) {
+                    for (std::size_t b = a + 1; b < dm.sites.size(); ++b) {
+                        if (dm.sites[a].compSlot == dm.sites[b].compSlot) {
+                            distinctSlots = false;
+                            break;
+                        }
+                    }
+                }
+                dm.allSitesFixedSlot = distinctSlots;
+            }
         }
 
         // Link exact bond partners (same-component self-bonds stay on legacy).
@@ -1871,8 +1898,45 @@ private:
 
             usedMol[spMol] = 1;
             molMap[pmIdx] = static_cast<std::int32_t>(spMol);
-            matchSitesRecursive(pat, sp, depth, pmIdx, spMol, 0, 0ULL,
-                                usedMol, molMap, siteMap, stopOnFirst, foundAny, emit);
+            if (sp.allSitesCanonicalSlot && pm.allSitesFixedSlot) {
+                const std::uint16_t patSiteOff = pat.patSiteOffsets[pmIdx];
+                const std::size_t nPmSites = pm.sites.size();
+                bool ok = true;
+                for (std::size_t psIdx = 0; psIdx < nPmSites; ++psIdx) {
+                    const auto& ps = pm.sites[psIdx];
+                    const std::uint16_t spSite = static_cast<std::uint16_t>(sm.siteBegin + ps.compSlot);
+                    if (!siteMatchesConstraint(ps, sp.sites[spSite])) {
+                        ok = false;
+                        break;
+                    }
+                    for (const auto& [otherPm, otherPs] : ps.exactPartners) {
+                        const std::int32_t otherSpSite = siteMap[pat.patSiteOffsets[otherPm] + otherPs];
+                        if (otherSpSite >= 0) {
+                            if (!sp.hasBondBetween(spSite, static_cast<std::uint16_t>(otherSpSite))) {
+                                ok = false;
+                                break;
+                            }
+                        } else if (otherPm == pmIdx && otherPs == psIdx) {
+                            if (!sp.hasBondBetween(spSite, spSite)) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!ok) break;
+                    siteMap[patSiteOff + psIdx] = static_cast<std::int32_t>(spSite);
+                }
+                if (ok) {
+                    matchRecursive(pat, sp, depth + 1, usedMol, molMap, siteMap,
+                                   stopOnFirst, foundAny, emit);
+                }
+                for (std::size_t psIdx = 0; psIdx < nPmSites; ++psIdx) {
+                    siteMap[patSiteOff + psIdx] = -1;
+                }
+            } else {
+                matchSitesRecursive(pat, sp, depth, pmIdx, spMol, 0, 0ULL,
+                                    usedMol, molMap, siteMap, stopOnFirst, foundAny, emit);
+            }
             molMap[pmIdx] = -1;
             usedMol[spMol] = 0;
         };
@@ -2153,15 +2217,32 @@ private:
                                       scratchComps_[1], scratchComps_[0]);
                 nProds = 2;
             } else {
-                nProds = agg.splitComponentsReuse(numMolTypes_, scratchComps_);
+                std::array<std::uint8_t, 64> compStack{};
+                std::vector<std::uint8_t> compHeap;
+                std::uint8_t* molComp = compStack.data();
+                if (agg.mols.size() > compStack.size()) {
+                    compHeap.resize(agg.mols.size());
+                    molComp = compHeap.data();
+                }
+                nProds = agg.splitComponentsReuse(numMolTypes_, scratchComps_, molComp);
                 if (nProds != 2) return;
-                if (molsConnected(agg, targetMol0, targetMol1)) return;
-                if (!molsConnected(agg, 0, targetMol0)) {
+                if (molComp[targetMol0] == molComp[targetMol1]) return;
+                if (molComp[targetMol0] != 0) {
                     std::swap(scratchComps_[0], scratchComps_[1]);
                 }
             }
         } else {
-            nProds = agg.splitComponentsReuse(numMolTypes_, scratchComps_);
+            std::array<std::uint8_t, 64> compStack{};
+            std::vector<std::uint8_t> compHeap;
+            std::uint8_t* molComp = nullptr;
+            if (nProductPatterns_ == 2) {
+                molComp = compStack.data();
+                if (agg.mols.size() > compStack.size()) {
+                    compHeap.resize(agg.mols.size());
+                    molComp = compHeap.data();
+                }
+            }
+            nProds = agg.splitComponentsReuse(numMolTypes_, scratchComps_, molComp);
             if (nProds != nProductPatterns_) return;
             if (nProductPatterns_ == 2) {
                 const std::uint16_t targetMol0 = static_cast<std::uint16_t>(
@@ -2170,12 +2251,27 @@ private:
                 const std::uint16_t targetMol1 = static_cast<std::uint16_t>(
                     molOffsets[productAnchors_[1].reactPat] +
                     embs[productAnchors_[1].reactPat]->targetMol(productAnchors_[1].reactMol));
-                if (molsConnected(agg, targetMol0, targetMol1)) return;
-                if (!molsConnected(agg, 0, targetMol0)) {
+                if (molComp[targetMol0] == molComp[targetMol1]) return;
+                if (molComp[targetMol0] != 0) {
                     std::swap(scratchComps_[0], scratchComps_[1]);
                 }
             }
         }
+
+        emitPreparedProducts(nProds, reactantIndices, nR, embs, factor,
+                             speciesList, productFilter, speciesIndex);
+    }
+
+    template <typename SpeciesListT, typename ProductFilterT>
+    void emitPreparedProducts(
+        std::size_t nProds,
+        const std::array<std::size_t, 2>& reactantIndices,
+        std::uint8_t nR,
+        const std::array<const Embedding*, 2>& embs,
+        double factor,
+        SpeciesListT& speciesList,
+        const ProductFilterT& productFilter,
+        CompiledSpeciesIndex& speciesIndex) {
 
         if (!passesProductFilters(scratchComps_, nProds)) return;
 
@@ -2487,6 +2583,68 @@ private:
         }
 
         if (scratchComps_.size() < 2) scratchComps_.resize(2);
+
+        // Zero-intermediate-copy fast path for unary single-bond dissociation/catalysis
+        // when breaking the single bond isolates one monomer leaf (e.g. E.S -> E + S).
+        if (nProductPatterns_ == 2 && singleDeleteBond_ && !hasAddBondMutation_) {
+            const auto& sp = speciesIndex.get(emb.speciesIdx);
+            if (!sp.hasPolyvalent) {
+                const auto& delIdx = mutRcIndices_[singleDeleteBondIdx_];
+                const std::uint16_t sA = emb.rcSite(delIdx.srcRcIdx);
+                const std::uint16_t sB = emb.rcSite(delIdx.dstRcIdx);
+                const std::uint16_t delLo = std::min(sA, sB);
+                const std::uint16_t delHi = std::max(sA, sB);
+                if (sp.hasBondBetween(delLo, delHi) &&
+                    sp.sites[delLo].molIdx != sp.sites[delHi].molIdx) {
+                    const std::uint16_t targetMol0 = emb.targetMol(productAnchors_[0].reactMol);
+                    const std::uint16_t targetMol1 = emb.targetMol(productAnchors_[1].reactMol);
+                    if (targetMol0 != targetMol1) {
+                        int leafSlot = -1;
+                        std::uint16_t leafMol = 0;
+                        if (sp.molHasOnlySingleBond(targetMol0, delLo, delHi)) {
+                            leafSlot = 0;
+                            leafMol = targetMol0;
+                        } else if (sp.molHasOnlySingleBond(targetMol1, delLo, delHi)) {
+                            leafSlot = 1;
+                            leafMol = targetMol1;
+                        }
+                        if (leafSlot >= 0) {
+                            CompactSpecies& outLeaf = scratchComps_[static_cast<std::size_t>(leafSlot)];
+                            CompactSpecies& outRest = scratchComps_[static_cast<std::size_t>(1 - leafSlot)];
+                            sp.splitDetachedLeafDeletingBond(
+                                leafMol, delLo, delHi, numMolTypes_, outLeaf, outRest);
+                            if (mutations_.size() > 1) {
+                                const auto& lm = sp.mols[leafMol];
+                                const std::uint16_t leafBegin = lm.siteBegin;
+                                const std::uint16_t leafEnd =
+                                    static_cast<std::uint16_t>(lm.siteBegin + lm.siteCount);
+                                const std::uint16_t shift = lm.siteCount;
+                                for (std::size_t mi = 0; mi < mutations_.size(); ++mi) {
+                                    if (mi == singleDeleteBondIdx_) continue;
+                                    const auto& mut = mutations_[mi];
+                                    const std::uint16_t siteIdx = emb.rcSite(mutRcIndices_[mi].srcRcIdx);
+                                    if (siteIdx >= leafBegin && siteIdx < leafEnd) {
+                                        outLeaf.sites[siteIdx - leafBegin].stateId = mut.newStateId;
+                                    } else {
+                                        const std::uint16_t mapped =
+                                            siteIdx >= leafEnd
+                                                ? static_cast<std::uint16_t>(siteIdx - shift)
+                                                : siteIdx;
+                                        outRest.sites[mapped].stateId = mut.newStateId;
+                                    }
+                                }
+                            }
+                            const std::array<std::size_t, 2> rIdx{emb.speciesIdx, 0};
+                            const std::array<const Embedding*, 2> embs{&emb, nullptr};
+                            emitPreparedProducts(2, rIdx, 1, embs, factor,
+                                                 speciesList, productFilter, speciesIndex);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
         // When nP == 1 and !hasDeleteBondMutation_, mutate scratchComps_[0] in place
         // to avoid copying CompactSpecies twice!
         CompactSpecies& targetAgg =
@@ -2512,6 +2670,13 @@ private:
         if (!speciesIndex.schema().compartmentsInteract(sp0.outerCompId, sp1.outerCompId)) {
             return;
         }
+        if (preCheckPureBinaryMerge_ && nProductPatterns_ == 1 &&
+            !hasDeleteBondMutation_ && !hasProductFilters_ &&
+            speciesIndex.schema().compDims.empty()) {
+            if (!preCheckPureBinaryMerge_(emb0.speciesIdx, emb1.speciesIdx)) {
+                return;
+            }
+        }
 
         if (scratchComps_.size() < 2) scratchComps_.resize(2);
         // Build concatenated product directly in scratchComps_[0] when nP == 1!
@@ -2520,6 +2685,7 @@ private:
         agg.valid = false;
         agg.hasPolyvalent = sp0.hasPolyvalent || sp1.hasPolyvalent;
         agg.hasCanonKey = false;
+        agg.allSitesCanonicalSlot = sp0.allSitesCanonicalSlot && sp1.allSitesCanonicalSlot;
         agg.molTypeMask = sp0.molTypeMask | sp1.molTypeMask;
         agg.molTypeCounts.resize(numMolTypes_);
         for (std::size_t mt = 0; mt < numMolTypes_; ++mt) {

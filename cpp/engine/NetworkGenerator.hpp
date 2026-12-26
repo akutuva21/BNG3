@@ -118,4 +118,6 @@ private:
     compile::Document document_;
 };
 
+bool parseBooleanLike(std::string text);
+
 } // namespace bng::engine

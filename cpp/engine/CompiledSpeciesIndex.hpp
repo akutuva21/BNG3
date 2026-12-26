@@ -294,6 +294,7 @@ struct CompactSpecies {
     bool valid = false;
     bool hasPolyvalent = false;
     bool hasCanonKey = false;
+    bool allSitesCanonicalSlot = false;
     std::uint64_t molTypeMask = 0;
     std::vector<CompactMol> mols;
     std::vector<CompactSite> sites;
@@ -305,6 +306,7 @@ struct CompactSpecies {
         valid = false;
         hasPolyvalent = false;
         hasCanonKey = false;
+        allSitesCanonicalSlot = false;
         molTypeMask = 0;
         mols.clear();
         sites.clear();
@@ -373,6 +375,7 @@ struct CompactSpecies {
         std::unordered_map<const BNGcore::Node*, std::uint16_t> compPtrToSite;
         std::vector<std::uint16_t> usedNameIdCounts;
 
+        bool canonicalSlots = true;
         for (auto it = graph.begin(); it != graph.end(); ++it) {
             const BNGcore::Node* node = *it;
             if (node->get_type().is_bond_type()) continue;
@@ -439,6 +442,18 @@ struct CompactSpecies {
             cm.compId = molCompId;
             cm.siteBegin = siteBegin;
             cm.siteCount = static_cast<std::uint16_t>(sites.size() - siteBegin);
+            if (canonicalSlots) {
+                if (cm.siteCount != mtMeta.comps.size()) {
+                    canonicalSlots = false;
+                } else {
+                    for (std::uint16_t k = 0; k < cm.siteCount; ++k) {
+                        if (sites[siteBegin + k].compSlot != k) {
+                            canonicalSlots = false;
+                            break;
+                        }
+                    }
+                }
+            }
             mols.push_back(cm);
         }
 
@@ -477,6 +492,7 @@ struct CompactSpecies {
 
         rebuildSiteBonds();
         rebuildMasks(schema.molTypes.size());
+        allSitesCanonicalSlot = canonicalSlots;
         valid = true;
         return true;
     }
@@ -542,13 +558,17 @@ struct CompactSpecies {
     }
 
     // Split into connected components, reusing capacity inside `out` and returning
-    // component count via `outCount` to eliminate per-reaction heap churn.
+    // component count to eliminate per-reaction heap churn. When `outMolComp` is
+    // non-null (size >= mols.size()), records each old molecule's 0-based component
+    // index so callers never need redundant connectivity BFS passes.
     std::size_t splitComponentsReuse(std::size_t numMolTypes,
-                                     std::vector<CompactSpecies>& out) const {
+                                     std::vector<CompactSpecies>& out,
+                                     std::uint8_t* outMolComp = nullptr) const {
         const std::size_t nMols = mols.size();
         if (nMols == 0) return 0;
         if (out.size() < 2) out.resize(2);
         if (nMols == 1) {
+            if (outMolComp != nullptr) outMolComp[0] = 0;
             out[0] = *this;
             return 1;
         }
@@ -618,35 +638,58 @@ struct CompactSpecies {
             }
 
             if (start == 0 && qTail == nMols) {
+                if (outMolComp != nullptr) {
+                    std::memset(outMolComp, 0, nMols);
+                }
                 out[0] = *this;
                 return 1;
             }
 
+            const std::uint8_t compIdx = static_cast<std::uint8_t>(outCount);
             if (outCount >= out.size()) out.resize(outCount + 1);
             CompactSpecies& cs = out[outCount++];
-            cs.clear();
             cs.outerCompId = outerCompId;
+            cs.hasCanonKey = false;
+            cs.allSitesCanonicalSlot = allSitesCanonicalSlot;
+            cs.molTypeMask = 0;
+            cs.molTypeCounts.assign(numMolTypes, 0);
+            cs.bonds.clear();
 
             if (qTail > 1) std::sort(queue, queue + qTail);
+            std::size_t totalCompSites = 0;
+            for (std::size_t ci = 0; ci < qTail; ++ci) {
+                const std::uint16_t oldMolIdx = queue[ci];
+                if (outMolComp != nullptr) outMolComp[oldMolIdx] = compIdx;
+                totalCompSites += mols[oldMolIdx].siteCount;
+            }
+            cs.mols.resize(qTail);
+            cs.sites.resize(totalCompSites);
+            std::uint16_t siteCursor = 0;
             for (std::size_t ci = 0; ci < qTail; ++ci) {
                 const std::uint16_t oldMolIdx = queue[ci];
                 const auto& om = mols[oldMolIdx];
-                CompactMol nm;
-                nm.typeId = om.typeId;
-                nm.compId = om.compId;
-                nm.siteBegin = static_cast<std::uint16_t>(cs.sites.size());
-                nm.siteCount = om.siteCount;
+                if (om.typeId < numMolTypes) {
+                    ++cs.molTypeCounts[om.typeId];
+                    cs.molTypeMask |= (std::uint64_t{1} << (om.typeId & 63U));
+                }
+                cs.mols[ci] = CompactMol{om.typeId, om.compId, siteCursor, om.siteCount};
                 for (std::uint16_t k = 0; k < om.siteCount; ++k) {
                     const std::uint16_t oldSiteIdx = static_cast<std::uint16_t>(om.siteBegin + k);
-                    const std::uint16_t newSiteIdx = static_cast<std::uint16_t>(cs.sites.size());
+                    const std::uint16_t newSiteIdx = siteCursor++;
                     oldSiteToNew[oldSiteIdx] = static_cast<std::int32_t>(newSiteIdx);
                     CompactSite ns = sites[oldSiteIdx];
                     ns.molIdx = static_cast<std::uint16_t>(ci);
-                    ns.bondPartner = -1;
-                    ns.bondCount = 0;
-                    cs.sites.push_back(ns);
+                    cs.sites[newSiteIdx] = ns;
                 }
-                cs.mols.push_back(nm);
+            }
+            if (!hasPolyvalent) {
+                cs.hasPolyvalent = false;
+                for (std::size_t s = 0; s < totalCompSites; ++s) {
+                    auto& ns = cs.sites[s];
+                    if (ns.bondPartner >= 0) {
+                        ns.bondPartner = oldSiteToNew[static_cast<std::size_t>(ns.bondPartner)];
+                    }
+                }
             }
             for (const auto& b : bonds) {
                 const std::int32_t na = oldSiteToNew[b.siteA];
@@ -663,8 +706,9 @@ struct CompactSpecies {
                     oldSiteToNew[om.siteBegin + k] = -1;
                 }
             }
-            cs.rebuildSiteBonds();
-            cs.rebuildMasks(numMolTypes);
+            if (hasPolyvalent) {
+                cs.rebuildSiteBonds();
+            }
             cs.valid = true;
         }
         return outCount;
@@ -677,49 +721,197 @@ struct CompactSpecies {
                            std::size_t numMolTypes,
                            CompactSpecies& outLeaf,
                            CompactSpecies& outRest) const {
-        // Build outLeaf (1 molecule, 0 bonds).
-        outLeaf.clear();
-        outLeaf.outerCompId = outerCompId;
         const auto& lm = mols[leafMol];
-        outLeaf.mols.push_back(CompactMol{lm.typeId, lm.compId, 0, lm.siteCount});
+        const std::uint16_t leafSiteEnd = static_cast<std::uint16_t>(lm.siteBegin + lm.siteCount);
+        const std::uint16_t shift = lm.siteCount;
+
+        // Build outLeaf (1 molecule, 0 bonds).
+        outLeaf.outerCompId = outerCompId;
+        outLeaf.hasPolyvalent = false;
+        outLeaf.hasCanonKey = false;
+        outLeaf.allSitesCanonicalSlot = allSitesCanonicalSlot;
+        outLeaf.mols.resize(1);
+        outLeaf.mols[0] = CompactMol{lm.typeId, lm.compId, 0, lm.siteCount};
+        outLeaf.sites.resize(lm.siteCount);
         for (std::uint16_t k = 0; k < lm.siteCount; ++k) {
             CompactSite s = sites[lm.siteBegin + k];
             s.molIdx = 0;
             s.bondPartner = -1;
             s.bondCount = 0;
-            outLeaf.sites.push_back(s);
+            outLeaf.sites[k] = s;
         }
-        outLeaf.rebuildMasks(numMolTypes);
+        outLeaf.bonds.clear();
+        outLeaf.molTypeCounts.assign(numMolTypes, 0);
+        outLeaf.molTypeMask = 0;
+        if (lm.typeId < numMolTypes) {
+            outLeaf.molTypeCounts[lm.typeId] = 1;
+            outLeaf.molTypeMask = (std::uint64_t{1} << (lm.typeId & 63U));
+        }
         outLeaf.valid = true;
 
         // Build outRest (all molecules except leafMol).
-        outRest.clear();
+        const std::size_t nM = mols.size();
+        const std::size_t restMols = nM - 1;
+        const std::size_t restSites = sites.size() - lm.siteCount;
         outRest.outerCompId = outerCompId;
-        const std::uint16_t leafSiteEnd = static_cast<std::uint16_t>(lm.siteBegin + lm.siteCount);
-        const std::uint16_t shift = lm.siteCount;
-        for (std::uint16_t m = 0; m < static_cast<std::uint16_t>(mols.size()); ++m) {
+        outRest.hasPolyvalent = hasPolyvalent;
+        outRest.hasCanonKey = false;
+        outRest.allSitesCanonicalSlot = allSitesCanonicalSlot;
+        outRest.mols.resize(restMols);
+        outRest.sites.resize(restSites);
+        std::uint16_t dstMol = 0;
+        std::uint16_t dstSite = 0;
+        for (std::uint16_t m = 0; m < static_cast<std::uint16_t>(nM); ++m) {
             if (m == leafMol) continue;
             const auto& om = mols[m];
-            const std::uint16_t newMolIdx = static_cast<std::uint16_t>(outRest.mols.size());
-            const std::uint16_t newSiteBegin = static_cast<std::uint16_t>(outRest.sites.size());
-            outRest.mols.push_back(CompactMol{om.typeId, om.compId, newSiteBegin, om.siteCount});
+            outRest.mols[dstMol] = CompactMol{om.typeId, om.compId, dstSite, om.siteCount};
             for (std::uint16_t k = 0; k < om.siteCount; ++k) {
                 CompactSite s = sites[om.siteBegin + k];
-                s.molIdx = newMolIdx;
+                s.molIdx = dstMol;
                 if (s.bondPartner >= 0) {
                     const std::uint16_t bp = static_cast<std::uint16_t>(s.bondPartner);
                     s.bondPartner = static_cast<std::int32_t>(bp >= leafSiteEnd ? bp - shift : bp);
                 }
-                outRest.sites.push_back(s);
+                outRest.sites[dstSite++] = s;
             }
+            ++dstMol;
         }
-        for (const auto& b : bonds) {
+        const std::size_t nB = bonds.size();
+        outRest.bonds.resize(nB);
+        for (std::size_t bi = 0; bi < nB; ++bi) {
+            const auto& b = bonds[bi];
             const std::uint16_t na = b.siteA >= leafSiteEnd ? static_cast<std::uint16_t>(b.siteA - shift) : b.siteA;
             const std::uint16_t nb = b.siteB >= leafSiteEnd ? static_cast<std::uint16_t>(b.siteB - shift) : b.siteB;
-            outRest.bonds.push_back(CompactBond{na, nb});
+            outRest.bonds[bi] = CompactBond{na, nb};
         }
-        outRest.hasPolyvalent = hasPolyvalent;
-        outRest.rebuildMasks(numMolTypes);
+        outRest.molTypeCounts = molTypeCounts;
+        outRest.molTypeMask = molTypeMask;
+        if (lm.typeId < outRest.molTypeCounts.size() && outRest.molTypeCounts[lm.typeId] > 0) {
+            if (--outRest.molTypeCounts[lm.typeId] == 0) {
+                // Recompute mask bit only when a type count drops to zero (handles aliasing mod 64).
+                if (numMolTypes <= 64) {
+                    outRest.molTypeMask &= ~(std::uint64_t{1} << (lm.typeId & 63U));
+                } else {
+                    outRest.rebuildMasks(numMolTypes);
+                }
+            }
+        }
+        outRest.valid = true;
+    }
+
+    // Returns true iff `molIdx` has strictly one incident bond and that bond connects
+    // `delLo` and `delHi` (non-polyvalent).
+    bool molHasOnlySingleBond(std::uint16_t molIdx,
+                              std::uint16_t delLo,
+                              std::uint16_t delHi) const noexcept {
+        const auto& m = mols[molIdx];
+        bool seenEndpoint = false;
+        for (std::uint16_t k = 0; k < m.siteCount; ++k) {
+            const std::uint16_t sIdx = static_cast<std::uint16_t>(m.siteBegin + k);
+            const auto& s = sites[sIdx];
+            if (s.bondCount == 0) continue;
+            if (s.bondCount != 1) return false;
+            if ((sIdx == delLo && s.bondPartner == static_cast<std::int32_t>(delHi)) ||
+                (sIdx == delHi && s.bondPartner == static_cast<std::int32_t>(delLo))) {
+                seenEndpoint = true;
+            } else {
+                return false;
+            }
+        }
+        return seenEndpoint;
+    }
+
+    // Zero-intermediate-copy detached-leaf split directly from an unmutated species
+    // while deleting bond (delLo, delHi) where `leafMol` is isolated by that deletion.
+    void splitDetachedLeafDeletingBond(std::uint16_t leafMol,
+                                       std::uint16_t delLo,
+                                       std::uint16_t delHi,
+                                       std::size_t numMolTypes,
+                                       CompactSpecies& outLeaf,
+                                       CompactSpecies& outRest) const {
+        const auto& lm = mols[leafMol];
+        const std::uint16_t leafSiteEnd = static_cast<std::uint16_t>(lm.siteBegin + lm.siteCount);
+        const std::uint16_t shift = lm.siteCount;
+        const std::uint16_t restDelSite =
+            (delLo >= lm.siteBegin && delLo < leafSiteEnd) ? delHi : delLo;
+
+        // Build outLeaf (1 molecule, 0 bonds).
+        outLeaf.outerCompId = outerCompId;
+        outLeaf.hasPolyvalent = false;
+        outLeaf.hasCanonKey = false;
+        outLeaf.allSitesCanonicalSlot = allSitesCanonicalSlot;
+        outLeaf.mols.resize(1);
+        outLeaf.mols[0] = CompactMol{lm.typeId, lm.compId, 0, lm.siteCount};
+        outLeaf.sites.resize(lm.siteCount);
+        for (std::uint16_t k = 0; k < lm.siteCount; ++k) {
+            CompactSite s = sites[lm.siteBegin + k];
+            s.molIdx = 0;
+            s.bondPartner = -1;
+            s.bondCount = 0;
+            outLeaf.sites[k] = s;
+        }
+        outLeaf.bonds.clear();
+        outLeaf.molTypeCounts.assign(numMolTypes, 0);
+        outLeaf.molTypeMask = 0;
+        if (lm.typeId < numMolTypes) {
+            outLeaf.molTypeCounts[lm.typeId] = 1;
+            outLeaf.molTypeMask = (std::uint64_t{1} << (lm.typeId & 63U));
+        }
+        outLeaf.valid = true;
+
+        // Build outRest (all molecules except leafMol, omitting bond (delLo, delHi)).
+        const std::size_t nM = mols.size();
+        const std::size_t restMols = nM - 1;
+        const std::size_t restSites = sites.size() - lm.siteCount;
+        outRest.outerCompId = outerCompId;
+        outRest.hasPolyvalent = false;
+        outRest.hasCanonKey = false;
+        outRest.allSitesCanonicalSlot = allSitesCanonicalSlot;
+        outRest.mols.resize(restMols);
+        outRest.sites.resize(restSites);
+        std::uint16_t dstMol = 0;
+        std::uint16_t dstSite = 0;
+        for (std::uint16_t m = 0; m < static_cast<std::uint16_t>(nM); ++m) {
+            if (m == leafMol) continue;
+            const auto& om = mols[m];
+            outRest.mols[dstMol] = CompactMol{om.typeId, om.compId, dstSite, om.siteCount};
+            for (std::uint16_t k = 0; k < om.siteCount; ++k) {
+                const std::uint16_t oldSiteIdx = static_cast<std::uint16_t>(om.siteBegin + k);
+                CompactSite s = sites[oldSiteIdx];
+                s.molIdx = dstMol;
+                if (oldSiteIdx == restDelSite) {
+                    s.bondCount = 0;
+                    s.bondPartner = -1;
+                } else if (s.bondPartner >= 0) {
+                    const std::uint16_t bp = static_cast<std::uint16_t>(s.bondPartner);
+                    s.bondPartner = static_cast<std::int32_t>(bp >= leafSiteEnd ? bp - shift : bp);
+                }
+                outRest.sites[dstSite++] = s;
+            }
+            ++dstMol;
+        }
+        const std::size_t nB = bonds.size();
+        outRest.bonds.resize(nB > 0 ? nB - 1 : 0);
+        std::size_t dstBond = 0;
+        for (std::size_t bi = 0; bi < nB; ++bi) {
+            const auto& b = bonds[bi];
+            if (b.siteA == delLo && b.siteB == delHi) continue;
+            const std::uint16_t na = b.siteA >= leafSiteEnd ? static_cast<std::uint16_t>(b.siteA - shift) : b.siteA;
+            const std::uint16_t nb = b.siteB >= leafSiteEnd ? static_cast<std::uint16_t>(b.siteB - shift) : b.siteB;
+            outRest.bonds[dstBond++] = CompactBond{na, nb};
+        }
+        outRest.bonds.resize(dstBond);
+        outRest.molTypeCounts = molTypeCounts;
+        outRest.molTypeMask = molTypeMask;
+        if (lm.typeId < outRest.molTypeCounts.size() && outRest.molTypeCounts[lm.typeId] > 0) {
+            if (--outRest.molTypeCounts[lm.typeId] == 0) {
+                if (numMolTypes <= 64) {
+                    outRest.molTypeMask &= ~(std::uint64_t{1} << (lm.typeId & 63U));
+                } else {
+                    outRest.rebuildMasks(numMolTypes);
+                }
+            }
+        }
         outRest.valid = true;
     }
 
@@ -809,9 +1001,18 @@ inline std::uint64_t mix64(std::uint64_t x) noexcept {
 }
 
 inline std::uint64_t hashCanonWords(const std::vector<std::uint32_t>& words) noexcept {
-    std::uint64_t h = 0xcbf29ce484222325ULL;
-    for (std::uint32_t w : words) {
-        h ^= static_cast<std::uint64_t>(w);
+    const std::size_t n = words.size();
+    const std::uint32_t* p = words.data();
+    std::uint64_t h = 0xcbf29ce484222325ULL ^ (static_cast<std::uint64_t>(n) * 0x9e3779b97f4a7c15ULL);
+    std::size_t i = 0;
+    for (; i + 1 < n; i += 2) {
+        std::uint64_t v = 0;
+        std::memcpy(&v, p + i, sizeof(std::uint64_t));
+        h ^= v;
+        h *= 0x100000001b3ULL;
+    }
+    if (i < n) {
+        h ^= static_cast<std::uint64_t>(p[i]);
         h *= 0x100000001b3ULL;
     }
     return mix64(h);
@@ -825,12 +1026,19 @@ inline std::uint32_t packSiteTriple(std::uint16_t compNameId,
            static_cast<std::uint32_t>(bondCount & 0x3FU);
 }
 
-inline void emitDiscreteCanonKeyPrepacked(const CompactSpecies& sp,
-                                          const std::uint16_t* rankByMol,
-                                          const std::uint32_t* rawSiteTriples,
-                                          const std::uint32_t* sortedSiteTriples,
-                                          CanonScratch& sc,
-                                          std::vector<std::uint32_t>& outWords) {
+// Emits canonical key using pre-packed site triples; when `hasBest` is true,
+// compares lexicographically against `bestWords` on the fly and aborts early
+// as soon as a word is strictly greater (skipping remaining molecules and all
+// bond packing/sorting). Returns true iff !hasBest or outWords < bestWords.
+inline bool emitDiscreteCanonKeyPrepackedPruned(
+    const CompactSpecies& sp,
+    const std::uint16_t* rankByMol,
+    const std::uint32_t* rawSiteTriples,
+    const std::uint32_t* sortedSiteTriples,
+    CanonScratch& sc,
+    const std::vector<std::uint32_t>& bestWords,
+    bool hasBest,
+    std::vector<std::uint32_t>& outWords) {
     const std::size_t M = sp.mols.size();
     std::array<std::uint16_t, 64> molByRankStack{};
     std::uint16_t* molByRank = molByRankStack.data();
@@ -845,24 +1053,54 @@ inline void emitDiscreteCanonKeyPrepacked(const CompactSpecies& sp,
     const std::size_t nBonds = sp.bonds.size();
     const std::size_t needed = 3 + M * 2 + sp.sites.size() + nBonds * 4;
     outWords.resize(needed);
-    std::uint32_t* dst = outWords.data();
+    std::uint32_t* base = outWords.data();
+    std::uint32_t* dst = base;
     *dst++ = static_cast<std::uint32_t>(sp.outerCompId + 1);
     *dst++ = static_cast<std::uint32_t>(M);
     *dst++ = static_cast<std::uint32_t>(nBonds);
 
+    // cmpState: 0 = equal to bestWords prefix so far, -1 = strictly less than bestWords.
+    // Note header words 0..2 are invariant across all permutations of the same species.
+    int cmpState = hasBest ? 0 : -1;
+    const std::uint32_t* bestPtr = hasBest ? bestWords.data() : nullptr;
+
     for (std::size_t r = 0; r < M; ++r) {
         const auto& m = sp.mols[molByRank[r]];
-        *dst++ = (static_cast<std::uint32_t>(m.typeId) << 16) |
-                 static_cast<std::uint32_t>(static_cast<std::uint16_t>(m.compId + 1));
-        *dst++ = m.siteCount;
+        const std::uint32_t w0 = (static_cast<std::uint32_t>(m.typeId) << 16) |
+                                 static_cast<std::uint32_t>(static_cast<std::uint16_t>(m.compId + 1));
+        const std::uint32_t w1 = m.siteCount;
+        if (cmpState == 0) {
+            const std::size_t off = static_cast<std::size_t>(dst - base);
+            if (w0 != bestPtr[off]) {
+                if (w0 > bestPtr[off]) return false;
+                cmpState = -1;
+            } else if (w1 != bestPtr[off + 1]) {
+                if (w1 > bestPtr[off + 1]) return false;
+                cmpState = -1;
+            }
+        }
+        *dst++ = w0;
+        *dst++ = w1;
         if (m.siteCount > 0) {
-            std::memcpy(dst, sortedSiteTriples + m.siteBegin,
-                        static_cast<std::size_t>(m.siteCount) * sizeof(std::uint32_t));
+            const std::uint32_t* src = sortedSiteTriples + m.siteBegin;
+            if (cmpState == 0) {
+                const std::uint32_t* bp = bestPtr + static_cast<std::size_t>(dst - base);
+                for (std::uint16_t k = 0; k < m.siteCount; ++k) {
+                    if (src[k] != bp[k]) {
+                        if (src[k] > bp[k]) return false;
+                        cmpState = -1;
+                        break;
+                    }
+                }
+            }
+            std::memcpy(dst, src, static_cast<std::size_t>(m.siteCount) * sizeof(std::uint32_t));
             dst += m.siteCount;
         }
     }
 
-    if (nBonds == 0) return;
+    if (nBonds == 0) {
+        return cmpState < 0;
+    }
 
     std::array<std::pair<std::uint64_t, std::uint64_t>, 32> bondStack;
     std::pair<std::uint64_t, std::uint64_t>* bondBuf = bondStack.data();
@@ -889,11 +1127,34 @@ inline void emitDiscreteCanonKeyPrepacked(const CompactSpecies& sp,
     }
     for (std::size_t bi = 0; bi < nBonds; ++bi) {
         const auto& [ea, eb] = bondBuf[bi];
-        *dst++ = static_cast<std::uint32_t>(ea >> 32);
-        *dst++ = static_cast<std::uint32_t>(ea & 0xFFFFFFFFULL);
-        *dst++ = static_cast<std::uint32_t>(eb >> 32);
-        *dst++ = static_cast<std::uint32_t>(eb & 0xFFFFFFFFULL);
+        const std::uint32_t b0 = static_cast<std::uint32_t>(ea >> 32);
+        const std::uint32_t b1 = static_cast<std::uint32_t>(ea & 0xFFFFFFFFULL);
+        const std::uint32_t b2 = static_cast<std::uint32_t>(eb >> 32);
+        const std::uint32_t b3 = static_cast<std::uint32_t>(eb & 0xFFFFFFFFULL);
+        if (cmpState == 0) {
+            const std::uint32_t* bp = bestPtr + static_cast<std::size_t>(dst - base);
+            if (b0 != bp[0]) { if (b0 > bp[0]) return false; cmpState = -1; }
+            else if (b1 != bp[1]) { if (b1 > bp[1]) return false; cmpState = -1; }
+            else if (b2 != bp[2]) { if (b2 > bp[2]) return false; cmpState = -1; }
+            else if (b3 != bp[3]) { if (b3 > bp[3]) return false; cmpState = -1; }
+        }
+        *dst++ = b0;
+        *dst++ = b1;
+        *dst++ = b2;
+        *dst++ = b3;
     }
+    return cmpState < 0;
+}
+
+inline void emitDiscreteCanonKeyPrepacked(const CompactSpecies& sp,
+                                          const std::uint16_t* rankByMol,
+                                          const std::uint32_t* rawSiteTriples,
+                                          const std::uint32_t* sortedSiteTriples,
+                                          CanonScratch& sc,
+                                          std::vector<std::uint32_t>& outWords) {
+    static const std::vector<std::uint32_t> kEmpty;
+    emitDiscreteCanonKeyPrepackedPruned(
+        sp, rankByMol, rawSiteTriples, sortedSiteTriples, sc, kEmpty, false, outWords);
 }
 
 inline void emitDiscreteCanonKey(const CompactSpecies& sp,
@@ -976,7 +1237,7 @@ inline void emitDiscreteCanonKey(const CompactSpecies& sp,
 }
 
 // Register-sorted 64-bit hash 1-WL color refinement over precomputed bound-only CSR
-// adjacency (skips all unbound sites and avoids re-packing static edge bits per round).
+// adjacency, skipping singleton color classes (whose edges cannot split them).
 inline std::size_t refineWL1CSR(std::size_t M,
                                 const std::uint16_t* adjBegin,
                                 const std::uint16_t* adjPartner,
@@ -993,13 +1254,32 @@ inline std::size_t refineWL1CSR(std::size_t M,
         sigBuf = sc.hashSigs.data();
     }
 
+    std::array<std::uint16_t, 64> colorCntStack;
+    std::vector<std::uint16_t> colorCntHeap;
+    std::uint16_t* colorCnt = colorCntStack.data();
+    if (M > colorCntStack.size()) {
+        colorCntHeap.resize(M);
+        colorCnt = colorCntHeap.data();
+    }
+
     std::array<std::uint64_t, 16> edgeStack;
     for (std::size_t round = 0; round < M; ++round) {
+        std::memset(colorCnt, 0, prevDistinct * sizeof(std::uint16_t));
         for (std::size_t mIdx = 0; mIdx < M; ++mIdx) {
+            ++colorCnt[color[mIdx]];
+        }
+        for (std::size_t mIdx = 0; mIdx < M; ++mIdx) {
+            const std::uint16_t curC = color[mIdx];
+            if (colorCnt[curC] == 1U) {
+                // Singleton color class: strictly distinct top-16 bits, skip all edges.
+                sigBuf[mIdx] = {static_cast<std::uint64_t>(curC) << 48,
+                                static_cast<std::uint16_t>(mIdx)};
+                continue;
+            }
             const std::uint16_t eStart = adjBegin[mIdx];
             const std::uint16_t eEnd = adjBegin[mIdx + 1];
             const std::size_t eCnt = static_cast<std::size_t>(eEnd - eStart);
-            std::uint64_t h = mix64(static_cast<std::uint64_t>(color[mIdx]) ^ 0x9e3779b97f4a7c15ULL);
+            std::uint64_t h = mix64(static_cast<std::uint64_t>(curC) ^ 0x9e3779b97f4a7c15ULL);
             if (eCnt == 1) {
                 const std::uint64_t edgeSig =
                     (static_cast<std::uint64_t>(color[adjPartner[eStart]]) << 48) |
@@ -1029,7 +1309,11 @@ inline std::size_t refineWL1CSR(std::size_t M,
                     h = mix64(h ^ mix64(eBuf[ei]));
                 }
             }
-            sigBuf[mIdx] = {h, static_cast<std::uint16_t>(mIdx)};
+            // Keep curC in top 16 bits so refinement strictly subdivides each cell
+            // and can never collide with a singleton color class.
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(curC) << 48) | (h & 0x0000FFFFFFFFFFFFULL);
+            sigBuf[mIdx] = {key, static_cast<std::uint16_t>(mIdx)};
         }
         sortSmall(sigBuf, M);
         std::uint16_t nextColor = 0;
@@ -1104,26 +1388,28 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
         }
     }
 
-    // Fast path for M >= 3 when all molecules have pairwise distinct typeIds (<64):
-    // typeId alone defines a unique, strictly isomorphism-invariant canonical rank,
-    // bypassing intrinsic hashing and WL-1 refinement entirely.
+    // Fast paths for M >= 3 when all molecule typeIds < 64:
+    //  (a) allDistinctTypes (dupTypes == 0): typeId alone defines a unique
+    //      isomorphism-invariant canonical rank.
+    //  (b) singleton-anchored degree-1 leaves (dupTypes != 0, M <= 64): every
+    //      repeated-type molecule has siteCount == 1 bonded to a unique-type
+    //      hub molecule; 1-hop edge signature distinguishes all leaves in O(M)
+    //      without intrinsic hashing, CSR construction, or WL-1 refinement.
     if (M >= 3) {
         std::uint64_t seenTypes = 0;
-        bool allDistinctTypes = true;
+        std::uint64_t dupTypes = 0;
+        bool allSmallTypes = true;
         for (std::size_t m = 0; m < M; ++m) {
             const std::uint16_t tid = sp.mols[m].typeId;
             if (tid >= 64U) {
-                allDistinctTypes = false;
+                allSmallTypes = false;
                 break;
             }
             const std::uint64_t bit = std::uint64_t{1} << tid;
-            if (seenTypes & bit) {
-                allDistinctTypes = false;
-                break;
-            }
+            dupTypes |= (seenTypes & bit);
             seenTypes |= bit;
         }
-        if (allDistinctTypes) {
+        if (allSmallTypes && dupTypes == 0ULL) {
             std::array<std::uint32_t, 64> typeMolStack;
             std::uint32_t* typeMol = typeMolStack.data();
             // M <= 64 is guaranteed because allDistinctTypes implies M <= 64 distinct bits.
@@ -1139,6 +1425,74 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
             emitDiscreteCanonKey(sp, rankByMol.data(), sc, out.words);
             out.hash = hashCanonWords(out.words);
             return true;
+        }
+        if (allSmallTypes && M <= 64U) {
+            // Check if every repeated-type molecule is a single-site leaf bonded
+            // to a singleton-type molecule; build a single register-sorted 64-bit
+            // isomorphism-invariant key per molecule:
+            //   [63..58] m.typeId (6 bits)
+            //   [57..6]  52-bit 1-hop edge+comp signature (0 for singleton-type)
+            //   [5..0]   molIdx (stripped before uniqueness check)
+            bool allAnchoredLeaves = true;
+            std::array<std::uint64_t, 64> leafKeys;
+            for (std::size_t m = 0; m < M; ++m) {
+                const auto& mol = sp.mols[m];
+                const std::uint64_t bit = std::uint64_t{1} << mol.typeId;
+                if ((dupTypes & bit) == 0ULL) {
+                    leafKeys[m] = (static_cast<std::uint64_t>(mol.typeId) << 58) |
+                                  static_cast<std::uint64_t>(m);
+                    continue;
+                }
+                if (mol.siteCount != 1U) {
+                    allAnchoredLeaves = false;
+                    break;
+                }
+                const auto& s = sp.sites[mol.siteBegin];
+                if (s.bondPartner < 0) {
+                    allAnchoredLeaves = false;
+                    break;
+                }
+                const auto& ps = sp.sites[static_cast<std::size_t>(s.bondPartner)];
+                const auto& pmol = sp.mols[ps.molIdx];
+                if ((dupTypes & (std::uint64_t{1} << pmol.typeId)) != 0ULL ||
+                    mol.compId >= 255 || ps.compNameId >= 1024U ||
+                    ps.stateId >= 255 || s.stateId >= 255 || s.compNameId >= 1024U) {
+                    allAnchoredLeaves = false;
+                    break;
+                }
+                // Strictly injective 52-bit edge+state+compartment signature:
+                // compId(8) + pmol.typeId(6) + ps.compNameId(10) + ps.stateId(8) +
+                // s.compNameId(10) + s.stateId(8) = 50 bits <= 52 bits!
+                const std::uint64_t sig =
+                    (static_cast<std::uint64_t>(static_cast<std::uint8_t>(mol.compId + 1)) << 42) |
+                    (static_cast<std::uint64_t>(pmol.typeId) << 36) |
+                    (static_cast<std::uint64_t>(ps.compNameId) << 26) |
+                    (static_cast<std::uint64_t>(static_cast<std::uint8_t>(ps.stateId + 1)) << 18) |
+                    (static_cast<std::uint64_t>(s.compNameId) << 8) |
+                    static_cast<std::uint64_t>(static_cast<std::uint8_t>(s.stateId + 1));
+                leafKeys[m] = (static_cast<std::uint64_t>(mol.typeId) << 58) |
+                              (sig << 6) |
+                              static_cast<std::uint64_t>(m);
+            }
+            if (allAnchoredLeaves) {
+                sortSmall(leafKeys.data(), M);
+                bool allUnique = true;
+                for (std::size_t i = 1; i < M; ++i) {
+                    if ((leafKeys[i] >> 6) == (leafKeys[i - 1] >> 6)) {
+                        allUnique = false;
+                        break;
+                    }
+                }
+                if (allUnique) {
+                    std::array<std::uint16_t, 64> rankByMol{};
+                    for (std::size_t r = 0; r < M; ++r) {
+                        rankByMol[leafKeys[r] & 0x3FU] = static_cast<std::uint16_t>(r);
+                    }
+                    emitDiscreteCanonKey(sp, rankByMol.data(), sc, out.words);
+                    out.hash = hashCanonWords(out.words);
+                    return true;
+                }
+            }
         }
     }
 
@@ -1229,17 +1583,24 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
         return true;
     }
 
-    // Build compact bound-only CSR adjacency once for root WL-1 and all symmetry branches.
-    const std::size_t maxAdjEdges = sp.bonds.size() * 2;
+    // Build compact bound-only CSR adjacency directly from sp.bonds (touching
+    // only bound sites instead of scanning all unbound sites across M molecules).
+    const std::size_t nBonds = sp.bonds.size();
+    const std::size_t maxAdjEdges = nBonds * 2;
     std::array<std::uint16_t, 65> adjBeginStack;
+    std::array<std::uint16_t, 64> adjCursorStack;
     std::array<std::uint16_t, 128> adjPartnerStack;
     std::array<std::uint64_t, 128> adjStaticStack;
     std::uint16_t* adjBegin = adjBeginStack.data();
+    std::uint16_t* adjCursor = adjCursorStack.data();
     std::uint16_t* adjPartner = adjPartnerStack.data();
     std::uint64_t* adjStaticBits = adjStaticStack.data();
+    std::vector<std::uint16_t> adjCursorHeap;
     if (M + 1 > adjBeginStack.size()) {
         sc.adjBegin.resize(M + 1);
         adjBegin = sc.adjBegin.data();
+        adjCursorHeap.resize(M);
+        adjCursor = adjCursorHeap.data();
     }
     if (maxAdjEdges > adjPartnerStack.size()) {
         sc.adjPartner.resize(maxAdjEdges);
@@ -1247,24 +1608,35 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
         adjPartner = sc.adjPartner.data();
         adjStaticBits = sc.adjStaticBits.data();
     }
-    std::uint16_t edgeCursor = 0;
-    for (std::size_t mIdx = 0; mIdx < M; ++mIdx) {
-        adjBegin[mIdx] = edgeCursor;
-        const auto& m = sp.mols[mIdx];
-        for (std::uint16_t k = 0; k < m.siteCount; ++k) {
-            const auto& s = sp.sites[m.siteBegin + k];
-            if (s.bondPartner < 0) continue;
-            const auto& ps = sp.sites[static_cast<std::size_t>(s.bondPartner)];
-            adjPartner[edgeCursor] = ps.molIdx;
-            adjStaticBits[edgeCursor] =
-                (static_cast<std::uint64_t>(s.compNameId) << 32) |
-                (static_cast<std::uint64_t>(static_cast<std::uint16_t>(s.stateId + 1)) << 20) |
-                (static_cast<std::uint64_t>(ps.compNameId) << 10) |
-                static_cast<std::uint64_t>(static_cast<std::uint16_t>(ps.stateId + 1));
-            ++edgeCursor;
-        }
+    std::memset(adjBegin, 0, (M + 1) * sizeof(std::uint16_t));
+    for (std::size_t bi = 0; bi < nBonds; ++bi) {
+        const auto& b = sp.bonds[bi];
+        ++adjBegin[sp.sites[b.siteA].molIdx + 1];
+        ++adjBegin[sp.sites[b.siteB].molIdx + 1];
     }
-    adjBegin[M] = edgeCursor;
+    for (std::size_t mIdx = 0; mIdx < M; ++mIdx) {
+        adjBegin[mIdx + 1] = static_cast<std::uint16_t>(adjBegin[mIdx + 1] + adjBegin[mIdx]);
+        adjCursor[mIdx] = adjBegin[mIdx];
+    }
+    for (std::size_t bi = 0; bi < nBonds; ++bi) {
+        const auto& b = sp.bonds[bi];
+        const auto& sa = sp.sites[b.siteA];
+        const auto& sb = sp.sites[b.siteB];
+        const std::uint16_t posA = adjCursor[sa.molIdx]++;
+        adjPartner[posA] = sb.molIdx;
+        adjStaticBits[posA] =
+            (static_cast<std::uint64_t>(sa.compNameId) << 32) |
+            (static_cast<std::uint64_t>(static_cast<std::uint16_t>(sa.stateId + 1)) << 20) |
+            (static_cast<std::uint64_t>(sb.compNameId) << 10) |
+            static_cast<std::uint64_t>(static_cast<std::uint16_t>(sb.stateId + 1));
+        const std::uint16_t posB = adjCursor[sb.molIdx]++;
+        adjPartner[posB] = sa.molIdx;
+        adjStaticBits[posB] =
+            (static_cast<std::uint64_t>(sb.compNameId) << 32) |
+            (static_cast<std::uint64_t>(static_cast<std::uint16_t>(sb.stateId + 1)) << 20) |
+            (static_cast<std::uint64_t>(sa.compNameId) << 10) |
+            static_cast<std::uint64_t>(static_cast<std::uint16_t>(sa.stateId + 1));
+    }
 
     const std::size_t distinct =
         refineWL1CSR(M, adjBegin, adjPartner, adjStaticBits, rootColor, initDistinct, sc);
@@ -1289,8 +1661,9 @@ inline bool computeExactCanonKey(const CompactSpecies& sp,
                 budgetExceeded = true;
                 return;
             }
-            emitDiscreteCanonKeyPrepacked(sp, curColor, rawTriples, sortedTriples, sc, sc.candWords);
-            if (!hasBest || sc.candWords < sc.bestWords) {
+            if (emitDiscreteCanonKeyPrepackedPruned(
+                    sp, curColor, rawTriples, sortedTriples, sc,
+                    sc.bestWords, hasBest, sc.candWords)) {
                 sc.bestWords.swap(sc.candWords);
                 hasBest = true;
             }
@@ -1347,15 +1720,20 @@ class FlatCanonTable {
 public:
     FlatCanonTable() { rehash(256); }
 
+    static std::uint32_t foldHash32(std::uint64_t h) noexcept {
+        return static_cast<std::uint32_t>(h ^ (h >> 32));
+    }
+
     std::optional<std::size_t> find(const CanonKey& key) const noexcept {
         if (key.words.empty()) return std::nullopt;
         const std::size_t mask = slots_.size() - 1;
-        std::size_t pos = static_cast<std::size_t>(key.hash) & mask;
+        const std::uint32_t h32 = foldHash32(key.hash);
+        std::size_t pos = static_cast<std::size_t>(h32) & mask;
         const std::uint16_t klen = static_cast<std::uint16_t>(key.words.size());
         while (true) {
             const auto& s = slots_[pos];
             if (s.len == 0) return std::nullopt;
-            if (s.hash == key.hash && s.len == klen &&
+            if (s.hash32 == h32 && s.len == klen &&
                 std::memcmp(arena_.data() + s.offset, key.words.data(),
                             static_cast<std::size_t>(klen) * sizeof(std::uint32_t)) == 0) {
                 return static_cast<std::size_t>(s.speciesIdx);
@@ -1370,21 +1748,22 @@ public:
             rehash(slots_.size() * 2);
         }
         const std::size_t mask = slots_.size() - 1;
-        std::size_t pos = static_cast<std::size_t>(key.hash) & mask;
+        const std::uint32_t h32 = foldHash32(key.hash);
+        std::size_t pos = static_cast<std::size_t>(h32) & mask;
         const std::uint16_t klen = static_cast<std::uint16_t>(key.words.size());
         while (true) {
             auto& s = slots_[pos];
             if (s.len == 0) {
                 const std::uint32_t off = static_cast<std::uint32_t>(arena_.size());
                 arena_.insert(arena_.end(), key.words.begin(), key.words.end());
-                s.hash = key.hash;
+                s.hash32 = h32;
                 s.offset = off;
-                s.len = klen;
                 s.speciesIdx = static_cast<std::uint32_t>(speciesIdx);
+                s.len = klen;
                 ++count_;
                 return;
             }
-            if (s.hash == key.hash && s.len == klen &&
+            if (s.hash32 == h32 && s.len == klen &&
                 std::memcmp(arena_.data() + s.offset, key.words.data(),
                             static_cast<std::size_t>(klen) * sizeof(std::uint32_t)) == 0) {
                 return;  // already present
@@ -1394,8 +1773,9 @@ public:
     }
 
 private:
+    // 16-byte slot (4 slots per 64-byte cache line; 32-bit folded hash tag + exact memcmp).
     struct Slot {
-        std::uint64_t hash = 0;
+        std::uint32_t hash32 = 0;
         std::uint32_t offset = 0;
         std::uint32_t speciesIdx = 0;
         std::uint16_t len = 0;
@@ -1407,7 +1787,7 @@ private:
         const std::size_t mask = newCap - 1;
         for (const auto& s : old) {
             if (s.len == 0) continue;
-            std::size_t pos = static_cast<std::size_t>(s.hash) & mask;
+            std::size_t pos = static_cast<std::size_t>(s.hash32) & mask;
             while (slots_[pos].len != 0) pos = (pos + 1) & mask;
             slots_[pos] = s;
         }
