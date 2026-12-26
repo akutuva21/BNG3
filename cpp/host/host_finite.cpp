@@ -621,6 +621,7 @@ BNG_HOST_NOINLINE HostResponse handleSessionValidate(HostContext& ctx, const Jso
     std::unique_ptr<bng::ast::Model> ownedModel;
     bng::ast::Model* modelPtr = nullptr;
 
+    HostedSession* sessPtr = nullptr;
     if (getField(req, "session_handle")) {
         std::string code, msg;
         HostedSession* sess = findSession(ctx, req, code, msg);
@@ -628,6 +629,7 @@ BNG_HOST_NOINLINE HostResponse handleSessionValidate(HostContext& ctx, const Jso
             return makeJsonResponse(buildErrorJson(
                 "session_validate", "failed", "transport", code, msg, prov));
         }
+        sessPtr = sess;
         modelPtr = sess->model.get();
     } else {
         const std::string* bnglSourcePtr = getOptionalStringPtr(req, "bngl_source");
@@ -652,12 +654,18 @@ BNG_HOST_NOINLINE HostResponse handleSessionValidate(HostContext& ctx, const Jso
             "session_validate", "failed", "parse", "PARSE_ERROR", "Null model", prov));
     }
 
-    std::unique_ptr<bng::compile::Document> doc;
-    try {
-        doc = std::make_unique<bng::compile::Document>(*modelPtr);
-    } catch (const std::exception& ex) {
-        return makeJsonResponse(buildErrorJson(
-            "session_validate", "failed", "compile", "COMPILE_ERROR", ex.what(), prov));
+    std::unique_ptr<bng::compile::Document> ownedDoc;
+    const bng::compile::Document* doc = nullptr;
+    if (sessPtr && sessPtr->executor) {
+        doc = &sessPtr->executor->document();
+    } else {
+        try {
+            ownedDoc = std::make_unique<bng::compile::Document>(*modelPtr);
+            doc = ownedDoc.get();
+        } catch (const std::exception& ex) {
+            return makeJsonResponse(buildErrorJson(
+                "session_validate", "failed", "compile", "COMPILE_ERROR", ex.what(), prov));
+        }
     }
 
     const auto netCap = bng::compile::capabilitiesFor(
@@ -678,7 +686,7 @@ BNG_HOST_NOINLINE HostResponse handleSessionValidate(HostContext& ctx, const Jso
         diags.push_back(std::move(item));
     }
 
-    const auto staticReport = bng::compile::StaticValidator::validate(*modelPtr, doc.get());
+    const auto staticReport = bng::compile::StaticValidator::validate(*modelPtr, doc);
     for (const auto& sd : staticReport.diagnostics) {
         DiagnosticItem item;
         item.severity = sd.severity;
