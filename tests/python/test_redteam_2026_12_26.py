@@ -425,3 +425,89 @@ end model
     mean = float(np.mean(vals))
     se = float(np.std(vals) / np.sqrt(len(vals)))
     assert abs(mean - exact) <= max(5.0 * se + 4.0, 0.08 * exact)
+
+
+# ---------------------------------------------------------------------------
+# RT-2026-12-26-04: SbmlWriter multi-phase compartment volume updates
+#                   (setVolume and setParameter on volume parameter)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "case_name,vol_decl,phase_action",
+    [
+        ("setVolume_param_vol", "V_ec", 'setVolume("EC", 8.0)'),
+        ("setVolume_literal_vol", "2.0", 'setVolume("EC", 8.0)'),
+        ("setParameter_vol_param", "V_ec", 'setParameter("V_ec", 8.0)'),
+    ],
+)
+def test_sbml_writer_multiphase_compartment_volume_update_matches_roadrunner(
+    tmp_path: Path, case_name: str, vol_decl: str, phase_action: str
+):
+    """write_sbml() must preserve multi-phase compartment volume changes (both
+    setVolume() and setParameter() on a compartment's volume parameter) by marking
+    the compartment non-constant, emitting dynamic volume scaling in kinetic laws,
+    and emitting valid SBML events matching libRoadRunner."""
+    libsbml = pytest.importorskip("libsbml")
+    roadrunner = pytest.importorskip("roadrunner")
+
+    bngl = f"""
+begin model
+begin parameters
+  V_ec 2.0
+  V_pm 1.5
+  kf 0.05
+  ks 6.0
+end parameters
+begin compartments
+  EC 3 {vol_decl}
+  PM 2 V_pm EC
+end compartments
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  @EC:A(b) 100
+  @PM:B(a) 80
+end seed species
+begin observables
+  Molecules A_free @EC:A(b)
+  Molecules AB A(b!1)@EC.B(a!1)@PM
+end observables
+begin reaction rules
+  A(b)@EC + B(a)@PM -> A(b!1)@EC.B(a!1)@PM kf
+  0 -> @EC:A(b) ks
+end reaction rules
+end model
+generate_network({{overwrite=>1}})
+simulate({{method=>"ode",t_end=>2.0,n_steps=>10}})
+{phase_action}
+simulate({{method=>"ode",t_end=>4.0,n_steps=>10,continue=>1}})
+"""
+    hdr, data = _run_actions(tmp_path, bngl, f"{case_name}.bngl")
+    b3_end = data[-1, 1:]
+    # Exact mass balance: A(0)=100 + 2s*(6*2) + 2s*(6*8) = 220 total A
+    assert float(b3_end[0] + b3_end[1]) == pytest.approx(220.0, rel=1e-4)
+
+    m = _load_bngl(tmp_path, bngl, f"{case_name}_export.bngl")
+    m.generate_network()
+    sbml_path = tmp_path / f"{case_name}.xml"
+    m.write_sbml(str(sbml_path))
+    xml_text = sbml_path.read_text(encoding="utf-8")
+
+    doc = libsbml.readSBMLFromString(xml_text)
+    doc.checkConsistency()
+    errs = [
+        doc.getError(i).getMessage()
+        for i in range(doc.getNumErrors())
+        if doc.getError(i).getSeverity() >= libsbml.LIBSBML_SEV_ERROR
+    ]
+    assert errs == [], f"Invalid SBML for {case_name}: {errs}"
+
+    rr = roadrunner.RoadRunner(xml_text)
+    rr_res = rr.simulate(0.0, 4.0, 21, ["time", "A_free", "AB"])
+    rr_end = rr_res[-1, 1:]
+    assert np.allclose(b3_end, rr_end, rtol=1e-3, atol=1e-3), (
+        f"{case_name}: bng3={b3_end} vs roadrunner={rr_end}"
+    )

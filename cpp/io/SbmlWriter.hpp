@@ -134,7 +134,8 @@ private:
     static std::string writeSourceMetadata(const std::string& payload);
     static std::string writeCompartments(
         const ast::Model& model, const engine::GeneratedNetwork* network,
-        const SymbolIds& symbolIds, const compile::CompiledModel& compiled, int level);
+        const SymbolIds& symbolIds, const compile::CompiledModel& compiled, int level,
+        bool exportActionPhaseEvents = true);
     static std::string writeParameters(
         const ast::Model& model,
         const std::vector<ObservableGroup>& groups,
@@ -152,13 +153,15 @@ private:
         const SymbolIds& symbolIds,
         const engine::GeneratedNetwork* network,
         const std::vector<std::pair<std::string, std::string>>& algebraicRules = {},
-        const std::unordered_set<std::string>& algebraicResidualFunctions = {});
+        const std::unordered_set<std::string>& algebraicResidualFunctions = {},
+        bool exportActionPhaseEvents = true);
     static std::string writeReactions(
         const engine::GeneratedNetwork& network,
         const ast::Model& model,
         const SymbolIds& symbolIds,
         int level,
-        double startTime);
+        double startTime,
+        bool exportActionPhaseEvents = true);
     // Serialize the native event block as SBML events so an exported model
     // keeps the trigger semantics that the BNGL block carried.
     static std::string writeEvents(
@@ -186,7 +189,8 @@ private:
         const std::string& indent,
         const SymbolIds& symbolIds,
         const std::optional<ast::Expression>& derivedRateOverride = std::nullopt,
-        bool* outConsumedReactants = nullptr);
+        bool* outConsumedReactants = nullptr,
+        bool exportActionPhaseEvents = true);
 };
 
 } // namespace bng::io

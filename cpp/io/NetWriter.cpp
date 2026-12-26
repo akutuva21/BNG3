@@ -1773,10 +1773,64 @@ bool expressionHasDynamicDependency(
     return false;
 }
 
-bool compartmentIsDynamic(const ast::Compartment& comp, const ast::Model& model) {
+std::string trimAndStripNetActionQuotes(const std::string& raw) {
+    std::size_t start = 0;
+    std::size_t end = raw.size();
+    while (start < end && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+    std::string out = raw.substr(start, end - start);
+    if (out.size() >= 2 &&
+        ((out.front() == '"' && out.back() == '"') ||
+         (out.front() == '\'' && out.back() == '\''))) {
+        out = out.substr(1, out.size() - 2);
+        std::size_t s2 = 0;
+        std::size_t e2 = out.size();
+        while (s2 < e2 && std::isspace(static_cast<unsigned char>(out[s2]))) ++s2;
+        while (e2 > s2 && std::isspace(static_cast<unsigned char>(out[e2 - 1]))) --e2;
+        out = out.substr(s2, e2 - s2);
+    }
+    return out;
+}
+
+void collectActionPhaseMutationTargets(
+    const ast::Model& model,
+    std::unordered_set<std::string>& setVolumeTargets,
+    std::unordered_set<std::string>& setParameterTargets) {
+    bool sawSimulate = false;
+    for (const auto& action : model.getActions()) {
+        if (action.name == "simulate" || action.name == "simulate_ode" ||
+            action.name == "simulate_ssa" || action.name == "simulate_pla" ||
+            action.name == "simulate_nf" || action.name == "simulate_rm") {
+            sawSimulate = true;
+            continue;
+        }
+        if (!sawSimulate) continue;
+        if (action.name == "setvolume" || action.name == "setparameter") {
+            const auto tIt = action.arguments.find("target");
+            if (tIt == action.arguments.end()) continue;
+            const std::string target = trimAndStripNetActionQuotes(tIt->second);
+            if (target.empty()) continue;
+            if (action.name == "setvolume") {
+                setVolumeTargets.insert(target);
+            } else {
+                setParameterTargets.insert(target);
+            }
+        }
+    }
+}
+
+bool compartmentIsDynamic(
+    const ast::Compartment& comp,
+    const ast::Model& model,
+    bool includeActionPhaseMutations = false) {
     if (comp.isVolumeTimeDependent()) return true;
-    if (!comp.getVolumeExpression().has_value()) return false;
+    std::unordered_set<std::string> setVolTargets;
     std::unordered_set<std::string> eventTargets;
+    if (includeActionPhaseMutations) {
+        collectActionPhaseMutationTargets(model, setVolTargets, eventTargets);
+        if (setVolTargets.count(comp.getName()) != 0) return true;
+    }
+    if (!comp.getVolumeExpression().has_value()) return false;
     for (const auto& ev : model.getEvents()) {
         for (const auto& asgn : ev.assignments) {
             eventTargets.insert(asgn.target);
@@ -1790,7 +1844,8 @@ bool compartmentIsDynamic(const ast::Compartment& comp, const ast::Model& model)
 std::optional<ast::Expression> dynamicCompartmentConversionImpl(
     const ast::Rxn& reaction,
     const ast::Model& model,
-    const engine::GeneratedNetwork& network) {
+    const engine::GeneratedNetwork& network,
+    bool includeActionPhaseMutations = false) {
     if (network.ratesIncludeUnitConversion || model.getCompartments().empty()) {
         return std::nullopt;
     }
@@ -1798,6 +1853,12 @@ std::optional<ast::Expression> dynamicCompartmentConversionImpl(
         if (const auto rateUnit = annotatedRateUnit(reaction, model)) {
             if (rateUnit->dimension.length == 0) return std::nullopt;
         }
+    }
+
+    std::unordered_set<std::string> setVolTargets;
+    std::unordered_set<std::string> unusedParamTargets;
+    if (includeActionPhaseMutations) {
+        collectActionPhaseMutationTargets(model, setVolTargets, unusedParamTargets);
     }
 
     std::unordered_map<std::string, const ast::Compartment*> compsByName;
@@ -1808,9 +1869,12 @@ std::optional<ast::Expression> dynamicCompartmentConversionImpl(
     const std::optional<double> npq = compile::resolveNumberPerQuantityUnit(model, &npqError);
 
     const auto compartmentSizeExpr = [&](const ast::Compartment& comp, bool applyNpq) -> ast::Expression {
-        ast::Expression expr = comp.getVolumeExpression().has_value()
-            ? *comp.getVolumeExpression()
-            : ast::Expression::number(comp.getVolume());
+        const bool directSetVol = setVolTargets.count(comp.getName()) != 0;
+        ast::Expression expr = directSetVol
+            ? ast::Expression::identifier(comp.getName())
+            : (comp.getVolumeExpression().has_value()
+                   ? *comp.getVolumeExpression()
+                   : ast::Expression::number(comp.getVolume()));
         if (applyNpq && npq.has_value()) {
             expr = ast::Expression::binary("*", ast::Expression::number(*npq), std::move(expr));
         }
@@ -1844,7 +1908,9 @@ std::optional<ast::Expression> dynamicCompartmentConversionImpl(
 
         const bool anyDyn = std::any_of(
             remaining.begin(), remaining.end(),
-            [&](const ast::Compartment* comp) { return compartmentIsDynamic(*comp, model); });
+            [&](const ast::Compartment* comp) {
+                return compartmentIsDynamic(*comp, model, includeActionPhaseMutations);
+            });
         if (!anyDyn) return std::nullopt;
 
         ast::Expression denom = compartmentSizeExpr(*remaining.front(), true);
@@ -1879,7 +1945,8 @@ std::optional<ast::Expression> dynamicCompartmentConversionImpl(
             else if (prodComp != compName) return std::nullopt;
         }
         const auto it = compsByName.find(prodComp);
-        if (it == compsByName.end() || !compartmentIsDynamic(*it->second, model)) {
+        if (it == compsByName.end() ||
+            !compartmentIsDynamic(*it->second, model, includeActionPhaseMutations)) {
             return std::nullopt;
         }
         ast::Expression dynExpr = compartmentSizeExpr(*it->second, false);
@@ -1904,15 +1971,17 @@ std::optional<ast::Expression> dynamicCompartmentConversionImpl(
 
 bool NetWriter::isDynamicCompartment(
     const ast::Compartment& compartment,
-    const ast::Model& model) {
-    return compartmentIsDynamic(compartment, model);
+    const ast::Model& model,
+    bool includeActionPhaseMutations) {
+    return compartmentIsDynamic(compartment, model, includeActionPhaseMutations);
 }
 
 std::optional<ast::Expression> NetWriter::dynamicUnitConversionExpression(
     const ast::Rxn& reaction,
     const ast::Model& model,
-    const engine::GeneratedNetwork& network) {
-    return dynamicCompartmentConversionImpl(reaction, model, network);
+    const engine::GeneratedNetwork& network,
+    bool includeActionPhaseMutations) {
+    return dynamicCompartmentConversionImpl(reaction, model, network, includeActionPhaseMutations);
 }
 
 std::optional<double> NetWriter::computeUnitConversionFactor(
