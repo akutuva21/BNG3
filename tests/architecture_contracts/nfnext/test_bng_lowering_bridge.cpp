@@ -3241,6 +3241,78 @@ end reaction rules
     assert(res.event_count == res2.event_count && res.rows == res2.rows);
 }
 
+void executesDisjointSameTypeAndDynamicGlobalIncFastPaths() {
+    // 1. Same-type statically disjoint TwoNodeIndep (Free vs Bound, like poly, plus State~0 vs State~1).
+    auto parsedPoly = bng::parser::parseModel(R"BNG(
+begin parameters
+  kf 2.0
+  kr 0.5
+end parameters
+begin molecule types
+  A(b,p)
+end molecule types
+begin seed species
+  A(b,p) 20
+  A(b,p!1).A(b!1,p) 2
+end seed species
+begin observables
+  Molecules Afree A(b,p)
+  Molecules Asub A(b!+,p!+)
+end observables
+begin reaction rules
+  A(b,p!+) + A(b,p) <-> A(b!1,p!+).A(b,p!1) kf, kr
+end reaction rules
+)BNG");
+    assert(parsedPoly);
+    const bng::compile::CompiledModel cmPoly(*parsedPoly);
+    nfnext::BngExecutionRequest reqPoly;
+    reqPoly.sample_times = {0.0, 0.2, 0.5};
+    reqPoly.seed = 42;
+    const auto resPoly1 = nfnext::executeFromBioNetGen(cmPoly, reqPoly);
+    const auto resPoly2 = nfnext::executeFromBioNetGen(cmPoly, reqPoly);
+    assert(resPoly1.event_count == resPoly2.event_count && resPoly1.event_count > 0);
+    assert(resPoly1.rows == resPoly2.rows);
+    // Total A molecules conserved (20 + 4 = 24), and Afree + bound >= 0.
+    assert(resPoly1.rows.back()[1] <= 24.0 && resPoly1.rows.back()[2] >= 0.0);
+
+    // 2. Global functional rate fast loop with Create, DestroyComplex, and lazy 0/0 guard when X hits 0.
+    auto parsedDyn = bng::parser::parseModel(R"BNG(
+begin parameters
+  ksyn 5.0
+  kdeg 10.0
+end parameters
+begin molecule types
+  Src()
+  X()
+end molecule types
+begin seed species
+  Src() 1
+  X() 5
+end seed species
+begin observables
+  Molecules Xobs X()
+end observables
+begin functions
+  deg_rate() = kdeg / Xobs
+end functions
+begin reaction rules
+  Src() -> Src() + X() ksyn
+  X() + Src() -> Src() deg_rate()
+end reaction rules
+)BNG");
+    assert(parsedDyn);
+    const bng::compile::CompiledModel cmDyn(*parsedDyn);
+    nfnext::BngExecutionRequest reqDyn;
+    reqDyn.sample_times = {0.0, 1.0, 2.0, 5.0};
+    reqDyn.seed = 123;
+    const auto resDyn = nfnext::executeFromBioNetGen(cmDyn, reqDyn);
+    assert(resDyn.event_count > 10);
+    // Xobs must remain finite and non-negative even if X hits 0 (lazy 0/0 guard).
+    for (const auto& row : resDyn.rows) {
+        assert(std::isfinite(row[1]) && row[1] >= 0.0);
+    }
+}
+
 int main() {
     // Mirror the worked typed-semantic fixture in formal/lean/BNG/Examples.lean.
     // The production side deliberately starts from BNGL so this test crosses
@@ -3385,6 +3457,7 @@ end reaction rules
     executesCompiledSimpleEnergyPatternArrheniusParity();
     executesSingleNodePerMatchLocalFunctionCaches();
     executesTwoCompIndepDisjointAndOverlappingTopology();
+    executesDisjointSameTypeAndDynamicGlobalIncFastPaths();
 
     std::cout << "BNG -> NFnext lowering bridge: PASS\n";
     return 0;
