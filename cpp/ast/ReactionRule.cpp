@@ -4440,8 +4440,7 @@ bool ReactionRule::buildReaction(
         matchSet.size() == 2 && productPatterns_.size() == 1 &&
         patternCache_->isPureBondRule && !patternCache_->hasDeleteBondOp &&
         !hasMoleculeTypeMismatch_ && g_compartmentDimensions.empty() &&
-        productFilters_.empty() && !hooks->productFilter &&
-        (!hooks->deleteMolecules || !*hooks->deleteMolecules)) {
+        productFilters_.empty() && !hooks->productFilter) {
         if (!hooks->preCheckPureBinaryMerge(matchSet[0].speciesIndex, matchSet[1].speciesIndex)) {
             return false;
         }
