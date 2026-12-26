@@ -1,4 +1,5 @@
 """Regression tests for daily red-team pass 2026-12-26."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,9 +20,15 @@ def _run_actions(tmp_path: Path, text: str, name: str = "model.bngl"):
     p.write_text(text, encoding="utf-8")
     bionetgen.run(str(p), out=str(tmp_path), suppress=True)
     gdat = tmp_path / f"{p.stem}.gdat"
-    lines = [l.strip() for l in gdat.read_text(encoding="utf-8").splitlines() if l.strip()]
+    lines = [
+        line.strip()
+        for line in gdat.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     header = lines[0].lstrip("#").split()
-    data = np.array([[float(x) for x in l.split()] for l in lines[1:]], dtype=float)
+    data = np.array(
+        [[float(x) for x in line.split()] for line in lines[1:]], dtype=float
+    )
     return header, data
 
 
@@ -32,7 +39,9 @@ def _run_actions(tmp_path: Path, text: str, name: str = "model.bngl"):
 
 
 @pytest.mark.parametrize("method", ["nfcore", "nfnext"])
-def test_nfcore_species_obs_prefix_compartment_zero_count_relations(tmp_path: Path, method: str):
+def test_nfcore_species_obs_prefix_compartment_zero_count_relations(
+    tmp_path: Path, method: str
+):
     """Species observables with prefix compartment and zero-matching count relations
     (==0, <=0, <1, !=1) must count complexes in other compartments as having 0 matches,
     matching BNG2.pl, native NFsim, ODE, SSA, and NFnext."""
@@ -97,9 +106,9 @@ end model
     ode_end = df_ode[cols].iloc[-1].to_numpy()
     for i, col in enumerate(cols):
         tol = max(5.0 * se_end[i] + 3.0, 0.08 * max(ode_end[i], 10.0))
-        assert abs(mean_end[i] - ode_end[i]) <= tol, (
-            f"{method} {col}: mean={mean_end[i]:.2f}±{se_end[i]:.2f} vs ode={ode_end[i]:.2f}"
-        )
+        assert (
+            abs(mean_end[i] - ode_end[i]) <= tol
+        ), f"{method} {col}: mean={mean_end[i]:.2f}±{se_end[i]:.2f} vs ode={ode_end[i]:.2f}"
 
 
 @pytest.mark.parametrize("method", ["nfcore", "nfnext"])
@@ -145,8 +154,12 @@ end model
     m_ode = _load_bngl(tmp_path, bngl, "lf_ode.bngl")
     m_ode.generate_network()
     df_ode = m_ode.simulate(method="ode", t_end=1.5, n_steps=3).to_dataframe()
-    assert df_ode["Ap_ec"].iloc[-1] == pytest.approx(100.0 * (1.0 - np.exp(-0.45)), rel=1e-3)
-    assert df_ode["Ap_pm"].iloc[-1] == pytest.approx(100.0 * (1.0 - np.exp(-1.8)), rel=1e-3)
+    assert df_ode["Ap_ec"].iloc[-1] == pytest.approx(
+        100.0 * (1.0 - np.exp(-0.45)), rel=1e-3
+    )
+    assert df_ode["Ap_pm"].iloc[-1] == pytest.approx(
+        100.0 * (1.0 - np.exp(-1.8)), rel=1e-3
+    )
 
     vals = []
     for seed in range(1, 17):
@@ -157,9 +170,9 @@ end model
     se = np.std(vals, axis=0) / np.sqrt(len(vals))
     expected = np.array([df_ode["Ap_ec"].iloc[-1], df_ode["Ap_pm"].iloc[-1]])
     for i, label in enumerate(("Ap_ec", "Ap_pm")):
-        assert abs(mean[i] - expected[i]) <= max(5.0 * se[i] + 3.0, 0.08 * expected[i]), (
-            f"{method} {label}: mean={mean[i]:.2f}±{se[i]:.2f} vs exact={expected[i]:.2f}"
-        )
+        assert abs(mean[i] - expected[i]) <= max(
+            5.0 * se[i] + 3.0, 0.08 * expected[i]
+        ), f"{method} {label}: mean={mean[i]:.2f}±{se[i]:.2f} vs exact={expected[i]:.2f}"
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +250,8 @@ def test_netgen_species_transport_with_state_change_generates_all_asymmetric_pro
     tmp_path: Path,
 ):
     """On an asymmetric dimer @EC:A(b!1,s~0,t~0).A(b!1,s~0,t~1), @EC:A(s~0) -> @CP:A(s~1)
-    must generate BOTH distinct phosphorylated transported isomers (not drop the second)."""
+    must generate BOTH distinct phosphorylated transported isomers (not drop the second).
+    """
     bngl = """
 begin model
 begin parameters
@@ -365,21 +379,25 @@ end model
     exact = 100.0 * n_mols_per_complex * (1.0 - np.exp(-0.6 * 2.0))
     m_ode = _load_bngl(tmp_path, bngl, f"{case_name}_ode.bngl")
     m_ode.generate_network()
-    ode_val = m_ode.simulate(method="ode", t_end=2.0, n_steps=4).to_dataframe()[obs].iloc[-1]
+    ode_val = (
+        m_ode.simulate(method="ode", t_end=2.0, n_steps=4).to_dataframe()[obs].iloc[-1]
+    )
     assert ode_val == pytest.approx(exact, rel=1e-4)
 
     vals = []
     for s in range(1, 21):
         m = _load_bngl(tmp_path, bngl, f"{case_name}_{method}_{s}.bngl")
         vals.append(
-            m.simulate(method=method, t_end=2.0, n_steps=4, seed=s).to_dataframe()[obs].iloc[-1]
+            m.simulate(method=method, t_end=2.0, n_steps=4, seed=s)
+            .to_dataframe()[obs]
+            .iloc[-1]
         )
     mean = float(np.mean(vals))
     se = float(np.std(vals) / np.sqrt(len(vals)))
     tol = max(5.0 * se + 4.0, 0.08 * exact)
-    assert abs(mean - exact) <= tol, (
-        f"{method} {case_name}: mean={mean:.2f}±{se:.2f} vs exact(1*k)={exact:.2f}"
-    )
+    assert (
+        abs(mean - exact) <= tol
+    ), f"{method} {case_name}: mean={mean:.2f}±{se:.2f} vs exact(1*k)={exact:.2f}"
 
 
 @pytest.mark.parametrize("method", ["nfnext", "nfcore"])
@@ -387,7 +405,8 @@ def test_nfnext_and_nfcore_species_transport_with_state_change_keeps_2x_rate(
     tmp_path: Path, method: str
 ):
     """Control: when species-level prefix transport IS combined with a molecule-level
-    state change (@EC:A(s~0) -> @CP:A(s~1)), both NFnext and NFcore must keep 2*k rate."""
+    state change (@EC:A(s~0) -> @CP:A(s~1)), both NFnext and NFcore must keep 2*k rate.
+    """
     bngl = """
 begin model
 begin parameters
@@ -420,7 +439,9 @@ end model
     for s in range(1, 21):
         m = _load_bngl(tmp_path, bngl, f"state_ctrl_{method}_{s}.bngl")
         vals.append(
-            m.simulate(method=method, t_end=2.0, n_steps=4, seed=s).to_dataframe()["A_cp"].iloc[-1]
+            m.simulate(method=method, t_end=2.0, n_steps=4, seed=s)
+            .to_dataframe()["A_cp"]
+            .iloc[-1]
         )
     mean = float(np.mean(vals))
     se = float(np.std(vals) / np.sqrt(len(vals)))
@@ -508,6 +529,109 @@ simulate({{method=>"ode",t_end=>4.0,n_steps=>10,continue=>1}})
     rr = roadrunner.RoadRunner(xml_text)
     rr_res = rr.simulate(0.0, 4.0, 21, ["time", "A_free", "AB"])
     rr_end = rr_res[-1, 1:]
-    assert np.allclose(b3_end, rr_end, rtol=1e-3, atol=1e-3), (
-        f"{case_name}: bng3={b3_end} vs roadrunner={rr_end}"
-    )
+    assert np.allclose(
+        b3_end, rr_end, rtol=1e-3, atol=1e-3
+    ), f"{case_name}: bng3={b3_end} vs roadrunner={rr_end}"
+
+
+# ---------------------------------------------------------------------------
+# RT-2026-12-26-05: SbmlWriter multi-phase action expression values &
+#                   sequential mutation composition within a phase
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "case_name,actions_block",
+    [
+        (
+            "setConc_arithmetic_expr",
+            'setConcentration("A()", "2*c0 + 5")',
+        ),
+        (
+            "addConc_arithmetic_expr",
+            'addConcentration("A()", "1.5*c0")',
+        ),
+        (
+            "setParam_arithmetic_expr",
+            'setParameter("k", "0.15*c0")',
+        ),
+        (
+            "setConc_then_addConc_same_phase",
+            'setConcentration("A()", 10)\naddConcentration("A()", 5)',
+        ),
+        (
+            "addConc_twice_same_phase",
+            'addConcentration("A()", 5)\naddConcentration("A()", 7)',
+        ),
+        (
+            "chained_setParam_same_phase",
+            'setParameter("c0", 15)\nsetParameter("k", "0.1*c0 + 0.25")',
+        ),
+        (
+            "cross_param_dependency_same_phase",
+            'setParameter("c0", 12)\nsetConcentration("A()", "2*c0")',
+        ),
+    ],
+)
+def test_sbml_writer_multiphase_expressions_and_composed_mutations_match_roadrunner(
+    tmp_path: Path, case_name: str, actions_block: str
+):
+    """write_sbml() must lower arithmetic expressions in multi-phase actions
+    (setConcentration/addConcentration/setParameter) into valid MathML and compose
+    sequential mutations within one phase instead of overwriting earlier ones."""
+    libsbml = pytest.importorskip("libsbml")
+    roadrunner = pytest.importorskip("roadrunner")
+
+    bngl = f"""
+begin model
+begin parameters
+  k 0.5
+  c0 10.0
+  t_mid 1.0
+  t_final 3.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+  B() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin reaction rules
+  A() -> B() k
+end reaction rules
+end model
+generate_network({{overwrite=>1}})
+simulate({{method=>"ode",t_end=>t_mid,n_steps=>5}})
+{actions_block}
+simulate({{method=>"ode",t_end=>t_final,n_steps=>10,continue=>1}})
+"""
+    _, data = _run_actions(tmp_path, bngl, f"{case_name}.bngl")
+    b3_end = data[-1, 1:]
+
+    m = _load_bngl(tmp_path, bngl, f"{case_name}_export.bngl")
+    m.generate_network()
+    sbml_path = tmp_path / f"{case_name}.xml"
+    m.write_sbml(str(sbml_path))
+    xml_text = sbml_path.read_text(encoding="utf-8")
+
+    doc = libsbml.readSBMLFromString(xml_text)
+    doc.checkConsistency()
+    errs = [
+        doc.getError(i).getMessage()
+        for i in range(doc.getNumErrors())
+        if doc.getError(i).getSeverity() >= libsbml.LIBSBML_SEV_ERROR
+    ]
+    assert errs == [], f"Invalid SBML for {case_name}: {errs}"
+
+    rr = roadrunner.RoadRunner(xml_text)
+    rr_res = rr.simulate(0.0, 3.0, 21, ["time", "Atot", "Btot"])
+    rr_end = rr_res[-1, 1:]
+    assert np.allclose(
+        b3_end, rr_end, rtol=1e-3, atol=1e-3
+    ), f"{case_name}: bng3={b3_end} vs roadrunner={rr_end}"
