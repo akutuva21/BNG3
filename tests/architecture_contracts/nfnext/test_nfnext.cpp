@@ -1264,6 +1264,95 @@ int main() {
         assert(idx.singleList(idRPart).size() == 1);
         (void)s0;
     }
+
+    // Verify SimpleBond/ConnectedPattern deduplication, findExisting* (forward & reversed),
+    // deterministic_tree over a bivalent 2-copy dup-site bridge (Rec-Lig(l,l)-Rec), and
+    // CompactNodeMatcher (>4 constraints overflow).
+    {
+        ModelIR m;
+        MoleculeTypeIR mtRec{0, "Rec", {{"a", {}}, {"b", {"Y", "pY"}}, {"g", {"Y", "pY"}}, {"d", {"0", "1"}}, {"e", {"0", "1"}}}, false};
+        MoleculeTypeIR mtLig{1, "Lig", {{"l", {}}, {"l", {}}}, false};
+        m.molecule_types = {mtRec, mtLig};
+
+        // 2-node SimpleBond dedup + reversed findExistingSimpleBond
+        PatternIR pBond;
+        pBond.addNode(0);
+        pBond.addNode(1);
+        pBond.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 1, 0, {}});
+        pBond.bonds.push_back({0, 0, 1, 0});
+
+        PatternIR pBondRev;
+        pBondRev.addNode(1);
+        pBondRev.addNode(0);
+        pBondRev.nodes[1].constraints.push_back({PatternIR::SiteConstraintKind::State, 1, 0, {}});
+        pBondRev.bonds.push_back({0, 0, 1, 0});
+
+        // 3-node Rec1(a!1,b~Y) - Lig(l!1,l!2) - Rec2(a!2,g~pY) with Rec1 as sole relevant node
+        PatternIR pBridge;
+        pBridge.addNode(0);
+        pBridge.addNode(1);
+        pBridge.addNode(0);
+        pBridge.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 1, 0, {}});
+        pBridge.nodes[2].constraints.push_back({PatternIR::SiteConstraintKind::State, 2, 1, {}});
+        pBridge.bonds.push_back({0, 0, 1, 0});
+        pBridge.bonds.push_back({1, 1, 2, 0});
+        std::vector<bool> relNodes{true, false, false};
+
+        // 5-constraint SingleNodeList to exercise CompactNodeMatcher overflow fallback
+        PatternIR pFiveC;
+        pFiveC.addNode(0);
+        pFiveC.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::Bound, 0, 0, {}});
+        pFiveC.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 1, 0, {}});
+        pFiveC.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 2, 0, {}});
+        pFiveC.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 3, 1, {}});
+        pFiveC.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 4, 1, {}});
+
+        IncrementalRuleIndex idx(m);
+        const auto b1 = idx.registerSimpleBond(pBond);
+        const auto b2 = idx.registerSimpleBond(pBond);
+        assert(b1 == b2 && idx.bondListCount() == 1);
+        assert(idx.findExistingSimpleBond(pBond, false) == b1);
+        assert(idx.findExistingSimpleBond(pBondRev, false) == IncrementalRuleIndex::kNone);
+        assert(idx.findExistingSimpleBond(pBondRev, true) == b1);
+
+        const auto c1 = idx.registerConnectedPattern(pBridge, &relNodes, nullptr);
+        const auto c2 = idx.registerConnectedPattern(pBridge, &relNodes, nullptr);
+        assert(c1 == c2 && idx.connectedListCount() == 1);
+        assert(idx.connectedList(c1).deterministic_tree);
+        assert(idx.connectedList(c1).single_match_dedup);
+
+        const auto cPlain = idx.registerConnectedPattern(pBridge, nullptr, nullptr);
+        assert(cPlain != c1);
+        assert(idx.findExistingConnectedPattern(pBridge) == cPlain);
+
+        const auto s5 = idx.registerSingleNode(pFiveC, 0, nullptr);
+        assert(idx.singleList(s5).compact_node.overflow);
+
+        GenericGraphState st(m);
+        const auto r1 = st.create(0);
+        const auto r2 = st.create(0);
+        const auto lig = st.create(1);
+        st.setSiteState(r1, 3, 1);
+        st.setSiteState(r1, 4, 1);
+        st.setSiteState(r2, 2, 1); // g~pY
+        st.bind(r1, 0, lig, 1);    // deliberately bind site 1 first (reversed dup-site order!)
+        st.bind(r2, 0, lig, 0);
+        idx.initialize(st);
+        assert(idx.singleList(s5).size() == 1);
+        assert(idx.bondList(b1).size() == 2); // r1-lig and r2-lig (both have b~Y)
+        assert(idx.connectedList(c1).size() == 1); // anchor r1 -> lig(1->0) -> r2(g~pY)
+        const auto emb = idx.connectedList(c1).buildEmbeddingAt(0);
+        assert(emb.particle(0) == r1 && emb.particle(1) == lig && emb.particle(2) == r2);
+        assert(emb.mappedSite(1, 0) == 1 && emb.mappedSite(1, 1) == 0);
+
+        // Mutating r2.g to 0 invalidates c1 via conn_by_type_site_ + BFS; restoring restores it.
+        st.setSiteState(r2, 2, 0);
+        idx.sync(st);
+        assert(idx.connectedList(c1).empty());
+        st.setSiteState(r2, 2, 1);
+        idx.sync(st);
+        assert(idx.connectedList(c1).size() == 1);
+    }
     std::cout << "nfnext tests: PASS\n";
     return 0;
 }
