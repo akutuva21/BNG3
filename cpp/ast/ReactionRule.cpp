@@ -3434,9 +3434,10 @@ std::vector<ReactionRule::EmbeddingResult> ReactionRule::findEmbeddingsForSpecie
         productPatterns_[*patternCache_->speciesTransportTarget[patternIndex]].isCompartmentPrefix();
     const bool speciesLevelDeletion = deletesWholeReactantPatternForExecution(
         *this, patternIndex, hooks);
-    const bool singleEmbeddingPerSpecies = speciesLevelTransport || speciesLevelDeletion;
     const bool matchOnce = isReactantMatchOnce(patternIndex);
     const bool rxnCenterEmpty = reactionCenter_.at(patternIndex).empty();
+    const bool singleEmbeddingPerSpecies =
+        (speciesLevelTransport && rxnCenterEmpty) || speciesLevelDeletion;
     const bool isDeleteMoleculesDegradation = operations_.empty()
         && productPatterns_.empty() && !reactantPatterns_.empty()
         && deleteMoleculesEnabled(modifiers_, hooks, patternCache_->hasDeleteMoleculesModifier);

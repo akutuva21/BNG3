@@ -160,3 +160,118 @@ end model
         assert abs(mean[i] - expected[i]) <= max(5.0 * se[i] + 3.0, 0.08 * expected[i]), (
             f"{method} {label}: mean={mean[i]:.2f}±{se[i]:.2f} vs exact={expected[i]:.2f}"
         )
+
+
+# ---------------------------------------------------------------------------
+# RT-2026-12-26-02: NetGen species-level prefix transport combined with
+#                   molecule-level edits must not collapse to 1 embedding/species
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "case_name,rule,seed,obs",
+    [
+        (
+            "3d_vol_transport_state_change_sym_dimer",
+            "@EC:A(s~0) -> @CP:A(s~1) k",
+            "@EC:A(b!1,s~0).A(b!1,s~0) 100",
+            "A_cp",
+        ),
+        (
+            "2d_surf_transport_state_change_sym_dimer",
+            "@PM:R(s~0) -> @ENM:R(s~1) k",
+            "@PM:R(a!1,s~0).R(a!1,s~0) 100",
+            "R_enm",
+        ),
+    ],
+)
+def test_netgen_species_transport_with_state_change_preserves_multiplicity(
+    tmp_path: Path, case_name: str, rule: str, seed: str, obs: str
+):
+    """Species-level prefix transport combined with a molecule-level state change
+    (@EC:A(s~0) -> @CP:A(s~1) or @PM:R(s~0) -> @ENM:R(s~1)) has a non-empty
+    reaction center and must fire at 2*k on a symmetric dimer (matching BNG2.pl,
+    NFnext, and NFcore), not 1*k."""
+    bngl = f"""
+begin model
+begin parameters
+  V_ec 3.0
+  V_pm 2.0
+  V_cp 5.0
+  V_enm 1.0
+  V_en 0.5
+  k 0.6
+end parameters
+begin compartments
+  EC 3 V_ec
+  PM 2 V_pm EC
+  CP 3 V_cp PM
+  ENM 2 V_enm CP
+  EN 3 V_en ENM
+end compartments
+begin molecule types
+  A(b,s~0~1)
+  R(a,s~0~1)
+end molecule types
+begin seed species
+  {seed}
+end seed species
+begin observables
+  Molecules A_cp @CP:A()
+  Molecules R_enm @ENM:R()
+end observables
+begin reaction rules
+  {rule}
+end reaction rules
+end model
+"""
+    m = _load_bngl(tmp_path, bngl, f"{case_name}.bngl")
+    m.generate_network()
+    df = m.simulate(method="ode", t_end=2.0, n_steps=4).to_dataframe()
+    # Exact analytical (and BNG2.pl): 200 * (1 - exp(-2 * 0.6 * 2.0)) = 181.856408
+    exact = 200.0 * (1.0 - np.exp(-2.0 * 0.6 * 2.0))
+    assert df[obs].iloc[-1] == pytest.approx(exact, rel=1e-4)
+
+
+def test_netgen_species_transport_with_state_change_generates_all_asymmetric_products(
+    tmp_path: Path,
+):
+    """On an asymmetric dimer @EC:A(b!1,s~0,t~0).A(b!1,s~0,t~1), @EC:A(s~0) -> @CP:A(s~1)
+    must generate BOTH distinct phosphorylated transported isomers (not drop the second)."""
+    bngl = """
+begin model
+begin parameters
+  V_ec 3.0
+  V_pm 2.0
+  V_cp 5.0
+  k 0.6
+end parameters
+begin compartments
+  EC 3 V_ec
+  PM 2 V_pm EC
+  CP 3 V_cp PM
+end compartments
+begin molecule types
+  A(b,s~0~1,t~0~1)
+end molecule types
+begin seed species
+  @EC:A(b!1,s~0,t~0).A(b!1,s~0,t~1) 100
+end seed species
+begin observables
+  Molecules P_t0 @CP:A(s~1,t~0)
+  Molecules P_t1 @CP:A(s~1,t~1)
+end observables
+begin reaction rules
+  @EC:A(s~0) -> @CP:A(s~1) k
+end reaction rules
+end model
+"""
+    m = _load_bngl(tmp_path, bngl, "asym_iso.bngl")
+    m.generate_network()
+    assert len(m.species) == 3
+    assert len(m.reactions) == 2
+    df = m.simulate(method="ode", t_end=2.0, n_steps=4).to_dataframe()
+    # Each branch takes half of the total flux (total rate = 2*k => each product = 50*(1 - exp(-2.4)))
+    exact_each = 50.0 * (1.0 - np.exp(-2.0 * 0.6 * 2.0))
+    assert df["P_t0"].iloc[-1] == pytest.approx(exact_each, rel=1e-4)
+    assert df["P_t1"].iloc[-1] == pytest.approx(exact_each, rel=1e-4)
