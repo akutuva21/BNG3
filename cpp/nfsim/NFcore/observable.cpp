@@ -950,14 +950,16 @@ int SpeciesObservable::isObservableMembers(const list<Molecule *> &members) cons
 				continue;
 			}
 		}
-		if (hasSpComps && t < static_cast<int>(termSpeciesCompartments.size()) &&
+		const bool compMismatch =
+			hasSpComps && t < static_cast<int>(termSpeciesCompartments.size()) &&
 			termSpeciesCompartments[t] != nullptr &&
-			spComp != termSpeciesCompartments[t]) {
-			t = end;
-			continue;
-		}
+			spComp != termSpeciesCompartments[t];
 
 		if (relation[t] == NO_RELATION) {
+			if (compMismatch) {
+				t = end;
+				continue;
+			}
 			bool matched = false;
 			for (int k = t; k < end && !matched; ++k) {
 				for (auto molIter = members.begin(); molIter != members.end(); ++molIter) {
@@ -971,10 +973,12 @@ int SpeciesObservable::isObservableMembers(const list<Molecule *> &members) cons
 			if (countUnique && matched) break;
 		} else {
 			int localMatches = 0;
-			for (int k = t; k < end; ++k) {
-				for (auto molIter = members.begin(); molIter != members.end(); ++molIter) {
-					if (templateMolecules[k]->compare(*molIter)) {
-						localMatches++;
+			if (!compMismatch) {
+				for (int k = t; k < end; ++k) {
+					for (auto molIter = members.begin(); molIter != members.end(); ++molIter) {
+						if (templateMolecules[k]->compare(*molIter)) {
+							localMatches++;
+						}
 					}
 				}
 			}

@@ -251,7 +251,7 @@ bool isInternalPiecewiseDiscontParameter(const std::string& name, const ast::Mod
 }
 
 struct ActionPhaseAssignment {
-    std::string kind;   // "setparameter", "setconcentration", "addconcentration"
+    std::string kind;   // "setparameter", "setconcentration", "addconcentration", "setvolume"
     std::string target;
     std::string valueStr;
 };
@@ -283,15 +283,27 @@ std::string trimAndStripActionQuotes(const std::string& raw) {
 
 std::vector<ActionPhaseEvent> collectActionPhaseEvents(const ast::Model& model, double startTime) {
     std::vector<ActionPhaseEvent> events;
-    const auto parseActionDouble = [](const std::string& raw, double& out) -> bool {
+    const auto parseActionDouble = [&](const std::string& raw, double& out) -> bool {
         const std::string cleaned = trimAndStripActionQuotes(raw);
         try {
             std::size_t consumed = 0;
             out = std::stod(cleaned, &consumed);
-            return consumed == cleaned.size() && std::isfinite(out);
+            if (consumed == cleaned.size() && std::isfinite(out)) {
+                return true;
+            }
         } catch (...) {
-            return false;
         }
+        try {
+            const auto expr = parser::parseExpression(cleaned);
+            const double evaluated = expr.evaluate(
+                [&](const std::string& name) { return model.getParameters().evaluate(name); });
+            if (std::isfinite(evaluated)) {
+                out = evaluated;
+                return true;
+            }
+        } catch (...) {
+        }
+        return false;
     };
     double currentTime = startTime;
     bool sawSimulate = false;
@@ -323,7 +335,7 @@ std::vector<ActionPhaseEvent> collectActionPhaseEvents(const ast::Model& model, 
             }
         } else if (sawSimulate &&
                    (action.name == "setconcentration" || action.name == "setparameter" ||
-                    action.name == "addconcentration")) {
+                    action.name == "addconcentration" || action.name == "setvolume")) {
             const auto tIt = action.arguments.find("target");
             const auto vIt = action.arguments.find("value");
             if (tIt != action.arguments.end() && vIt != action.arguments.end()) {
@@ -1002,17 +1014,18 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
     // Unit definitions (Perl: substance = item)
     sbml << sbml_units::writeUnitDefinitions(compiled, options.level);
 
-    // Compartments
-    sbml << writeCompartments(model, network, symbolIds, compiled, options.level);
-
-    // Species
-    sbml << writeSpecies(model, network, symbolIds, compiled, options.level);
-
     // Models carrying opaque SBML sourceMetadata originated from the SBML
     // importer whose scheduled begin-actions lowerings must not be re-exported
     // as synthetic __bng_phase_* events.
     const bool emitActionPhaseEvents =
         options.exportActionPhaseEvents && options.sourceMetadata.empty();
+
+    // Compartments
+    sbml << writeCompartments(
+        model, network, symbolIds, compiled, options.level, emitActionPhaseEvents);
+
+    // Species
+    sbml << writeSpecies(model, network, symbolIds, compiled, options.level);
 
     // Keep parameters after species and rules before reactions.  This order
     // is accepted by both SBML L2 and L3 and keeps generated documents stable.
@@ -1024,7 +1037,9 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
     // Assignment, rate, and algebraic rules
     const bool hasDynamicCompartment = std::any_of(
         model.getCompartments().begin(), model.getCompartments().end(),
-        [&](const auto& comp) { return NetWriter::isDynamicCompartment(comp, model); });
+        [&](const auto& comp) {
+            return NetWriter::isDynamicCompartment(comp, model, emitActionPhaseEvents);
+        });
     const bool hasTimeDependentParam = std::any_of(
         model.getParameters().all().begin(), model.getParameters().all().end(),
         [&](const auto& param) {
@@ -1035,12 +1050,13 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
         hasTimeDependentParam || !options.algebraicRules.empty()) {
         sbml << writeAssignmentRules(
             model, groups, symbolIds, options.networksExport ? network : nullptr,
-            options.algebraicRules, algebraicResidualFunctions);
+            options.algebraicRules, algebraicResidualFunctions, emitActionPhaseEvents);
     }
 
     // Reactions
     if (network && options.networksExport) {
-        sbml << writeReactions(*network, model, symbolIds, options.level, options.startTime);
+        sbml << writeReactions(
+            *network, model, symbolIds, options.level, options.startTime, emitActionPhaseEvents);
     }
 
     // Events
@@ -1083,7 +1099,8 @@ std::string SbmlWriter::writeSourceMetadata(const std::string& payload) {
 
 std::string SbmlWriter::writeCompartments(
     const ast::Model& model, const engine::GeneratedNetwork* network,
-    const SymbolIds& symbolIds, const compile::CompiledModel& compiled, int level) {
+    const SymbolIds& symbolIds, const compile::CompiledModel& compiled, int level,
+    bool exportActionPhaseEvents) {
     std::ostringstream sbml;
     sbml << std::setprecision(17);
 
@@ -1118,8 +1135,9 @@ std::string SbmlWriter::writeCompartments(
     }
     const auto rateRuledComps = rateRuledCompartmentStates(model, network);
     for (const auto& comp : model.getCompartments()) {
-        const bool dynamicComp = NetWriter::isDynamicCompartment(comp, model) ||
-                                 rateRuledComps.count(comp.getName()) > 0;
+        const bool dynamicComp =
+            NetWriter::isDynamicCompartment(comp, model, exportActionPhaseEvents) ||
+            rateRuledComps.count(comp.getName()) > 0;
         sbml << "      <compartment id=\"" << compartmentId(comp.getName())
              << "\" name=\"" << escapeXml(comp.getName())
              << "\" spatialDimensions=\"" << comp.getDimension()
@@ -1372,7 +1390,8 @@ std::string SbmlWriter::writeAssignmentRules(
     const SymbolIds& symbolIds,
     const engine::GeneratedNetwork* network,
     const std::vector<std::pair<std::string, std::string>>& algebraicRules,
-    const std::unordered_set<std::string>& algebraicResidualFunctions) {
+    const std::unordered_set<std::string>& algebraicResidualFunctions,
+    bool exportActionPhaseEvents) {
     std::ostringstream sbml;
     sbml << std::setprecision(17);
 
@@ -1384,11 +1403,23 @@ std::string SbmlWriter::writeAssignmentRules(
         return makeValidSBMLId(name);
     };
 
+    std::unordered_set<std::string> eventAssignedCompartments;
+    if (exportActionPhaseEvents) {
+        for (const auto& phaseEv : collectActionPhaseEvents(model, 0.0)) {
+            for (const auto& assignment : phaseEv.assignments) {
+                if (assignment.kind == "setvolume") {
+                    eventAssignedCompartments.insert(assignment.target);
+                }
+            }
+        }
+    }
+
     bool hasRules = !groups.empty() || !algebraicRules.empty();
     if (!hasRules) {
         for (const auto& comp : model.getCompartments()) {
-            if (NetWriter::isDynamicCompartment(comp, model) &&
-                comp.getVolumeExpression().has_value()) {
+            if (NetWriter::isDynamicCompartment(comp, model, exportActionPhaseEvents) &&
+                comp.getVolumeExpression().has_value() &&
+                eventAssignedCompartments.count(comp.getName()) == 0) {
                 hasRules = true;
                 break;
             }
@@ -1431,8 +1462,9 @@ std::string SbmlWriter::writeAssignmentRules(
 
     // Time-/state-varying compartment volume assignment rules
     for (const auto& comp : model.getCompartments()) {
-        if (NetWriter::isDynamicCompartment(comp, model) &&
-            comp.getVolumeExpression().has_value()) {
+        if (NetWriter::isDynamicCompartment(comp, model, exportActionPhaseEvents) &&
+            comp.getVolumeExpression().has_value() &&
+            eventAssignedCompartments.count(comp.getName()) == 0) {
             sbml << "      <assignmentRule variable=\"" << compartmentId(comp.getName()) << "\">\n";
             sbml << "        <math xmlns=\"http://www.w3.org/1998/Math/MathML\">\n";
             sbml << exprToMathML(*comp.getVolumeExpression(), "          ", symbolIds);
@@ -1765,8 +1797,77 @@ std::string SbmlWriter::writeEvents(
         }
         sbml << "      </event>\n";
     }
+    const std::function<ast::Expression(
+        const ast::Expression&,
+        const std::unordered_map<std::string, ast::Expression>&)> substitutePhaseSymbols =
+        [&](const ast::Expression& node,
+            const std::unordered_map<std::string, ast::Expression>& env) -> ast::Expression {
+        if (env.empty()) return node;
+        switch (node.kind()) {
+            case ast::ExpressionKind::Number:
+                return node;
+            case ast::ExpressionKind::Identifier: {
+                const auto it = env.find(node.name());
+                return it != env.end() ? it->second : node;
+            }
+            case ast::ExpressionKind::Unary:
+                return ast::Expression::unary(
+                    node.name(), substitutePhaseSymbols(node.args()[0], env));
+            case ast::ExpressionKind::Binary:
+                return ast::Expression::binary(
+                    node.name(),
+                    substitutePhaseSymbols(node.args()[0], env),
+                    substitutePhaseSymbols(node.args()[1], env));
+            case ast::ExpressionKind::Function: {
+                std::vector<ast::Expression> newArgs;
+                newArgs.reserve(node.args().size());
+                for (const auto& arg : node.args()) {
+                    newArgs.push_back(substitutePhaseSymbols(arg, env));
+                }
+                return ast::Expression::function(node.name(), std::move(newArgs));
+            }
+            case ast::ExpressionKind::ObservableRef: {
+                if (node.args().empty()) {
+                    const auto it = env.find(node.name());
+                    if (it != env.end()) return it->second;
+                }
+                std::vector<ast::Expression> newArgs;
+                newArgs.reserve(node.args().size());
+                for (const auto& arg : node.args()) {
+                    newArgs.push_back(substitutePhaseSymbols(arg, env));
+                }
+                return ast::Expression::observableRef(node.name(), std::move(newArgs));
+            }
+            case ast::ExpressionKind::TableFunction: {
+                if (node.args().empty()) return node;
+                return ast::Expression::tableFunction(
+                    node.tableXValues(), node.tableYValues(), node.tableFilePath(),
+                    substitutePhaseSymbols(node.args()[0], env), node.tableMethod());
+            }
+        }
+        return node;
+    };
+    const auto parsePhaseValueExpr = [](const std::string& valStr) -> ast::Expression {
+        try {
+            std::size_t consumed = 0;
+            const double numVal = std::stod(valStr, &consumed);
+            if (consumed == valStr.size() && std::isfinite(numVal)) {
+                return ast::Expression::number(numVal);
+            }
+        } catch (...) {
+        }
+        try {
+            return parser::parseExpression(valStr);
+        } catch (...) {
+            return ast::Expression::identifier(valStr);
+        }
+    };
     for (const auto& phaseEv : phaseEvents) {
-        const auto resolveSpeciesSbmlId = [&](const std::string& target) -> std::string {
+        struct ResolvedSpeciesRef {
+            std::string sbmlId;
+            std::optional<std::size_t> speciesIdx;
+        };
+        const auto resolveSpeciesSbmlRef = [&](const std::string& target) -> ResolvedSpeciesRef {
             const auto matchesComp = [&](const std::string& graphStr, const std::string& comp, const std::string& canon) {
                 if (graphStr == target || canon == target) return true;
                 if (!comp.empty()) {
@@ -1780,28 +1881,29 @@ std::string SbmlWriter::writeEvents(
                 for (std::size_t i = 0; i < network->species.size(); ++i) {
                     const auto& sp = network->species.get(i);
                     if (matchesComp(sp.getSpeciesGraph().toString(), sp.getCompartment(), sp.canonicalName())) {
-                        return "S" + std::to_string(i + 1);
+                        return {"S" + std::to_string(i + 1), i};
                     }
                 }
             } else {
                 for (std::size_t i = 0; i < model.getSeedSpecies().size(); ++i) {
                     const auto& seed = model.getSeedSpecies()[i];
                     if (matchesComp(seed.getPattern(), seed.getCompartment(), seed.getPattern())) {
-                        return "S" + std::to_string(i + 1);
+                        return {"S" + std::to_string(i + 1), i};
                     }
                 }
             }
-            return symbolForTarget(target);
+            return {symbolForTarget(target), std::nullopt};
         };
         struct ResolvedPhaseAssignment {
-            std::string kind;
             std::string varId;
-            std::string valStr;
+            ast::Expression expr;
         };
         std::vector<ResolvedPhaseAssignment> dedupedAssignments;
         std::unordered_map<std::string, std::size_t> assignIndexByVar;
+        std::unordered_map<std::string, ast::Expression> phaseSymbolExprs;
         for (const auto& assignment : phaseEv.assignments) {
             std::string varId;
+            std::optional<std::size_t> spIdx;
             if (assignment.kind == "setparameter") {
                 const auto it = symbolIds.parameters.find(assignment.target);
                 if (it == symbolIds.parameters.end()) {
@@ -1810,21 +1912,47 @@ std::string SbmlWriter::writeEvents(
                     continue;
                 }
                 varId = it->second;
+            } else if (assignment.kind == "setvolume") {
+                const auto it = symbolIds.compartments.find(assignment.target);
+                if (it == symbolIds.compartments.end()) {
+                    continue;
+                }
+                varId = it->second;
             } else {
-                varId = resolveSpeciesSbmlId(assignment.target);
+                const auto spRef = resolveSpeciesSbmlRef(assignment.target);
+                varId = spRef.sbmlId;
+                spIdx = spRef.speciesIdx;
                 if (varId.empty()) {
                     continue;
                 }
             }
+            ast::Expression valExpr = substitutePhaseSymbols(
+                parsePhaseValueExpr(assignment.valueStr), phaseSymbolExprs);
             // SBML L3V2 rule 10305 requires unique eventAssignment variables per <event>.
+            // Compose sequential mutations to the same target within one phase.
             if (const auto prevIt = assignIndexByVar.find(varId);
                 prevIt != assignIndexByVar.end()) {
-                dedupedAssignments[prevIt->second] =
-                    ResolvedPhaseAssignment{assignment.kind, varId, assignment.valueStr};
+                if (assignment.kind == "addconcentration") {
+                    dedupedAssignments[prevIt->second].expr = ast::Expression::binary(
+                        "+", dedupedAssignments[prevIt->second].expr, valExpr);
+                } else {
+                    dedupedAssignments[prevIt->second].expr = valExpr;
+                }
             } else {
+                ast::Expression finalExpr = valExpr;
+                if (assignment.kind == "addconcentration") {
+                    ast::Expression currentRef = spIdx.has_value()
+                        ? ast::Expression::identifier("__bng_sp_" + std::to_string(*spIdx))
+                        : ast::Expression::identifier(varId);
+                    finalExpr = ast::Expression::binary("+", std::move(currentRef), valExpr);
+                }
                 assignIndexByVar[varId] = dedupedAssignments.size();
                 dedupedAssignments.push_back(
-                    ResolvedPhaseAssignment{assignment.kind, varId, assignment.valueStr});
+                    ResolvedPhaseAssignment{varId, std::move(finalExpr)});
+            }
+            if (assignment.kind == "setparameter" || assignment.kind == "setvolume") {
+                phaseSymbolExprs.insert_or_assign(
+                    assignment.target, dedupedAssignments[assignIndexByVar[varId]].expr);
             }
         }
         if (dedupedAssignments.empty()) {
@@ -1854,37 +1982,9 @@ std::string SbmlWriter::writeEvents(
         sbml << "        </trigger>\n";
         sbml << "        <listOfEventAssignments>\n";
         for (const auto& resolved : dedupedAssignments) {
-            const auto& varId = resolved.varId;
-            const auto& valStr = resolved.valStr;
-            sbml << "          <eventAssignment variable=\"" << escapeXml(varId) << "\">\n";
+            sbml << "          <eventAssignment variable=\"" << escapeXml(resolved.varId) << "\">\n";
             sbml << "            <math xmlns=\"http://www.w3.org/1998/Math/MathML\">\n";
-            double numVal = 0.0;
-            bool isNum = false;
-            try {
-                std::size_t consumed = 0;
-                numVal = std::stod(valStr, &consumed);
-                isNum = (consumed == valStr.size() && std::isfinite(numVal));
-            } catch (...) {
-            }
-            const auto emitValNode = [&](const std::string& ind) {
-                if (isNum) {
-                    emitMathMLNumber(sbml, numVal, ind);
-                } else if (const auto it = symbolIds.parameters.find(valStr);
-                           it != symbolIds.parameters.end()) {
-                    sbml << ind << "<ci> " << escapeXml(it->second) << " </ci>\n";
-                } else {
-                    sbml << ind << "<ci> " << escapeXml(makeValidSBMLId(valStr)) << " </ci>\n";
-                }
-            };
-            if (resolved.kind == "addconcentration") {
-                sbml << "              <apply>\n";
-                sbml << "                <plus/>\n";
-                sbml << "                <ci> " << escapeXml(varId) << " </ci>\n";
-                emitValNode("                ");
-                sbml << "              </apply>\n";
-            } else {
-                emitValNode("              ");
-            }
+            sbml << exprToMathML(resolved.expr, "              ", symbolIds);
             sbml << "            </math>\n";
             sbml << "          </eventAssignment>\n";
         }
@@ -1900,7 +2000,8 @@ std::string SbmlWriter::writeReactions(
     const ast::Model& model,
     const SymbolIds& symbolIds,
     int level,
-    double startTime) {
+    double startTime,
+    bool exportActionPhaseEvents) {
     std::ostringstream sbml;
     sbml << std::setprecision(17);
     const auto& reactions = network.reactions.all();
@@ -2020,10 +2121,10 @@ std::string SbmlWriter::writeReactions(
         const std::string kineticMath = (delayed && (completion || rxn.isNonConsuming()))
             ? rateLawToMathML(
                   rxn, model, network, "                  ", symbolIds,
-                  derivedRateOverride, &consumedReactantsInMath)
+                  derivedRateOverride, &consumedReactantsInMath, exportActionPhaseEvents)
             : rateLawToMathML(
                   rxn, model, network, "            ", symbolIds,
-                  derivedRateOverride, &consumedReactantsInMath);
+                  derivedRateOverride, &consumedReactantsInMath, exportActionPhaseEvents);
         // Every SBML kinetic law emitted here is a complete extent flux.  For
         // authored finite-network TotalRate, the writer explicitly adds the
         // reactant factors first; after serialization that product is part of
@@ -2846,7 +2947,8 @@ std::string SbmlWriter::rateLawToMathML(
     const std::string& indent,
     const SymbolIds& symbolIds,
     const std::optional<ast::Expression>& derivedRateOverride,
-    bool* outConsumedReactants) {
+    bool* outConsumedReactants,
+    bool exportActionPhaseEvents) {
     if (outConsumedReactants != nullptr) {
         *outConsumedReactants = false;
     }
@@ -2866,7 +2968,8 @@ std::string SbmlWriter::rateLawToMathML(
     const bool suppressUnitConv = totalRate || absoluteFlux;
     const std::optional<ast::Expression> dynUnitExpr =
         !suppressUnitConv
-            ? NetWriter::dynamicUnitConversionExpression(rxn, model, network)
+            ? NetWriter::dynamicUnitConversionExpression(
+                  rxn, model, network, exportActionPhaseEvents)
             : std::nullopt;
     const std::optional<double> unitFactor = dynUnitExpr.has_value()
         ? std::nullopt

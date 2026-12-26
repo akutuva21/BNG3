@@ -68,11 +68,13 @@ public:
         const engine::GeneratedNetwork& network);
     static bool isDynamicCompartment(
         const ast::Compartment& compartment,
-        const ast::Model& model);
+        const ast::Model& model,
+        bool includeActionPhaseMutations = false);
     static std::optional<ast::Expression> dynamicUnitConversionExpression(
         const ast::Rxn& reaction,
         const ast::Model& model,
-        const engine::GeneratedNetwork& network);
+        const engine::GeneratedNetwork& network,
+        bool includeActionPhaseMutations = false);
 };
 
 namespace detail {
