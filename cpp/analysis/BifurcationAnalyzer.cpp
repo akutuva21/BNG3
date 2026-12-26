@@ -7,6 +7,8 @@
 #include <stdexcept>
 
 #include "analysis/DenseLinAlg.hpp"
+#include "ast/Model.hpp"
+#include "engine/NetworkGenerator.hpp"
 #include "engine/OdeIntegrator.hpp"
 #include "io/JsonUtils.hpp"
 

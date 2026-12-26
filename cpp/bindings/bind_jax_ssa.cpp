@@ -19,7 +19,9 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "ast/Model.hpp"
 #include "engine/BatchSsa.hpp"
+#include "engine/NetworkGenerator.hpp"
 
 namespace py = pybind11;
 using bng::engine::FlattenedReactionNetwork;

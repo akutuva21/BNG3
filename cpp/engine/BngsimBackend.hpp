@@ -1,5 +1,8 @@
 #pragma once
 
+#include <stdexcept>
+#include <string>
+
 #include "OdeIntegrator.hpp"
 
 namespace bng::engine {

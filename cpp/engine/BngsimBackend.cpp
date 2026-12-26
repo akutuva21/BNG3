@@ -15,6 +15,7 @@
 #include <bngsim/model_builder.hpp>
 
 #include "BngsimAdapter.hpp"
+#include "NetworkGenerator.hpp"
 
 namespace bng::engine {
 

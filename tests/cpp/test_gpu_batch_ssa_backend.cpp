@@ -16,6 +16,7 @@
 
 #include "compile/CompiledModel.hpp"
 #include "engine/BatchSsa.hpp"
+#include "engine/NetworkGenerator.hpp"
 #include "engine/gpu/GpuSsaBackend.hpp"
 #include "engine/gpu/NfnextGpuBackend.hpp"
 #include "nfnext/from_bng.hpp"
