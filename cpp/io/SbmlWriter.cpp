@@ -950,7 +950,10 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
             "Unsupported SBML Level " + std::to_string(options.level) +
             " Version " + std::to_string(options.version));
     }
-    const compile::CompiledModel compiled(model);
+    std::optional<compile::CompiledModel> ownedCompiled;
+    const compile::CompiledModel& compiled = options.precompiled
+        ? *options.precompiled
+        : ownedCompiled.emplace(model);
     const bool usesDistrib = modelUsesDistrib(model);
     if (usesDistrib && options.level < 3) {
         throw std::invalid_argument(
@@ -965,9 +968,11 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
     // Compute observable groups (needs network for species matching)
     const auto algebraicResidualFunctions =
         collectAlgebraicResidualFunctions(model, options.algebraicRules);
+    std::optional<engine::ObservableProjection> projection;
     std::vector<ObservableGroup> groups;
     if (network && options.networksExport) {
-        groups = computeObservableGroups(model, *network);
+        projection.emplace(compiled);
+        groups = computeObservableGroups(model, *network, *projection);
     }
     const auto symbolIds = computeSymbolIds(
         model, network, groups, algebraicResidualFunctions);
@@ -1040,7 +1045,7 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
 
     // Reactions
     if (network && options.networksExport) {
-        sbml << writeReactions(*network, model, symbolIds, options.level, options.startTime);
+        sbml << writeReactions(*network, model, symbolIds, compiled, *projection, options.level, options.startTime);
     }
 
     // Events
@@ -1899,6 +1904,8 @@ std::string SbmlWriter::writeReactions(
     const engine::GeneratedNetwork& network,
     const ast::Model& model,
     const SymbolIds& symbolIds,
+    const compile::CompiledModel& compiled,
+    const engine::ObservableProjection& projection,
     int level,
     double startTime) {
     std::ostringstream sbml;
@@ -1911,7 +1918,8 @@ std::string SbmlWriter::writeReactions(
     }
     sbml << "    <listOfReactions>\n";
 
-    const auto derivedRateParams = NetWriter::buildDerivedRateParams(model, network);
+    const auto derivedRateParams = NetWriter::buildDerivedRateParams(
+        model, network, compiled, projection);
 
     for (std::size_t r = 0; r < reactions.size(); ++r) {
         const auto& rxn = reactions[r];
@@ -2079,10 +2087,10 @@ std::string SbmlWriter::writeReactions(
 }
 
 std::vector<SbmlWriter::ObservableGroup> SbmlWriter::computeObservableGroups(
-    const ast::Model& model, const engine::GeneratedNetwork& network) {
+    const ast::Model& model,
+    const engine::GeneratedNetwork& network,
+    const engine::ObservableProjection& projection) {
     std::vector<ObservableGroup> groups;
-    const compile::CompiledModel compiled(model);
-    const engine::ObservableProjection projection(compiled);
     const auto& observables = model.getObservables();
     groups.reserve(observables.size());
 

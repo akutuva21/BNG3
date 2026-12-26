@@ -506,7 +506,13 @@ BNG_HOST_NOINLINE HostResponse handleSessionOpen(HostContext& ctx, JsonValue& re
             "File-backed tfun() is unsupported in hosted zero-FS WASM mode", prov));
     }
 
-    auto executor = std::make_unique<bng::actions::InMemoryActionExecutor>(*model);
+    std::unique_ptr<bng::actions::InMemoryActionExecutor> executor;
+    try {
+        executor = std::make_unique<bng::actions::InMemoryActionExecutor>(*model);
+    } catch (const std::exception& ex) {
+        return makeJsonResponse(buildErrorJson(
+            "session_open", "failed", "compile", "COMPILE_ERROR", ex.what(), prov));
+    }
     try {
         if (!paramOverrides.empty()) executor->applyParameterOverrides(paramOverrides);
         if (!compOverrides.empty()) executor->applyCompartmentOverrides(compOverrides);
@@ -516,12 +522,16 @@ BNG_HOST_NOINLINE HostResponse handleSessionOpen(HostContext& ctx, JsonValue& re
             "session_open", "failed", "compile", "OVERRIDE_ERROR", ex.what(), prov));
     }
 
-    std::unique_ptr<bng::compile::Document> doc;
-    try {
-        doc = std::make_unique<bng::compile::Document>(*model);
-    } catch (const std::exception& ex) {
-        return makeJsonResponse(buildErrorJson(
-            "session_open", "failed", "compile", "COMPILE_ERROR", ex.what(), prov));
+    std::unique_ptr<bng::compile::Document> overriddenDoc;
+    const bng::compile::Document* doc = &executor->document();
+    if (!paramOverrides.empty() || !compOverrides.empty()) {
+        try {
+            overriddenDoc = std::make_unique<bng::compile::Document>(*model);
+            doc = overriddenDoc.get();
+        } catch (const std::exception& ex) {
+            return makeJsonResponse(buildErrorJson(
+                "session_open", "failed", "compile", "COMPILE_ERROR", ex.what(), prov));
+        }
     }
 
     const auto netCap = bng::compile::capabilitiesFor(
@@ -2044,8 +2054,10 @@ BNG_HOST_NOINLINE HostResponse handleSessionExportText(HostContext& ctx, const J
             if (!sess->executor->state().network.has_value()) {
                 throw std::runtime_error("Network generation did not produce a network");
             }
+            bng::io::NetWriterOptions netOpts;
+            netOpts.precompiled = &sess->executor->document().model();
             text = bng::io::NetWriter::writeToString(
-                sess->executor->model(), *sess->executor->state().network);
+                sess->executor->model(), *sess->executor->state().network, netOpts);
         } else if (format == "contactmap" || format == "regulatory" ||
                    format == "rinf" || format == "reaction_network" ||
                    format == "process") {

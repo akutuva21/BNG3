@@ -1925,10 +1925,18 @@ std::optional<double> NetWriter::computeUnitConversionFactor(
 std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRateParams(
     const ast::Model& model,
     const engine::GeneratedNetwork& network) {
-    std::unordered_map<std::string, DerivedRateInfo> derived;
-    int rateLawCounter = 1;
     const compile::CompiledModel compiledModel(model);
     const engine::ObservableProjection observableProjection(compiledModel);
+    return buildDerivedRateParams(model, network, compiledModel, observableProjection);
+}
+
+std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRateParams(
+    const ast::Model& model,
+    const engine::GeneratedNetwork& network,
+    const compile::CompiledModel& compiledModel,
+    const engine::ObservableProjection& observableProjection) {
+    std::unordered_map<std::string, DerivedRateInfo> derived;
+    int rateLawCounter = 1;
     auto evaluateObservableCountOnSpecies = [&](const std::string& obsName,
                                                 std::size_t speciesIdx) -> std::size_t {
         if (speciesIdx >= network.species.size()) return 0;
@@ -3308,7 +3316,10 @@ std::string NetWriter::writeToString(ast::Model& model, const engine::GeneratedN
 
 void NetWriter::write(std::ostream& out, ast::Model& model, const engine::GeneratedNetwork& network, const NetWriterOptions& writerOpts) {
     compile::requireNoNativeEvents(model, "NET export");
-    const compile::CompiledModel compiledModel(model);
+    std::optional<compile::CompiledModel> ownedCompiled;
+    const compile::CompiledModel& compiledModel = writerOpts.precompiled
+        ? *writerOpts.precompiled
+        : ownedCompiled.emplace(model);
     const engine::ObservableProjection projection(compiledModel);
 
     out << "# Created by bng_cpp\n";
@@ -3338,7 +3349,8 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
             << absoluteFluxReactionIndices << "\")\n";
     }
 
-    const auto derivedRateParams = NetWriter::buildDerivedRateParams(model, network);
+    const auto derivedRateParams = NetWriter::buildDerivedRateParams(
+        model, network, compiledModel, projection);
 
     std::unordered_map<std::string, std::string> delayParameterByExpression;
     std::vector<std::pair<std::string, ast::Expression>> delayParameters;
