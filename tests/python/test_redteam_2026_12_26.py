@@ -275,3 +275,153 @@ end model
     exact_each = 50.0 * (1.0 - np.exp(-2.0 * 0.6 * 2.0))
     assert df["P_t0"].iloc[-1] == pytest.approx(exact_each, rel=1e-4)
     assert df["P_t1"].iloc[-1] == pytest.approx(exact_each, rel=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# RT-2026-12-26-03: NFnext and NFcore pure species-level prefix transport
+#                   must fire once per complex (1*k), not N*k per molecule
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["nfnext", "nfcore"])
+@pytest.mark.parametrize(
+    "case_name,rule,seed,obs,n_mols_per_complex",
+    [
+        (
+            "3d_pure_transport_asym_dimer",
+            "@EC:A() -> @CP:A() k",
+            "@EC:A(b!1,c,s~0).A(b!1,c,s~1) 100",
+            "A_cp",
+            2,
+        ),
+        (
+            "3d_pure_transport_trimer",
+            "@EC:A() -> @CP:A() k",
+            "@EC:A(b!1,c,s~0).A(b!1,c!2,s~1).A(b,c!2,s~0) 100",
+            "A_cp",
+            3,
+        ),
+        (
+            "3d_pure_transport_sym_dimer_pattern",
+            "@EC:A(b!1).A(b!1) -> @CP:A(b!1).A(b!1) k",
+            "@EC:A(b!1,c,s~0).A(b!1,c,s~0) 100",
+            "A_cp",
+            2,
+        ),
+        (
+            "2d_pure_surf_transport_asym_dimer",
+            "@PM:R() -> @ENM:R() k MoveConnected",
+            "@PM:R(a!1,s~0).R(a!1,s~1) 100",
+            "R_enm",
+            2,
+        ),
+    ],
+)
+def test_nfnext_and_nfcore_pure_species_transport_fires_once_per_complex(
+    tmp_path: Path,
+    method: str,
+    case_name: str,
+    rule: str,
+    seed: str,
+    obs: str,
+    n_mols_per_complex: int,
+):
+    """Pure species-level prefix transport (@EC:A() -> @CP:A(), @PM:R() -> @ENM:R())
+    with no molecule-level edits must fire at 1*k per complex (matching BNG2.pl and
+    BNG3 NetGen/ODE/SSA), NOT N*k scaled by molecule copy count in the complex."""
+    bngl = f"""
+begin model
+begin parameters
+  V_ec 3.0
+  V_pm 2.0
+  V_cp 5.0
+  V_enm 1.0
+  V_en 0.5
+  k 0.6
+end parameters
+begin compartments
+  EC 3 V_ec
+  PM 2 V_pm EC
+  CP 3 V_cp PM
+  ENM 2 V_enm CP
+  EN 3 V_en ENM
+end compartments
+begin molecule types
+  A(b,c,s~0~1)
+  R(a,s~0~1)
+end molecule types
+begin seed species
+  {seed}
+end seed species
+begin observables
+  Molecules A_cp @CP:A()
+  Molecules R_enm @ENM:R()
+end observables
+begin reaction rules
+  {rule}
+end reaction rules
+end model
+"""
+    exact = 100.0 * n_mols_per_complex * (1.0 - np.exp(-0.6 * 2.0))
+    m_ode = _load_bngl(tmp_path, bngl, f"{case_name}_ode.bngl")
+    m_ode.generate_network()
+    ode_val = m_ode.simulate(method="ode", t_end=2.0, n_steps=4).to_dataframe()[obs].iloc[-1]
+    assert ode_val == pytest.approx(exact, rel=1e-4)
+
+    vals = []
+    for s in range(1, 21):
+        m = _load_bngl(tmp_path, bngl, f"{case_name}_{method}_{s}.bngl")
+        vals.append(
+            m.simulate(method=method, t_end=2.0, n_steps=4, seed=s).to_dataframe()[obs].iloc[-1]
+        )
+    mean = float(np.mean(vals))
+    se = float(np.std(vals) / np.sqrt(len(vals)))
+    tol = max(5.0 * se + 4.0, 0.08 * exact)
+    assert abs(mean - exact) <= tol, (
+        f"{method} {case_name}: mean={mean:.2f}±{se:.2f} vs exact(1*k)={exact:.2f}"
+    )
+
+
+@pytest.mark.parametrize("method", ["nfnext", "nfcore"])
+def test_nfnext_and_nfcore_species_transport_with_state_change_keeps_2x_rate(
+    tmp_path: Path, method: str
+):
+    """Control: when species-level prefix transport IS combined with a molecule-level
+    state change (@EC:A(s~0) -> @CP:A(s~1)), both NFnext and NFcore must keep 2*k rate."""
+    bngl = """
+begin model
+begin parameters
+  V_ec 3.0
+  V_pm 2.0
+  V_cp 5.0
+  k 0.6
+end parameters
+begin compartments
+  EC 3 V_ec
+  PM 2 V_pm EC
+  CP 3 V_cp PM
+end compartments
+begin molecule types
+  A(b,s~0~1)
+end molecule types
+begin seed species
+  @EC:A(b!1,s~0).A(b!1,s~0) 100
+end seed species
+begin observables
+  Molecules A_cp @CP:A()
+end observables
+begin reaction rules
+  @EC:A(s~0) -> @CP:A(s~1) k
+end reaction rules
+end model
+"""
+    exact = 200.0 * (1.0 - np.exp(-2.0 * 0.6 * 2.0))
+    vals = []
+    for s in range(1, 21):
+        m = _load_bngl(tmp_path, bngl, f"state_ctrl_{method}_{s}.bngl")
+        vals.append(
+            m.simulate(method=method, t_end=2.0, n_steps=4, seed=s).to_dataframe()["A_cp"].iloc[-1]
+        )
+    mean = float(np.mean(vals))
+    se = float(np.std(vals) / np.sqrt(len(vals)))
+    assert abs(mean - exact) <= max(5.0 * se + 4.0, 0.08 * exact)

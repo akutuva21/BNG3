@@ -2390,6 +2390,41 @@ void addDirection(const bng::compile::CompiledRule& rule,
         reactantMatchOnce.assign(direction.reactantPatterns.size(), true);
     }
     const bool explicitMatchOnce = anyPerPatternMatchOnce || matchOnce;
+    const auto isPureSpeciesPrefixTransportPattern = [&](std::size_t pi) -> bool {
+        if (source.compartments().empty() || pi >= direction.reactantPatterns.size()) {
+            return false;
+        }
+        const auto& reactPat = direction.reactantPatterns[pi];
+        if (!reactPat.compartmentIsPrefix() || !reactPat.compartmentId().has_value()) {
+            return false;
+        }
+        std::optional<std::size_t> targetProdPat;
+        std::size_t mappedCount = 0;
+        for (const auto& [prodRef, reactRef] : directionMoleculeMappings(rule, reverseDirection)) {
+            if (reactRef.patternIndex != pi) continue;
+            if (prodRef.patternIndex >= direction.productPatterns.size() ||
+                reactRef.moleculeIndex >= reactPat.molecules().size()) {
+                return false;
+            }
+            const auto& prodPat = direction.productPatterns[prodRef.patternIndex];
+            if (prodRef.moleculeIndex >= prodPat.molecules().size()) return false;
+            if (!prodPat.compartmentIsPrefix() || !prodPat.compartmentId().has_value() ||
+                *prodPat.compartmentId() == *reactPat.compartmentId()) {
+                return false;
+            }
+            if (targetProdPat.has_value() && *targetProdPat != prodRef.patternIndex) {
+                return false;
+            }
+            targetProdPat = prodRef.patternIndex;
+            const auto& reactMol = reactPat.molecules()[reactRef.moleculeIndex];
+            const auto& prodMol = prodPat.molecules()[prodRef.moleculeIndex];
+            if (!reactMol.compartment.empty() || !prodMol.compartment.empty()) {
+                return false;
+            }
+            ++mappedCount;
+        }
+        return targetProdPat.has_value() && mappedCount == reactPat.molecules().size();
+    };
     bool anyPureContextMatchOnce = false;
     for (std::size_t pi = 0; pi < direction.reactantPatterns.size(); ++pi) {
         if (reactantMatchOnce[pi]) continue;
@@ -2408,8 +2443,12 @@ void addDirection(const bng::compile::CompiledRule& rule,
             }
         }
         if (hasPopulationNode) continue;
+        const bool pureSpeciesTransport = isPureSpeciesPrefixTransportPattern(pi);
         bool hasActionInPattern = false;
         for (const auto& act : loweredActions) {
+            if (pureSpeciesTransport && act.kind == ActionKind::SetCompartment) {
+                continue;
+            }
             if (act.target_node >= start && act.target_node < end) {
                 hasActionInPattern = true;
                 break;

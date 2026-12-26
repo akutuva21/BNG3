@@ -3573,6 +3573,110 @@ bool sitesSymmetricForIntraBond(const CompiledRuleDirection& direction,
            siteA->bondKind == siteB->bondKind;
 }
 
+bool isPureSpeciesLevelPrefixTransport(
+    const CompiledModel& model,
+    const CompiledRuleDirection& direction,
+    const MoleculeMap& moleculeMappings,
+    const SiteMap* siteMappings,
+    std::size_t patIdx) {
+    if (patIdx >= direction.reactantPatterns.size()) return false;
+    const auto& reactPat = direction.reactantPatterns[patIdx];
+    if (!reactPat.compartmentIsPrefix() || reactPat.compartment().empty()) return false;
+    for (const auto& mol : reactPat.molecules()) {
+        if (mol.moleculeTypeId.has_value()) {
+            const auto* mt = model.moleculeType(*mol.moleculeTypeId);
+            if (mt != nullptr && mt->population) return false;
+        }
+    }
+    for (const auto& scope : direction.localScopes) {
+        if (scope.side == PatternSide::Reactant && scope.patternIndex == patIdx) {
+            return false;
+        }
+    }
+    for (const auto& mut : direction.mutations) {
+        switch (mut.kind) {
+            case MutationKind::ChangeState:
+                if (mut.source.side == PatternSide::Reactant &&
+                    mut.source.patternIndex == patIdx) {
+                    return false;
+                }
+                break;
+            case MutationKind::AddBond:
+            case MutationKind::DeleteBond:
+                if ((mut.source.side == PatternSide::Reactant &&
+                     mut.source.patternIndex == patIdx) ||
+                    (mut.partner.side == PatternSide::Reactant &&
+                     mut.partner.patternIndex == patIdx)) {
+                    return false;
+                }
+                break;
+            case MutationKind::DeleteMolecule:
+                if (mut.molecule.side == PatternSide::Reactant &&
+                    mut.molecule.patternIndex == patIdx) {
+                    return false;
+                }
+                break;
+            case MutationKind::AddMolecule:
+                break;
+        }
+    }
+    if (siteMappings != nullptr) {
+        std::set<PatternMoleculeRef, MoleculeRefLess> addedProdMols;
+        for (const auto& mut : direction.mutations) {
+            if (mut.kind == MutationKind::AddMolecule &&
+                mut.molecule.side == PatternSide::Product) {
+                addedProdMols.insert(mut.molecule);
+            }
+        }
+        if (!addedProdMols.empty()) {
+            for (const auto& [_, endpoints] :
+                 patternBondGroups(direction.productPatterns, PatternSide::Product)) {
+                if (endpoints.size() != 2) continue;
+                const bool aAdded = addedProdMols.count(PatternMoleculeRef{
+                    PatternSide::Product, endpoints[0].ref.patternIndex,
+                    endpoints[0].ref.moleculeIndex}) != 0;
+                const bool bAdded = addedProdMols.count(PatternMoleculeRef{
+                    PatternSide::Product, endpoints[1].ref.patternIndex,
+                    endpoints[1].ref.moleculeIndex}) != 0;
+                if (aAdded == bAdded) continue;
+                const auto& existingProd = aAdded ? endpoints[1].ref : endpoints[0].ref;
+                const auto sit = siteMappings->find(existingProd);
+                if (sit != siteMappings->end() &&
+                    sit->second.side == PatternSide::Reactant &&
+                    sit->second.patternIndex == patIdx) {
+                    return false;
+                }
+            }
+        }
+    }
+    std::optional<std::size_t> targetProdPat;
+    std::size_t mappedCount = 0;
+    for (const auto& [prodRef, reactRef] : moleculeMappings) {
+        if (reactRef.patternIndex != patIdx) continue;
+        if (prodRef.patternIndex >= direction.productPatterns.size() ||
+            reactRef.moleculeIndex >= reactPat.molecules().size()) {
+            return false;
+        }
+        const auto& prodPat = direction.productPatterns[prodRef.patternIndex];
+        if (prodRef.moleculeIndex >= prodPat.molecules().size()) return false;
+        if (!prodPat.compartmentIsPrefix() || prodPat.compartment().empty() ||
+            prodPat.compartment() == reactPat.compartment()) {
+            return false;
+        }
+        if (targetProdPat.has_value() && *targetProdPat != prodRef.patternIndex) {
+            return false;
+        }
+        targetProdPat = prodRef.patternIndex;
+        const auto& reactMol = reactPat.molecules()[reactRef.moleculeIndex];
+        const auto& prodMol = prodPat.molecules()[prodRef.moleculeIndex];
+        if (!reactMol.compartment.empty() || !prodMol.compartment.empty()) {
+            return false;
+        }
+        ++mappedCount;
+    }
+    return targetProdPat.has_value() && mappedCount == reactPat.molecules().size();
+}
+
 double withinPatternSymmetryFactor(
     const CompiledModel& model,
     const CompiledRule& rule,
@@ -3639,6 +3743,9 @@ double withinPatternSymmetryFactor(
     for (std::size_t p = 0; p < direction.reactantPatterns.size(); ++p) {
         if (isWholeSpeciesDeleted(p)) continue;
         if (direction.isReactantMatchOnce(p, ruleMatchOnce)) continue;
+        if (isPureSpeciesLevelPrefixTransport(model, direction, moleculeMappings, &siteMappings, p)) {
+            continue;
+        }
         const auto& pattern = direction.reactantPatterns[p];
         const auto& mols = pattern.molecules();
         const std::size_t nMols = mols.size();
@@ -4390,7 +4497,9 @@ SymmetricCompiledExpansionResult addSymmetricCompiledDirection(
         reaction->setTotalRateFlag(hasModifier(rule, ModifierKind::TotalRate));
         const bool ruleMatchOnce = hasModifier(rule, ModifierKind::MatchOnce);
         for (std::size_t index = 0; index < roots.size(); ++index) {
-            if (direction.isReactantMatchOnce(index, ruleMatchOnce)) {
+            if (direction.isReactantMatchOnce(index, ruleMatchOnce) ||
+                isPureSpeciesLevelPrefixTransport(
+                    model, direction, moleculeMappings, nullptr, index)) {
                 reaction->setMatchOnce(static_cast<unsigned int>(index), true);
             }
         }
@@ -4827,7 +4936,9 @@ bool lowerDirection(const CompiledModel& model,
     reaction->setTotalRateFlag(hasModifier(rule, ModifierKind::TotalRate));
     const bool ruleMatchOnce = hasModifier(rule, ModifierKind::MatchOnce);
     for (std::size_t index = 0; index < roots.size(); ++index) {
-        if (direction.isReactantMatchOnce(index, ruleMatchOnce)) {
+        if (direction.isReactantMatchOnce(index, ruleMatchOnce) ||
+            isPureSpeciesLevelPrefixTransport(
+                model, direction, moleculeMappings, &siteMappings, index)) {
             reaction->setMatchOnce(static_cast<unsigned int>(index), true);
         }
     }
