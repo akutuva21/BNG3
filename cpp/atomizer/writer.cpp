@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iomanip>
 #include <limits>
@@ -1057,8 +1058,12 @@ bool add_seed_symbol(std::unordered_map<std::string, double>& symbols,
         return false;
     }
     std::string text(name);
-    symbols[text] = value;
-    symbols[standardize_name(text)] = value;
+    std::string std_name = standardize_name(text);
+    const bool same = (std_name == text);
+    symbols[std::move(text)] = value;
+    if (!same) {
+        symbols[std::move(std_name)] = value;
+    }
     return true;
 }
 
@@ -1070,10 +1075,71 @@ bool set_seed_symbol_if_changed(std::unordered_map<std::string, double>& symbols
     }
     std::string text(name);
     std::string std_name = standardize_name(text);
-    bool changed = (symbols.find(text) == symbols.end() || symbols[text] != value) ||
-                   (symbols.find(std_name) == symbols.end() || symbols[std_name] != value);
-    add_seed_symbol(symbols, text, value);
+    const bool same = (std_name == text);
+    auto it1 = symbols.find(text);
+    bool changed = (it1 == symbols.end() || it1->second != value);
+    if (!same) {
+        auto it2 = symbols.find(std_name);
+        changed = changed || (it2 == symbols.end() || it2->second != value);
+        symbols[std::move(std_name)] = value;
+    }
+    symbols[std::move(text)] = value;
     return changed;
+}
+
+bool is_plain_numeric_literal(std::string_view s) noexcept {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+        s.remove_suffix(1);
+    }
+    if (s.empty()) return false;
+    std::size_t i = 0;
+    if (s[i] == '+' || s[i] == '-') ++i;
+    bool has_digit = false;
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+        has_digit = true;
+        ++i;
+    }
+    if (i < s.size() && s[i] == '.') {
+        ++i;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+            has_digit = true;
+            ++i;
+        }
+    }
+    if (!has_digit) return false;
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+        bool has_exp_digit = false;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+            has_exp_digit = true;
+            ++i;
+        }
+        if (!has_exp_digit) return false;
+    }
+    return i == s.size();
+}
+
+std::optional<double> parse_plain_numeric_literal(std::string_view s) noexcept {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+        s.remove_suffix(1);
+    }
+    if (s.empty() || s.size() >= 64) return std::nullopt;
+    char buf[64];
+    std::memcpy(buf, s.data(), s.size());
+    buf[s.size()] = '\0';
+    char* end = nullptr;
+    const double val = std::strtod(buf, &end);
+    if (end == buf + s.size() && std::isfinite(val)) {
+        return val;
+    }
+    return std::nullopt;
 }
 
 // Resolve a single residual a*q + b at t=0. Its coefficients may change
@@ -1124,7 +1190,53 @@ std::optional<AffineSeed> affine_seed(
     }
 }
 
-std::string prepare_seed_expression(std::string_view expression, const SBMLModel& model) {
+struct SeedPrepCache {
+    std::set<std::string> defined;
+    std::vector<std::tuple<std::string, std::string, const SBMLReaction*>> reactions;
+};
+
+SeedPrepCache build_seed_prep_cache(const SBMLModel& model) {
+    SeedPrepCache c;
+    if (model.reactions.empty()) {
+        return c;
+    }
+    for (const auto& [k, _] : model.parameters) {
+        c.defined.insert(k);
+        std::string s = standardize_name(k);
+        if (s != k) c.defined.insert(std::move(s));
+    }
+    for (const auto& [k, _] : model.species) {
+        c.defined.insert(k);
+        std::string s = standardize_name(k);
+        if (s != k) c.defined.insert(std::move(s));
+    }
+    for (const auto& [k, _] : model.compartments) {
+        c.defined.insert(k);
+        std::string s = standardize_name(k);
+        if (s != k) c.defined.insert(std::move(s));
+    }
+    for (const auto& [k, _] : model.function_definitions) {
+        c.defined.insert(k);
+        std::string s = standardize_name(k);
+        if (s != k) c.defined.insert(std::move(s));
+    }
+    c.reactions.reserve(model.reactions.size());
+    for (const auto& [rxn_id, rxn] : model.reactions) {
+        std::string std_id = standardize_name(rxn_id);
+        if (c.defined.count(rxn_id) > 0 || c.defined.count(std_id) > 0) {
+            continue;
+        }
+        c.reactions.emplace_back(rxn_id, std::move(std_id), &rxn);
+    }
+    return c;
+}
+
+std::string prepare_seed_expression(std::string_view expression,
+                                    const SBMLModel& model,
+                                    const SeedPrepCache* prep_cache = nullptr) {
+    if (is_plain_numeric_literal(expression)) {
+        return std::string(expression);
+    }
     std::string result(expression);
     if (trim_copy(result).empty()) {
         return result;
@@ -1135,22 +1247,13 @@ std::string prepare_seed_expression(std::string_view expression, const SBMLModel
     if (model.reactions.empty()) {
         return result;
     }
-    std::set<std::string> defined;
-    for (const auto& [k, _] : model.parameters) {
-        defined.insert(k);
-        defined.insert(standardize_name(k));
+    std::optional<SeedPrepCache> local_cache;
+    if (prep_cache == nullptr) {
+        local_cache.emplace(build_seed_prep_cache(model));
+        prep_cache = &(*local_cache);
     }
-    for (const auto& [k, _] : model.species) {
-        defined.insert(k);
-        defined.insert(standardize_name(k));
-    }
-    for (const auto& [k, _] : model.compartments) {
-        defined.insert(k);
-        defined.insert(standardize_name(k));
-    }
-    for (const auto& [k, _] : model.function_definitions) {
-        defined.insert(k);
-        defined.insert(standardize_name(k));
+    if (prep_cache->reactions.empty()) {
+        return result;
     }
     std::set<std::string> handled;
     for (std::size_t iter = 0; iter <= model.reactions.size(); ++iter) {
@@ -1159,17 +1262,15 @@ std::string prepare_seed_expression(std::string_view expression, const SBMLModel
             present.insert(tok);
         }
         bool changed = false;
-        for (const auto& [rxn_id, rxn] : model.reactions) {
-            std::string std_id = standardize_name(rxn_id);
-            if (handled.count(rxn_id) > 0 || defined.count(rxn_id) > 0 ||
-                defined.count(std_id) > 0) {
+        for (const auto& [rxn_id, std_id, rxn_ptr] : prep_cache->reactions) {
+            if (handled.count(rxn_id) > 0) {
                 continue;
             }
             if (present.count(rxn_id) == 0 && present.count(std_id) == 0) {
                 continue;
             }
             handled.insert(rxn_id);
-            std::string flux = reaction_flux_math(rxn, model, rxn_id, true);
+            std::string flux = reaction_flux_math(*rxn_ptr, model, rxn_id, true);
             if (trim_copy(flux).empty()) {
                 continue;
             }
@@ -1194,30 +1295,39 @@ std::optional<double> substitute_seed_symbols(
     std::string_view expression,
     const std::unordered_map<std::string, double>& symbols,
     const std::set<std::string>& protected_names) {
+    if (is_plain_numeric_literal(expression)) {
+        if (auto direct = parse_plain_numeric_literal(expression); direct.has_value()) {
+            return direct;
+        }
+    }
     std::string result = convert_math_expression(expression, protected_names);
+    if (is_plain_numeric_literal(result)) {
+        if (auto direct = parse_plain_numeric_literal(result); direct.has_value()) {
+            return direct;
+        }
+    }
     if (!symbols.empty() && !result.empty()) {
         std::unordered_map<std::string, std::string> formatted;
-        formatted.reserve(symbols.size());
-        for (const auto& [sym, val] : symbols) {
-            formatted.emplace(sym, format_number(val));
-        }
         for (int pass = 0; pass < 8; ++pass) {
-            std::vector<std::string> present;
-            for (const auto& [sym, _] : formatted) {
+            std::vector<const std::string*> present;
+            for (const auto& [sym, val] : symbols) {
                 if (!sym.empty() && result.find(sym) != std::string::npos) {
-                    present.push_back(sym);
+                    present.push_back(&sym);
+                    if (formatted.find(sym) == formatted.end()) {
+                        formatted.emplace(sym, format_number(val));
+                    }
                 }
             }
             if (present.empty()) break;
             std::sort(present.begin(), present.end(),
-                      [](const std::string& a, const std::string& b) {
-                          if (a.size() != b.size()) return a.size() > b.size();
-                          return a < b;
+                      [](const std::string* a, const std::string* b) {
+                          if (a->size() != b->size()) return a->size() > b->size();
+                          return *a < *b;
                       });
             // Group by first character for fast lookup in O(|result|)
             std::unordered_map<char, std::vector<const std::string*>> by_first;
-            for (const auto& sym : present) {
-                by_first[sym[0]].push_back(&sym);
+            for (const std::string* sym_ptr : present) {
+                by_first[(*sym_ptr)[0]].push_back(sym_ptr);
             }
             std::string next_out;
             next_out.reserve(result.size());
@@ -2846,11 +2956,63 @@ _seed_symbol_values(const SBMLModel& model,
         add_seed_symbol(symbols, ref_id, *val_opt);
     }
 
-    auto resolved_values = [&]() {
-        std::unordered_map<std::string, double> merged = symbols;
-        for (const auto& [k, v] : rule_values) merged[k] = v;
-        for (const auto& [k, v] : ia_values) merged[k] = v;
-        return merged;
+    std::unordered_map<std::string, double> merged = symbols;
+    auto add_base_symbol = [&](std::string_view name, double value) -> bool {
+        if (!std::isfinite(value) || name.empty()) return false;
+        std::string text(name);
+        std::string std_name = standardize_name(text);
+        const bool same = (std_name == text);
+        if (rule_values.find(text) == rule_values.end() &&
+            ia_values.find(text) == ia_values.end()) {
+            merged[text] = value;
+        }
+        symbols[std::move(text)] = value;
+        if (!same) {
+            if (rule_values.find(std_name) == rule_values.end() &&
+                ia_values.find(std_name) == ia_values.end()) {
+                merged[std_name] = value;
+            }
+            symbols[std::move(std_name)] = value;
+        }
+        return true;
+    };
+    auto set_rule_symbol = [&](std::string_view name, double value) -> bool {
+        if (!std::isfinite(value) || name.empty()) return false;
+        std::string text(name);
+        std::string std_name = standardize_name(text);
+        const bool same = (std_name == text);
+        auto it1 = rule_values.find(text);
+        bool changed = (it1 == rule_values.end() || it1->second != value);
+        if (ia_values.find(text) == ia_values.end()) {
+            merged[text] = value;
+        }
+        rule_values[std::move(text)] = value;
+        if (!same) {
+            auto it2 = rule_values.find(std_name);
+            changed = changed || (it2 == rule_values.end() || it2->second != value);
+            if (ia_values.find(std_name) == ia_values.end()) {
+                merged[std_name] = value;
+            }
+            rule_values[std::move(std_name)] = value;
+        }
+        return changed;
+    };
+    auto set_ia_symbol = [&](std::string_view name, double value) -> bool {
+        if (!std::isfinite(value) || name.empty()) return false;
+        std::string text(name);
+        std::string std_name = standardize_name(text);
+        const bool same = (std_name == text);
+        auto it1 = ia_values.find(text);
+        bool changed = (it1 == ia_values.end() || it1->second != value);
+        merged[text] = value;
+        ia_values[std::move(text)] = value;
+        if (!same) {
+            auto it2 = ia_values.find(std_name);
+            changed = changed || (it2 == ia_values.end() || it2->second != value);
+            merged[std_name] = value;
+            ia_values[std::move(std_name)] = value;
+        }
+        return changed;
     };
 
     auto has_known_initial_quantity = [&](const SBMLSpecies& sp) -> bool {
@@ -2858,25 +3020,36 @@ _seed_symbol_values(const SBMLModel& model,
             sp.initial_concentration_set.value_or(false)) {
             return true;
         }
-        for (const auto& ia : model.initial_assignments) {
-            if (ia.symbol == sp.id) return true;
-        }
-        return false;
+        return initial_assignment_symbols.count(sp.id) > 0;
     };
 
     std::unordered_map<std::string, std::string> compartment_names;
     for (const auto& [cid, _] : model.compartments) {
         compartment_names[cid] = standardize_name(cid);
     }
-    auto set_compartment_size = [&](std::unordered_map<std::string, double>& values,
-                                    const std::string& identifier,
-                                    double value) -> bool {
+    auto set_rule_compartment_size = [&](const std::string& identifier, double value) -> bool {
         auto it = compartment_names.find(identifier);
         if (it == compartment_names.end()) return false;
-        return set_seed_symbol_if_changed(values, "__compartment_" + it->second + "__", value);
+        return set_rule_symbol("__compartment_" + it->second + "__", value);
+    };
+    auto set_ia_compartment_size = [&](const std::string& identifier, double value) -> bool {
+        auto it = compartment_names.find(identifier);
+        if (it == compartment_names.end()) return false;
+        return set_ia_symbol("__compartment_" + it->second + "__", value);
     };
 
     std::set<std::string> protected_names = _protected_math_names(model);
+    std::optional<SeedPrepCache> prep_cache;
+    auto prep_expr = [&](std::string_view expr) -> std::string {
+        if (is_plain_numeric_literal(expr)) {
+            return std::string(expr);
+        }
+        if (!prep_cache.has_value() && !model.reactions.empty()) {
+            prep_cache.emplace(build_seed_prep_cache(model));
+        }
+        return prepare_seed_expression(expr, model, prep_cache ? &(*prep_cache) : nullptr);
+    };
+
     for (int iter = 0; iter < 12; ++iter) {
         bool changed = false;
         for (const auto& [fid, fn] : model.function_definitions) {
@@ -2886,11 +3059,10 @@ _seed_symbol_values(const SBMLModel& model,
                 symbols.count(cand2) > 0 || symbols.count(standardize_name(cand2)) > 0) {
                 continue;
             }
-            auto val = substitute_seed_symbols(
-                prepare_seed_expression(fn.math, model), resolved_values(), protected_names);
+            auto val = substitute_seed_symbols(prep_expr(fn.math), merged, protected_names);
             if (val.has_value()) {
-                changed = add_seed_symbol(symbols, fid, *val) || changed;
-                changed = add_seed_symbol(symbols, cand2, *val) || changed;
+                changed = add_base_symbol(fid, *val) || changed;
+                changed = add_base_symbol(cand2, *val) || changed;
             }
         }
         for (const auto& rule : model.rules) {
@@ -2898,25 +3070,22 @@ _seed_symbol_values(const SBMLModel& model,
                 continue;
             }
             const std::string& variable = *rule.variable;
-            auto val = substitute_seed_symbols(
-                prepare_seed_expression(rule.math, model), resolved_values(), protected_names);
+            auto val = substitute_seed_symbols(prep_expr(rule.math), merged, protected_names);
             if (!val.has_value()) continue;
-            changed = set_seed_symbol_if_changed(rule_values, variable, *val) || changed;
-            changed = set_compartment_size(rule_values, variable, *val) || changed;
+            changed = set_rule_symbol(variable, *val) || changed;
+            changed = set_rule_compartment_size(variable, *val) || changed;
         }
         for (const auto& ia : model.initial_assignments) {
-            auto val = substitute_seed_symbols(
-                prepare_seed_expression(ia.math, model), resolved_values(), protected_names);
+            auto val = substitute_seed_symbols(prep_expr(ia.math), merged, protected_names);
             if (!val.has_value()) continue;
-            changed = set_seed_symbol_if_changed(ia_values, ia.symbol, *val) || changed;
-            changed = set_compartment_size(ia_values, ia.symbol, *val) || changed;
+            changed = set_ia_symbol(ia.symbol, *val) || changed;
+            changed = set_ia_compartment_size(ia.symbol, *val) || changed;
         }
         for (const auto& seed : seed_species) {
             const std::string& identifier = seed.sbml_id;
-            auto values = resolved_values();
             auto sit = model.species.find(identifier);
             std::string norm_id = standardize_name(identifier);
-            if (values.count(identifier) > 0 || values.count(norm_id) > 0 ||
+            if (merged.count(identifier) > 0 || merged.count(norm_id) > 0 ||
                 overridden_t0_keys.count(norm_id) > 0 ||
                 (sit != model.species.end() && !sit->second.constant &&
                  alg_symbol_keys.count(norm_id) > 0)) {
@@ -2926,7 +3095,7 @@ _seed_symbol_values(const SBMLModel& model,
                 continue;
             }
             auto val = substitute_seed_symbols(
-                prepare_seed_expression(seed.concentration, model), values, protected_names);
+                prep_expr(seed.concentration), merged, protected_names);
             if (!val.has_value()) continue;
             const SBMLSpecies* species = (sit != model.species.end()) ? &sit->second : nullptr;
             std::string comp_id = species ? species->compartment : "";
@@ -2939,8 +3108,12 @@ _seed_symbol_values(const SBMLModel& model,
             double size = comp && std::isfinite(comp->size) ? comp->size : 0.0;
             bool has_size = comp && std::isfinite(comp->size);
             if (!comp_id.empty()) {
-                auto rit = values.find("__compartment_" + standardize_name(comp_id) + "__");
-                if (rit != values.end() && rit->second != 0.0) {
+                auto cnIt = compartment_names.find(comp_id);
+                const std::string comp_key = "__compartment_" +
+                    ((cnIt != compartment_names.end()) ? cnIt->second : standardize_name(comp_id)) +
+                    "__";
+                auto rit = merged.find(comp_key);
+                if (rit != merged.end() && rit->second != 0.0) {
                     size = rit->second;
                     has_size = true;
                 }
@@ -2949,23 +3122,23 @@ _seed_symbol_values(const SBMLModel& model,
             bool is_conc_species = species != nullptr && !species->has_only_substance_units &&
                                    dims != 0.0 && has_size && size != 0.0;
             double symbol_val = is_conc_species ? (*val / size) : *val;
-            changed = add_seed_symbol(symbols, identifier, symbol_val) || changed;
+            changed = add_base_symbol(identifier, symbol_val) || changed;
             if (has_size && size != 0.0) {
-                add_seed_symbol(symbols, "_c_" + standardize_name(identifier), *val / size);
+                add_base_symbol("_c_" + norm_id, *val / size);
             }
         }
         if (residual) {
-            auto form = affine_seed(residual, target, resolved_values());
+            auto form = affine_seed(residual, target, merged);
             if (form && std::isfinite(form->slope) && form->slope != 0) {
                 double seed = -form->offset / form->slope;
                 if (std::isfinite(seed)) {
-                    changed = set_seed_symbol_if_changed(rule_values, target, seed) || changed;
+                    changed = set_rule_symbol(target, seed) || changed;
                 }
             }
         }
         if (!changed) break;
     }
-    return {resolved_values(), std::move(ia_values)};
+    return {std::move(merged), std::move(ia_values)};
 }
 
 WriteSeedSpeciesResult write_seed_species(
