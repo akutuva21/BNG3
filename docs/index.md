@@ -19,6 +19,7 @@ Welcome to the BioNetGen 3 (BNG3) documentation. BNG3 unifies the BioNetGen rule
 - [Migration Guide](migration_guide.md) — Moving from BNG2 and PyBioNetGen with tested before/after recipes and a lab checklist
 - [Detailed BNG2 & PyBioNetGen Change Reference](bng2_migration_reference.md) — Searchable family-by-family reference of changes in CLI, syntax, actions, solvers, seeds, outputs, and Python APIs
 - [CLI Reference](cli_reference.md) — All `bionetgen` subcommands, standalone `bng_cpp` / `NFsim` binaries, and environment variables
+- [MCP Server](mcp-server.md) — Native Python Model Context Protocol server (`bionetgen mcp`), tool profiles, RuleHub resources, and interactive MCP Apps
 - [Python API Reference](api_reference.md) — Module exports, `BioNetGenModel`, `SimResult`, scans, sensitivities, CRN export, BNGIR, and `ModelBuilder`
 - [SBML Atomizer Limitations](ATOMIZER_LIMITATIONS.md) — Generated scope record of SBML Test Suite constructs refused by the Atomizer vs. harness measurement limits
 - [Physical Units](BNG3_UNITS.md) — Unit declarations, dimensional checking, and compartment/NFsim unit conventions
