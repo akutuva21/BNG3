@@ -7,8 +7,6 @@
 
 #include "../../cpp/ast/MacroBNGModel.hpp"
 #include "../../cpp/engine/NetworkGenerator.hpp"
-// Include implementation to exercise evaluateRateString in anonymous namespace.
-#include "../../cpp/engine/NetworkGenerator.cpp"
 #include "../../cpp/ast/SpeciesList.hpp"
 #include "../../cpp/io/BnglWriter.hpp"
 #include "../../cpp/io/LatexWriter.hpp"

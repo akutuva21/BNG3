@@ -23,6 +23,26 @@
 
 namespace bng::engine {
 
+bool parseBooleanLike(std::string text) {
+    text.erase(std::remove_if(text.begin(), text.end(), [](unsigned char c) {
+        return std::isspace(c) != 0;
+    }), text.end());
+    if (text.size() >= 2 && ((text.front() == '"' && text.back() == '"') || (text.front() == '\'' && text.back() == '\''))) {
+        text = text.substr(1, text.size() - 2);
+    }
+    const auto caseInsensitiveEqual = [](const std::string& value, std::string_view expected) {
+        if (value.size() != expected.size()) return false;
+        return std::equal(value.begin(), value.end(), expected.begin(), [](char lhs, char rhs) {
+            return std::tolower(static_cast<unsigned char>(lhs)) ==
+                   std::tolower(static_cast<unsigned char>(rhs));
+        });
+    };
+    return caseInsensitiveEqual(text, "1") ||
+           caseInsensitiveEqual(text, "true") ||
+           caseInsensitiveEqual(text, "yes") ||
+           caseInsensitiveEqual(text, "on");
+}
+
 namespace {
 
 std::size_t maxIterations(const compile::SimulationProtocol& protocol) {
@@ -61,26 +81,6 @@ compile::ProtocolAction::GenerateNetworkOptions::MaxStoichLimits parseMaxStoich(
         }
     }
     return {};
-}
-
-bool parseBooleanLike(std::string text) {
-    text.erase(std::remove_if(text.begin(), text.end(), [](unsigned char c) {
-        return std::isspace(c) != 0;
-    }), text.end());
-    if (text.size() >= 2 && ((text.front() == '"' && text.back() == '"') || (text.front() == '\'' && text.back() == '\''))) {
-        text = text.substr(1, text.size() - 2);
-    }
-    const auto caseInsensitiveEqual = [](const std::string& value, std::string_view expected) {
-        if (value.size() != expected.size()) return false;
-        return std::equal(value.begin(), value.end(), expected.begin(), [](char lhs, char rhs) {
-            return std::tolower(static_cast<unsigned char>(lhs)) ==
-                   std::tolower(static_cast<unsigned char>(rhs));
-        });
-    };
-    return caseInsensitiveEqual(text, "1") ||
-           caseInsensitiveEqual(text, "true") ||
-           caseInsensitiveEqual(text, "yes") ||
-           caseInsensitiveEqual(text, "on");
 }
 
 std::optional<double> parseMaxAgg(const compile::SimulationProtocol& protocol) {
