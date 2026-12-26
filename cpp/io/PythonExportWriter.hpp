@@ -4,9 +4,9 @@
 #include <string>
 #include <vector>
 #include "ast/Model.hpp"
-#include "engine/NetworkGenerator.hpp"
 
 namespace bng::compile { class CompiledModel; }
+namespace bng::engine { struct GeneratedNetwork; }
 
 namespace bng::io {
 

@@ -531,14 +531,14 @@ int main() {
                 const auto p = live[nextRand() % live.size()];
                 st.setCompartment(p, static_cast<CompartmentId>(nextRand() % 2));
             } else if (op == 4 || op == 5) {
-                const auto p1 = live[nextRand() % live.size()];
-                const auto p2 = live[nextRand() % live.size()];
-                if (p1 != p2) {
-                    const auto sc1 = m.molecule_types[st.type(p1)].sites.size();
-                    const auto sc2 = m.molecule_types[st.type(p2)].sites.size();
-                    const std::uint16_t s1 = (st.type(p1) == 0) ? 1 : static_cast<std::uint16_t>(nextRand() % sc1);
-                    const std::uint16_t s2 = (st.type(p2) == 0) ? 1 : static_cast<std::uint16_t>(nextRand() % sc2);
-                    if (!st.bound(p1, s1) && !st.bound(p2, s2)) st.bind(p1, s1, p2, s2);
+                const auto pa = live[nextRand() % live.size()];
+                const auto pb = live[nextRand() % live.size()];
+                if (pa != pb) {
+                    const auto sc1 = m.molecule_types[st.type(pa)].sites.size();
+                    const auto sc2 = m.molecule_types[st.type(pb)].sites.size();
+                    const std::uint16_t s1 = (st.type(pa) == 0) ? 1 : static_cast<std::uint16_t>(nextRand() % sc1);
+                    const std::uint16_t s2 = (st.type(pb) == 0) ? 1 : static_cast<std::uint16_t>(nextRand() % sc2);
+                    if (!st.bound(pa, s1) && !st.bound(pb, s2)) st.bind(pa, s1, pb, s2);
                 }
             } else {
                 const auto p = live[nextRand() % live.size()];

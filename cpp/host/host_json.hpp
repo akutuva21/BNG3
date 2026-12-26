@@ -1028,10 +1028,10 @@ private:
             }
             const std::size_t tokLen = pos_ - start;
             const char* tokBegin = s_.data() + start;
-            const char* tokEnd = tokBegin + tokLen;
             double v = 0.0;
 #if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
             {
+                const char* tokEnd = tokBegin + tokLen;
                 auto [ptr, ec] = std::from_chars(tokBegin, tokEnd, v);
                 if (ec == std::errc{} && ptr == tokEnd) {
                     out.setNumber(v);

@@ -9,14 +9,14 @@
 #include <vector>
 
 #include "ast/Expression.hpp"
-#include "ast/Model.hpp"
 #include "ast/ModelFunctionEvaluator.hpp"
-#include "NetworkGenerator.hpp"
-#include "OdeIntegrator.hpp"
 #include "engine/SsaFunctionalVm.hpp"
 
 namespace bng::engine {
 
+struct GeneratedNetwork;
+struct OdeOptions;
+struct OdeResult;
 class SsaSimulator;
 
 /**

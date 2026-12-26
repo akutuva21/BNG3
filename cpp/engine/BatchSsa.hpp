@@ -14,7 +14,6 @@
 namespace bng::ast { class Model; }
 #include <vector>
 #include <string>
-#include <memory>
 #include <cstdint>
 
 namespace bng::engine {

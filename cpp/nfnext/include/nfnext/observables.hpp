@@ -4,7 +4,6 @@
 #include "nfnext/dependency_dag.hpp"
 #include "nfnext/generic_state.hpp"
 
-#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>

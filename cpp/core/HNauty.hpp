@@ -38,7 +38,6 @@
 // Main entry: BNGcore::hnauty(adj, nodeColoring) -> permutation map
 
 #include <algorithm>
-#include <cmath>
 #include <map>
 #include <set>
 #include <string>

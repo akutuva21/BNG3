@@ -28,7 +28,7 @@ target_include_directories(test_energy_compiler_contracts PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_link_libraries(test_energy_compiler_contracts PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_compile bionetgen_core bng_parser)
+    Catch2::Catch2WithMain Catch2::Catch2 bionetgen_core bng_parser)
 catch_discover_tests(test_energy_compiler_contracts
     TEST_PREFIX "energy::"
     PROPERTIES LABELS "energy;compiler")
@@ -43,7 +43,7 @@ target_include_directories(test_energy_compiler_original PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_link_libraries(test_energy_compiler_original PRIVATE
-    Catch2::Catch2WithMain Catch2::Catch2 bng_compile bionetgen_core bng_parser)
+    Catch2::Catch2WithMain Catch2::Catch2 bionetgen_core bng_parser)
 catch_discover_tests(test_energy_compiler_original
     TEST_PREFIX "energy-original::"
     PROPERTIES LABELS "energy;compiler;source-original")

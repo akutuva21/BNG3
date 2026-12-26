@@ -1,4 +1,6 @@
 #include "PsaSimulator.hpp"
+#include "NetworkGenerator.hpp"
+#include "OdeIntegrator.hpp"
 #include "SsaSimulator.hpp"
 #include "DelayedSemanticsGuard.hpp"
 #include "ObservableProjection.hpp"

@@ -3813,42 +3813,6 @@ void addDirection(const bng::compile::CompiledRule& rule,
         // Per-EP required condition keys + coeff (logical AND — ETH-08).
         std::vector<std::tuple<int, int, std::vector<std::string>>> conditionalTerms;
 
-        // Helper: returns true if (molTypeId, siteIdx) can ever hold a bond in any
-        // seed species or rule product pattern. If a site can never be bound in the
-        // model, an Unbound constraint on it is tautologically true and needs no
-        // branch split.
-        auto siteCanEverBeBound = [&](std::size_t mtId, std::size_t sIdx) -> bool {
-            auto checkPattern = [&](const bng::compile::Pattern& pat) -> bool {
-                for (const auto& pm : pat.molecules()) {
-                    if (!pm.moleculeTypeId || pm.moleculeTypeId->value() != mtId) continue;
-                    for (const auto& ps : pm.sites) {
-                        if (!ps.componentType || ps.componentType->index != sIdx) continue;
-                        for (const auto& pb : patternBonds(ps)) {
-                            if (pb.kind == bng::compile::BondConstraintKind::Exact ||
-                                pb.kind == bng::compile::BondConstraintKind::Bound) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                return false;
-            };
-            for (const auto& sd : source.seeds()) {
-                if (checkPattern(sd.pattern)) return true;
-            }
-            for (const auto& r : source.rules()) {
-                for (const auto& pp : r.forward().productPatterns) {
-                    if (checkPattern(pp)) return true;
-                }
-                if (r.reverse()) {
-                    for (const auto& pp : r.reverse()->productPatterns) {
-                        if (checkPattern(pp)) return true;
-                    }
-                }
-            }
-            return false;
-        };
-
         for (std::size_t pi = 0; pi < source.energyFactors().size(); ++pi) {
             const auto& ep = source.energyFactors()[pi];
             const auto& mols = ep.pattern.molecules();
@@ -12890,11 +12854,11 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                     const TypeId type = created_types[node];
                     if (model.molecule_types.at(type).is_population) {
                         if (created_states.count(node)) refuse("stateful population products are not supported");
-                        const auto location = created_compartments.find(node);
+                        const auto locIt = created_compartments.find(node);
                         incrementPopulation(
-                            {type, location == created_compartments.end()
+                            {type, locIt == created_compartments.end()
                                        ? std::nullopt
-                                       : std::make_optional(location->second)},
+                                       : std::make_optional(locIt->second)},
                             1);
                         continue;
                     }
@@ -13012,11 +12976,11 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                     const TypeId type = created_types[node];
                     if (model.molecule_types.at(type).is_population) {
                         if (created_states.count(node)) refuse("stateful population products are not supported");
-                        const auto location = created_compartments.find(node);
+                        const auto locIt = created_compartments.find(node);
                         incrementPopulation(
-                            {type, location == created_compartments.end()
+                            {type, locIt == created_compartments.end()
                                        ? std::nullopt
-                                       : std::make_optional(location->second)},
+                                       : std::make_optional(locIt->second)},
                             1);
                         continue;
                     }
@@ -13072,7 +13036,8 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                         break;
                     }
                     case ActionKind::Unbind: {
-                        ParticleId a,b; std::uint16_t sa,sb;
+                        ParticleId a{}, b{};
+                        std::uint16_t sa = 0, sb = 0;
                         if (!resolveEndpoint(action.target_node, action.site, a, sa) ||
                             !resolveEndpoint(action.partner_node, action.partner_site, b, sb)) {
                             if (isPopReactant(action.target_node) || isPopReactant(action.partner_node))
@@ -13083,7 +13048,8 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                         break;
                     }
                     case ActionKind::Bind: {
-                        ParticleId a,b; std::uint16_t sa,sb;
+                        ParticleId a{}, b{};
+                        std::uint16_t sa = 0, sb = 0;
                         if (!resolveEndpoint(action.target_node, action.site, a, sa) ||
                             !resolveEndpoint(action.partner_node, action.partner_site, b, sb)) {
                             if (isPopReactant(action.target_node) || isPopReactant(action.partner_node))
@@ -13228,11 +13194,11 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                     const TypeId type = created_types[node];
                     if (model.molecule_types.at(type).is_population) {
                         if (created_states.count(node)) refuse("stateful population products are not supported");
-                        const auto location = created_compartments.find(node);
+                        const auto locIt = created_compartments.find(node);
                         incrementPopulation(
-                            {type, location == created_compartments.end()
+                            {type, locIt == created_compartments.end()
                                        ? std::nullopt
-                                       : std::make_optional(location->second)},
+                                       : std::make_optional(locIt->second)},
                             1);
                         continue;
                     }
@@ -13292,7 +13258,8 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                         break;
                     }
                     case ActionKind::Unbind: {
-                        ParticleId a,b; std::uint16_t sa,sb;
+                        ParticleId a{}, b{};
+                        std::uint16_t sa = 0, sb = 0;
                         if (!resolveEndpoint(action.target_node, action.site, a, sa) ||
                             !resolveEndpoint(action.partner_node, action.partner_site, b, sb)) {
                             refuse("invalid endpoints for Unbind in lumped-population rule");
@@ -13301,7 +13268,8 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                         break;
                     }
                     case ActionKind::Bind: {
-                        ParticleId a,b; std::uint16_t sa,sb;
+                        ParticleId a{}, b{};
+                        std::uint16_t sa = 0, sb = 0;
                         if (!resolveEndpoint(action.target_node, action.site, a, sa) ||
                             !resolveEndpoint(action.partner_node, action.partner_site, b, sb)) {
                             refuse("invalid endpoints for Bind in lumped-population rule");
