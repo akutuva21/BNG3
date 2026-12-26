@@ -3255,17 +3255,6 @@ void MoleculeType::updateConnectedRxnMembership(
 int MoleculeType::getRxnIndex(ReactionClass * rxn, int rxnPosition)
 {
 	return system->getRxnIndex(rxn->getRxnId(),rxnPosition);
-
-	//The old way!!  (that is slow if we have many rxns of course!)
-	int r=0;
-	for(rxnIter = reactions.begin(); rxnIter != reactions.end(); rxnIter++, r++ )
-	{
-		if((*rxnIter)==rxn)
-			if(reactionPositions.at(r) == rxnPosition)
-				return r;
-	}
-	cerr<<"Could not find this rxn: " << rxn->getName() << " in molecule Type: "<<name<<endl;
-	throw std::runtime_error("NFsim runtime error in NFcore/moleculeType.cpp:3259");
 }
 
 

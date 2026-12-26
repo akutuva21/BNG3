@@ -1024,12 +1024,11 @@ PatternGraph::computeFingerprint ( ) const
                             Node* partner = *partnerIter;
                             if ( partner == comp ) continue;
                             // Get partner's parent molecule (in-edge of partner component)
-                            for ( edge_const_iter_t pmIter = partner->edges_in_begin();
-                                  pmIter != partner->edges_in_end(); ++pmIter )
+                            edge_const_iter_t pmIter = partner->edges_in_begin();
+                            if ( pmIter != partner->edges_in_end() )
                             {
                                 sig += "!" + (*pmIter)->get_type().get_type_name()
                                      + "." + partner->get_type().get_type_name();
-                                break;
                             }
                         }
                     }

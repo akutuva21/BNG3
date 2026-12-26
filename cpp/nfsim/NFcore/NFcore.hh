@@ -480,16 +480,16 @@ namespace NFcore
 	class LocalFunctionException: public exception
 	{
 	public:
-		void setType1_Mol(vector <MoleculeType *>* type1_Mol){
-			this->type1_Mol = type1_Mol;
+		void setType1_Mol(vector <MoleculeType *>* molTypes){
+			this->type1_Mol = molTypes;
 		}
 
 		vector<MoleculeType*>* getType1_Mol() const{
 			return type1_Mol;
 		}
 
-		void setIndex(const int index){
-			this->index = index;
+		void setIndex(const int idx){
+			this->index = idx;
 		}
 
 		int getIndex() const{
@@ -678,8 +678,8 @@ namespace NFcore
 					const string& parameterName);
 			bool setCompartmentSize(const string& compartmentId, double size);
 			void updateCompartmentSizesFromParameters();
-			bool hasParameter(const string& name) const {
-				return paramMap.find(name) != paramMap.end();
+			bool hasParameter(const string& paramName) const {
+				return paramMap.find(paramName) != paramMap.end();
 			}
 
 			/* Energy-based BNG (eBNGL) support */
@@ -1134,7 +1134,7 @@ namespace NFcore
 			/* Turn on inference and use of connectivity
 			 * Arvind Rasi Subramaniam
 			 */
-			void useConnectivityFlag(bool connectivityFlag) {this->connectivityFlag = connectivityFlag;};
+			void useConnectivityFlag(bool flag) {this->connectivityFlag = flag;};
 			bool getConnectivityFlag() {return connectivityFlag;};
 
 			void setMaxCpuTime(double time) { max_cpu_time = time; };
@@ -2990,7 +2990,7 @@ namespace NFcore
 			virtual bool canThinToOncePerComplex() const { return true; }
 
 
-			void setRxnId(int rxnId) { this->rxnId = rxnId; };
+			void setRxnId(int id) { this->rxnId = id; };
 			int getRxnId() const { return rxnId; };
 
 

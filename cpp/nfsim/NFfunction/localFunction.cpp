@@ -435,10 +435,6 @@ double LocalFunction::getValue(Molecule *m, int scope)
 	} else {
 		throw std::runtime_error("Internal error in LocalFunction::getValue(): unknown scope");
 	}
-
-	cout<<"Internal error in LocalFunction::evaluateOn()! Trying to evaluate a function with unknown scope."<<endl;
-	return -1;
-
 }
 
 
