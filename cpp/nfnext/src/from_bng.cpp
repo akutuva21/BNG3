@@ -9826,6 +9826,35 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
     std::vector<std::pair<std::size_t, double>> scratchValidW;
     std::vector<std::size_t> scratchValidCis;
 
+    // Precompute whether every rule is a 1-node cached local Arrhenius or SingleNodePerMatch
+    // pure SetSiteState rule eligible for a zero-allocation per-match fast loop.
+    bool allRulesSingleNodePerMatch = !allRulesStaticInc && !hasDelays && constantSeeds.empty() &&
+                                      request.population_threshold == 0 && !hasAnyPopulationType &&
+                                      nExpandedRules > 0;
+    if (allRulesSingleNodePerMatch) {
+        for (std::size_t ri = 0; ri < nExpandedRules; ++ri) {
+            const auto& rule = model.expanded_rules[ri];
+            const bool isArrFast =
+                arrRuleSingleList[ri] != IncrementalRuleIndex::kNone &&
+                allEnergyPatternsCompiledSimple &&
+                rule.actions.size() == 1 &&
+                rule.actions[0].kind == ActionKind::SetSiteState &&
+                rule.created_compartment_inherit.empty();
+            const bool isLocalFast =
+                ruleIncPlans[ri].kind == RuleIncPlan::Kind::SingleNodePerMatch &&
+                (localRuleCacheMode[ri] == 1 || localRuleCacheMode[ri] == 2) &&
+                rule.created_compartment_inherit.empty() &&
+                !rule.actions.empty() &&
+                std::all_of(rule.actions.begin(), rule.actions.end(), [](const ActionIR& a) {
+                    return a.kind == ActionKind::SetSiteState && a.target_node == 0;
+                });
+            if (!isArrFast && !isLocalFast) {
+                allRulesSingleNodePerMatch = false;
+                break;
+            }
+        }
+    }
+
     if (allRulesStaticInc) {
         auto evalIncObsFast = [&](std::size_t defIdx) -> double {
             const auto& obsDef = observables[defIdx];
@@ -10211,6 +10240,583 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
                     if (state.liveCount() > request.max_particles) refuse("particle budget exhausted");
                 }
                 lastEventChangedTopo = (ruleChangesTopology[selected_rule] != 0);
+                ++output.event_count;
+                pending = false;
+            }
+            std::vector<double> row;
+            row.reserve(output.columns.size());
+            row.push_back(sample);
+            for (const auto& observable : observables) row.push_back(evaluateObservable(observable));
+            output.rows.push_back(std::move(row));
+        }
+    } else if (allRulesSingleNodePerMatch) {
+        // Precompile flat per-rule Arrhenius energy checks (eliminating vector chasing,
+        // Embedding construction, and per-call metadata scans in the hot loop).
+        struct CompactArrSideTerm {
+            bool isSingleNode{false};
+            bool fastBondPair{false};
+            bool fastPartnerHasState{false};
+            TypeId partnerType{0};
+            std::uint16_t selfBondSite{0};
+            std::uint16_t partnerBondSite{0};
+            std::uint16_t fastPartnerSite{0};
+            std::int32_t fastSelfState{0};
+            std::int32_t fastPartnerState{0};
+            IncrementalRuleIndex::CompactNodeMatcher selfMatcher;
+            IncrementalRuleIndex::CompactNodeMatcher partnerMatcher;
+            const PatternIR::Node* selfFallback{nullptr};
+            const PatternIR::Node* partnerFallback{nullptr};
+            double unitEnergy{0.0};
+        };
+        struct CompactArrRulePlan {
+            bool active{false};
+            std::uint32_t listId{IncrementalRuleIndex::kNone};
+            std::uint16_t actSite{0};
+            std::int32_t newVal{0};
+            double phiEff{0.0};
+            double baseExp{0.0};
+            double invDiv{1.0};
+            std::vector<CompactArrSideTerm> terms;
+        };
+        std::vector<CompactArrRulePlan> compactArrPlans(nExpandedRules);
+        for (std::size_t ri = 0; ri < nExpandedRules; ++ri) {
+            if (arrRuleSingleList[ri] == IncrementalRuleIndex::kNone) continue;
+            const auto& rule = model.expanded_rules[ri];
+            const auto& act = rule.actions[0];
+            const TypeId pType = rule.pattern.nodes[0].molecule_type;
+            const std::uint16_t actSite = static_cast<std::uint16_t>(act.site);
+            const std::uint64_t siteBit = (actSite < 63) ? (1ULL << actSite) : (1ULL << 63);
+            auto& plan = compactArrPlans[ri];
+            plan.active = true;
+            plan.listId = arrRuleSingleList[ri];
+            plan.actSite = actSite;
+            plan.newVal = act.value;
+            const auto& info = rule.runtime_arrhenius;
+            plan.phiEff = info.reverse ? (1.0 - info.phi) : info.phi;
+            plan.baseExp = info.ea + info.barrier +
+                           (info.reverse ? plan.phiEff * info.work : -plan.phiEff * info.work);
+            plan.invDiv = rule.volume_factor / rule.symmetry_divisor;
+            for (const auto& cep : compiledSimpleEnergyPatterns) {
+                if (cep.kind == 1) {
+                    if (cep.n0->molecule_type == pType && (cep.n0StateMask & siteBit) != 0) {
+                        CompactArrSideTerm t{};
+                        t.isSingleNode = true;
+                        t.selfMatcher.init(*cep.n0);
+                        t.selfFallback = cep.n0;
+                        t.unitEnergy = cep.unitEnergy;
+                        plan.terms.push_back(t);
+                    }
+                } else {
+                    auto initFastBondPair = [&](CompactArrSideTerm& t,
+                                                const PatternIR::Node& selfNode,
+                                                const PatternIR::Node& partNode) {
+                        if (selfNode.compartment.has_value() || partNode.compartment.has_value()) return;
+                        int selfActCount = 0;
+                        std::int32_t selfReq = 0;
+                        for (const auto& c : selfNode.constraints) {
+                            if (c.kind == PatternIR::SiteConstraintKind::Bound && c.site == t.selfBondSite) continue;
+                            if (c.kind == PatternIR::SiteConstraintKind::State && c.site == actSite) {
+                                if (selfActCount > 0 && selfReq != c.state) return;
+                                selfReq = c.state;
+                                ++selfActCount;
+                                continue;
+                            }
+                            return;
+                        }
+                        if (selfActCount != 1) return;
+                        int partStateCount = 0;
+                        std::uint16_t partSite = 0;
+                        std::int32_t partReq = 0;
+                        for (const auto& c : partNode.constraints) {
+                            if (c.kind == PatternIR::SiteConstraintKind::Bound && c.site == t.partnerBondSite) continue;
+                            if (c.kind == PatternIR::SiteConstraintKind::State) {
+                                if (partStateCount > 0) return;
+                                partSite = static_cast<std::uint16_t>(c.site);
+                                partReq = c.state;
+                                ++partStateCount;
+                                continue;
+                            }
+                            return;
+                        }
+                        t.fastBondPair = true;
+                        t.fastSelfState = selfReq;
+                        t.fastPartnerHasState = (partStateCount == 1);
+                        t.fastPartnerSite = partSite;
+                        t.fastPartnerState = partReq;
+                    };
+                    if (cep.n0->molecule_type == pType && (cep.n0StateMask & siteBit) != 0) {
+                        CompactArrSideTerm t{};
+                        t.isSingleNode = false;
+                        t.partnerType = cep.n1->molecule_type;
+                        t.selfBondSite = cep.s0;
+                        t.partnerBondSite = cep.s1;
+                        t.selfMatcher.init(*cep.n0);
+                        t.partnerMatcher.init(*cep.n1);
+                        t.selfFallback = cep.n0;
+                        t.partnerFallback = cep.n1;
+                        t.unitEnergy = cep.unitEnergy;
+                        initFastBondPair(t, *cep.n0, *cep.n1);
+                        plan.terms.push_back(t);
+                    }
+                    if (cep.n1->molecule_type == pType && (cep.n1StateMask & siteBit) != 0) {
+                        CompactArrSideTerm t{};
+                        t.isSingleNode = false;
+                        t.partnerType = cep.n0->molecule_type;
+                        t.selfBondSite = cep.s1;
+                        t.partnerBondSite = cep.s0;
+                        t.selfMatcher.init(*cep.n1);
+                        t.partnerMatcher.init(*cep.n0);
+                        t.selfFallback = cep.n1;
+                        t.partnerFallback = cep.n0;
+                        t.unitEnergy = cep.unitEnergy;
+                        initFastBondPair(t, *cep.n1, *cep.n0);
+                        plan.terms.push_back(t);
+                    }
+                }
+            }
+        }
+        auto compactMatchesSlot = [&](const IncrementalRuleIndex::CompactNodeMatcher& cm,
+                                      const PatternIR::Node& fallback,
+                                      std::uint32_t slot) noexcept -> bool {
+            if (cm.has_comp && state.compartmentAtSlot(slot) != cm.req_comp) return false;
+            if (cm.overflow) return localNodeMatchesKnownType(fallback, slot);
+            const std::uint8_t n = cm.count;
+            if (n == 0) return true;
+            const std::size_t base = state.slotBase(slot);
+            for (std::uint8_t i = 0; i < n; ++i) {
+                const auto& c = cm.inline_c[i];
+                const std::size_t off = base + c.site;
+                if (c.kind == 0) {
+                    if (state.siteStateAtOffset(off) != c.state) return false;
+                } else if (c.kind == 1) {
+                    if (state.boundAtOffset(off)) return false;
+                } else if (c.kind == 2) {
+                    if (!state.boundAtOffset(off)) return false;
+                } else {
+                    const auto& sv = fallback.constraints[c.fallback_idx].states;
+                    if (std::find(sv.begin(), sv.end(), state.siteStateAtOffset(off)) == sv.end()) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+        auto compactMatchesSlotOverride = [&](const IncrementalRuleIndex::CompactNodeMatcher& cm,
+                                              const PatternIR::Node& fallback,
+                                              std::uint32_t slot,
+                                              std::uint16_t ovSite,
+                                              std::int32_t ovVal) noexcept -> bool {
+            if (cm.has_comp && state.compartmentAtSlot(slot) != cm.req_comp) return false;
+            if (cm.overflow) return localNodeMatchesWithStateOverride(fallback, slot, ovSite, ovVal);
+            const std::uint8_t n = cm.count;
+            if (n == 0) return true;
+            const std::size_t base = state.slotBase(slot);
+            for (std::uint8_t i = 0; i < n; ++i) {
+                const auto& c = cm.inline_c[i];
+                const std::size_t off = base + c.site;
+                if (c.kind == 0) {
+                    const std::int32_t cur = (c.site == ovSite) ? ovVal : state.siteStateAtOffset(off);
+                    if (cur != c.state) return false;
+                } else if (c.kind == 1) {
+                    if (state.boundAtOffset(off)) return false;
+                } else if (c.kind == 2) {
+                    if (!state.boundAtOffset(off)) return false;
+                } else {
+                    const std::int32_t cur = (c.site == ovSite) ? ovVal : state.siteStateAtOffset(off);
+                    const auto& sv = fallback.constraints[c.fallback_idx].states;
+                    if (std::find(sv.begin(), sv.end(), cur) == sv.end()) return false;
+                }
+            }
+            return true;
+        };
+
+        const std::size_t maxInvRadius = std::max(
+            anyArrSlotCached ? maxEnergyPatternRadius : 0,
+            anyLocalRadiusCached ? maxLocalRuleRadius : 0);
+        const std::size_t initCap = state.capacity();
+        if (anyArrSlotCached) {
+            for (std::size_t ri = 0; ri < nExpandedRules; ++ri) {
+                if (arrRuleSingleList[ri] != IncrementalRuleIndex::kNone) {
+                    arrSlotRateCache[ri].assign(initCap, 0.0);
+                    arrSlotRateValid[ri].assign(initCap, 0);
+                }
+            }
+        }
+        if (anyLocalRadiusCached) {
+            for (std::size_t ri = 0; ri < nExpandedRules; ++ri) {
+                if (localRuleCacheMode[ri] == 1) {
+                    localSlotRateCache[ri].assign(initCap, 0.0);
+                    localSlotRateValid[ri].assign(initCap, 0);
+                }
+            }
+        }
+        ParticleId selected_particle{};
+        for (const double sample : request.sample_times) {
+            const double sample_elapsed = sample - request.start_time;
+            for (;;) {
+                if (!pending) {
+                    if (anyArrSlotCached || anyLocalRadiusCached) {
+                        const auto& dirtyBeforeSync = state.dirtySlots();
+                        if (!dirtyBeforeSync.empty()) {
+                            if (maxInvRadius <= 1) {
+                                // Fast direct 1-hop invalidation without BFS queue or stamp arrays.
+                                auto invalidateSlot = [&](std::uint32_t s, std::size_t dist) {
+                                    if (anyArrSlotCached && dist <= maxEnergyPatternRadius) {
+                                        for (std::size_t ri = 0; ri < nExpandedRules; ++ri) {
+                                            if (compactArrPlans[ri].active && s < arrSlotRateValid[ri].size()) {
+                                                arrSlotRateValid[ri][s] = 0;
+                                            }
+                                        }
+                                    }
+                                    if (anyLocalRadiusCached) {
+                                        for (std::size_t ri = 0; ri < nExpandedRules; ++ri) {
+                                            if (localRuleCacheMode[ri] == 1 && dist <= localRuleRadius[ri] &&
+                                                s < localSlotRateValid[ri].size()) {
+                                                localSlotRateValid[ri][s] = 0;
+                                            }
+                                        }
+                                    }
+                                };
+                                for (const std::uint32_t s : dirtyBeforeSync) {
+                                    invalidateSlot(s, 0);
+                                    if (maxInvRadius == 1 && state.slotAlive(s) && state.anySiteBoundAtSlot(s)) {
+                                        const std::size_t sc = model.molecule_types[state.typeAtSlot(s)].sites.size();
+                                        const std::size_t base = state.slotBase(s);
+                                        for (std::size_t si = 0; si < sc; ++si) {
+                                            const auto bi = state.bondAtOffset(base + si);
+                                            if (bi.particle.valid() && state.alive(bi.particle)) {
+                                                invalidateSlot(bi.particle.index, 1);
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                const std::size_t cap = state.capacity();
+                                if (arrInvStamp.size() < cap) arrInvStamp.resize(cap, 0);
+                                if (++arrInvEpoch == 0) {
+                                    std::fill(arrInvStamp.begin(), arrInvStamp.end(), 0);
+                                    arrInvEpoch = 1;
+                                }
+                                arrInvQueue.clear();
+                                for (const std::uint32_t s : dirtyBeforeSync) {
+                                    arrInvStamp[s] = arrInvEpoch;
+                                    arrInvQueue.push_back({s, 0});
+                                }
+                                for (std::size_t h = 0; h < arrInvQueue.size(); ++h) {
+                                    const auto [cur, d] = arrInvQueue[h];
+                                    if (d >= maxInvRadius) continue;
+                                    if (!state.slotAlive(cur) || !state.anySiteBoundAtSlot(cur)) continue;
+                                    const std::size_t sc = model.molecule_types[state.typeAtSlot(cur)].sites.size();
+                                    const std::size_t base = state.slotBase(cur);
+                                    for (std::size_t si = 0; si < sc; ++si) {
+                                        const auto bi = state.bondAtOffset(base + si);
+                                        if (!bi.particle.valid() || !state.alive(bi.particle)) continue;
+                                        const std::uint32_t nb = bi.particle.index;
+                                        if (arrInvStamp[nb] != arrInvEpoch) {
+                                            arrInvStamp[nb] = arrInvEpoch;
+                                            arrInvQueue.push_back({nb, d + 1});
+                                        }
+                                    }
+                                }
+                                if (anyArrSlotCached) {
+                                    for (std::size_t ri = 0; ri < nExpandedRules; ++ri) {
+                                        if (!compactArrPlans[ri].active) continue;
+                                        auto& valVec = arrSlotRateValid[ri];
+                                        for (const auto& [s, d] : arrInvQueue) {
+                                            if (d <= maxEnergyPatternRadius && s < valVec.size()) valVec[s] = 0;
+                                        }
+                                    }
+                                }
+                                if (anyLocalRadiusCached) {
+                                    for (std::size_t ri = 0; ri < nExpandedRules; ++ri) {
+                                        if (localRuleCacheMode[ri] != 1) continue;
+                                        const std::size_t rRad = localRuleRadius[ri];
+                                        auto& valVec = localSlotRateValid[ri];
+                                        for (const auto& [s, d] : arrInvQueue) {
+                                            if (d <= rRad && s < valVec.size()) valVec[s] = 0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    incIndex.sync(state);
+                    double total = 0.0;
+                    for (std::size_t ri = 0; ri < nExpandedRules; ++ri) {
+                        auto& weights = matchWeights[ri];
+                        weights.clear();
+                        if (compactArrPlans[ri].active) {
+                            const auto& aplan = compactArrPlans[ri];
+                            const auto& parts = incIndex.singleList(aplan.listId).particles();
+                            if (parts.empty()) {
+                                rulePropensities[ri] = 0.0;
+                                continue;
+                            }
+                            auto& rCache = arrSlotRateCache[ri];
+                            auto& rValid = arrSlotRateValid[ri];
+                            auto& expTbl = arrRuleExpCache[ri];
+                            double prop = 0.0;
+                            for (const auto p : parts) {
+                                const std::uint32_t slot = p.index;
+                                double w;
+                                if (rValid[slot]) {
+                                    w = rCache[slot];
+                                } else {
+                                    const std::size_t base = state.slotBase(slot);
+                                    const std::int32_t oldVal = state.siteStateAtOffset(base + aplan.actSite);
+                                    double deltaG = 0.0;
+                                    if (oldVal != aplan.newVal) {
+                                        const bool anyBound = state.anySiteBoundAtSlot(slot);
+                                        double gBefore = 0.0;
+                                        double gAfter = 0.0;
+                                        for (const auto& term : aplan.terms) {
+                                            if (term.fastBondPair) {
+                                                if (!anyBound) continue;
+                                                const bool b = (oldVal == term.fastSelfState);
+                                                const bool a = (aplan.newVal == term.fastSelfState);
+                                                if (b == a) continue;
+                                                const auto bi = state.bondAtOffset(base + term.selfBondSite);
+                                                if (bi.particle.valid() && bi.particle.index != slot &&
+                                                    bi.site == term.partnerBondSite && state.alive(bi.particle) &&
+                                                    state.typeAtSlot(bi.particle.index) == term.partnerType &&
+                                                    (!term.fastPartnerHasState ||
+                                                     state.siteStateAtSlot(bi.particle.index, term.fastPartnerSite) == term.fastPartnerState)) {
+                                                    if (b) gBefore += term.unitEnergy;
+                                                    else gAfter += term.unitEnergy;
+                                                }
+                                            } else if (term.isSingleNode) {
+                                                const bool b = compactMatchesSlot(term.selfMatcher, *term.selfFallback, slot);
+                                                const bool a = compactMatchesSlotOverride(term.selfMatcher, *term.selfFallback, slot, aplan.actSite, aplan.newVal);
+                                                if (b != a) {
+                                                    if (b) gBefore += term.unitEnergy;
+                                                    else gAfter += term.unitEnergy;
+                                                }
+                                            } else if (anyBound) {
+                                                const auto bi = state.bondAtOffset(base + term.selfBondSite);
+                                                if (bi.particle.valid() && bi.particle.index != slot &&
+                                                    bi.site == term.partnerBondSite && state.alive(bi.particle) &&
+                                                    state.typeAtSlot(bi.particle.index) == term.partnerType) {
+                                                    const bool b = compactMatchesSlot(term.selfMatcher, *term.selfFallback, slot);
+                                                    const bool a = compactMatchesSlotOverride(term.selfMatcher, *term.selfFallback, slot, aplan.actSite, aplan.newVal);
+                                                    if (b != a && compactMatchesSlot(term.partnerMatcher, *term.partnerFallback, bi.particle.index)) {
+                                                        if (b) gBefore += term.unitEnergy;
+                                                        else gAfter += term.unitEnergy;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        deltaG = gAfter - gBefore;
+                                    }
+                                    std::uint64_t dgBits = 0;
+                                    std::memcpy(&dgBits, &deltaG, sizeof(double));
+                                    const std::size_t cSlot =
+                                        static_cast<std::size_t>(dgBits ^ (dgBits >> 32) ^ (dgBits >> 17)) & 63u;
+                                    auto& expSlot = expTbl[cSlot];
+                                    double k;
+                                    if (expSlot.valid && expSlot.deltaGBits == dgBits) {
+                                        k = expSlot.rate;
+                                    } else {
+                                        const double exponent = aplan.baseExp + aplan.phiEff * deltaG;
+                                        if (!std::isfinite(exponent)) refuse("runtime Arrhenius rate exponent is nonfinite");
+                                        k = std::exp(-exponent);
+                                        if (!std::isfinite(k) || k < 0.0) refuse("runtime Arrhenius rate is invalid");
+                                        expSlot.deltaGBits = dgBits;
+                                        expSlot.rate = k;
+                                        expSlot.valid = true;
+                                    }
+                                    w = k * aplan.invDiv;
+                                    rCache[slot] = w;
+                                    rValid[slot] = 1;
+                                }
+                                weights.push_back(w);
+                                prop += w;
+                            }
+                            rulePropensities[ri] = prop;
+                            total += prop;
+                        } else {
+                            // SingleNodePerMatch mode 1 (radius-bounded) or mode 2 (complex-epoch)
+                            const auto& rule = model.expanded_rules[ri];
+                            const auto& prep = preparedRates[ri];
+                            const auto& l0 = incIndex.singleList(ruleIncPlans[ri].list0);
+                            const auto& parts = l0.particles();
+                            if (parts.empty()) {
+                                rulePropensities[ri] = 0.0;
+                                continue;
+                            }
+                            const std::uint8_t cacheMode = localRuleCacheMode[ri];
+                            const std::size_t nBindings = rule.local_observable_bindings.size();
+                            const bool useTupleCache = (nBindings <= 8);
+                            auto& tupleTbl = localRuleTupleCache[ri];
+                            double prop = 0.0;
+                            if (cacheMode == 1) {
+                                auto& rCache = localSlotRateCache[ri];
+                                auto& rValid = localSlotRateValid[ri];
+                                for (const auto p : parts) {
+                                    double w;
+                                    if (rValid[p.index]) {
+                                        w = rCache[p.index];
+                                    } else {
+                                        std::array<std::uint64_t, 8> bits{};
+                                        std::uint64_t h = 14695981039346656037ULL;
+                                        for (std::size_t bi = 0; bi < nBindings; ++bi) {
+                                            const auto& lb = rule.local_observable_bindings[bi];
+                                            const auto& obsDef = observables[lb.observable_index];
+                                            scratchMembers.clear();
+                                            const double localVal = evaluateObservableLocally(
+                                                obsDef, scratchMembers, p, true);
+                                            setLocalObsEnv(lb.slot, localVal);
+                                            if (useTupleCache) {
+                                                std::uint64_t b = 0;
+                                                std::memcpy(&b, &localVal, sizeof(double));
+                                                bits[bi] = b;
+                                                h ^= b;
+                                                h *= 1099511628211ULL;
+                                            }
+                                        }
+                                        bool tupleHit = false;
+                                        if (useTupleCache) {
+                                            const auto& slot = tupleTbl[static_cast<std::size_t>(h) & 63u];
+                                            if (slot.count == nBindings) {
+                                                tupleHit = true;
+                                                for (std::size_t bi = 0; bi < nBindings; ++bi) {
+                                                    if (slot.valBits[bi] != bits[bi]) { tupleHit = false; break; }
+                                                }
+                                                if (tupleHit) w = slot.weight;
+                                            }
+                                        }
+                                        if (!tupleHit) {
+                                            const double mRate = prep.compiledFunction->evaluate(functionEnvironment);
+                                            if (!std::isfinite(mRate) || mRate < 0.0) {
+                                                refuse("scoped function rate must be finite and non-negative");
+                                            }
+                                            w = (mRate * rule.volume_factor) / rule.symmetry_divisor;
+                                            if (useTupleCache) {
+                                                auto& slot = tupleTbl[static_cast<std::size_t>(h) & 63u];
+                                                slot.valBits = bits;
+                                                slot.weight = w;
+                                                slot.count = static_cast<std::uint8_t>(nBindings);
+                                            }
+                                        }
+                                        rCache[p.index] = w;
+                                        rValid[p.index] = 1;
+                                    }
+                                    weights.push_back(w);
+                                    prop += w;
+                                }
+                            } else {
+                                const std::size_t cidCap = state.complexIdCapacity();
+                                auto& cCache = localComplexRateCache[ri];
+                                if (cCache.size() < cidCap) cCache.resize(cidCap);
+                                for (const auto p : parts) {
+                                    const std::uint32_t cid = state.complexIdAtSlot(p.index);
+                                    const std::uint32_t ep = state.complexMutEpochAtSlot(p.index);
+                                    if (cCache.size() <= cid) cCache.resize(static_cast<std::size_t>(cid) + 1);
+                                    double w;
+                                    if (cCache[cid].epoch == ep && ep != 0) {
+                                        w = cCache[cid].weight;
+                                    } else {
+                                        state.complexMembers(p, scratchMembers);
+                                        std::array<std::uint64_t, 8> bits{};
+                                        std::uint64_t h = 14695981039346656037ULL;
+                                        for (std::size_t bi = 0; bi < nBindings; ++bi) {
+                                            const auto& lb = rule.local_observable_bindings[bi];
+                                            const auto& obsDef = observables[lb.observable_index];
+                                            const double localVal = evaluateObservableLocally(
+                                                obsDef, scratchMembers, p, false);
+                                            setLocalObsEnv(lb.slot, localVal);
+                                            if (useTupleCache) {
+                                                std::uint64_t b = 0;
+                                                std::memcpy(&b, &localVal, sizeof(double));
+                                                bits[bi] = b;
+                                                h ^= b;
+                                                h *= 1099511628211ULL;
+                                            }
+                                        }
+                                        bool tupleHit = false;
+                                        if (useTupleCache) {
+                                            const auto& slot = tupleTbl[static_cast<std::size_t>(h) & 63u];
+                                            if (slot.count == nBindings) {
+                                                tupleHit = true;
+                                                for (std::size_t bi = 0; bi < nBindings; ++bi) {
+                                                    if (slot.valBits[bi] != bits[bi]) { tupleHit = false; break; }
+                                                }
+                                                if (tupleHit) w = slot.weight;
+                                            }
+                                        }
+                                        if (!tupleHit) {
+                                            const double mRate = prep.compiledFunction->evaluate(functionEnvironment);
+                                            if (!std::isfinite(mRate) || mRate < 0.0) {
+                                                refuse("scoped function rate must be finite and non-negative");
+                                            }
+                                            w = (mRate * rule.volume_factor) / rule.symmetry_divisor;
+                                            if (useTupleCache) {
+                                                auto& slot = tupleTbl[static_cast<std::size_t>(h) & 63u];
+                                                slot.valBits = bits;
+                                                slot.weight = w;
+                                                slot.count = static_cast<std::uint8_t>(nBindings);
+                                            }
+                                        }
+                                        cCache[cid] = LocalComplexCacheEntry{ep, w};
+                                    }
+                                    weights.push_back(w);
+                                    prop += w;
+                                }
+                            }
+                            rulePropensities[ri] = prop;
+                            total += prop;
+                        }
+                    }
+                    if (state.complexEpochTrackingEnabled()) state.clearDirtyComplexEpochs();
+                    if (!std::isfinite(total)) refuse("nonfinite total propensity");
+                    const std::uint64_t drawIndex = output.event_count;
+                    next_elapsed = total > 0.0
+                        ? elapsed + rng.exponential(layout.word(RngPurpose::WaitingTime, drawIndex), total)
+                        : std::numeric_limits<double>::infinity();
+                    if (total > 0.0) {
+                        double choice = rng.uniformOpen01(
+                            layout.word(RngPurpose::FamilyChoice, drawIndex)) * total;
+                        bool found = false;
+                        std::size_t lastPos = nExpandedRules;
+                        for (std::size_t ri = 0; ri < nExpandedRules; ++ri) {
+                            const double rProp = rulePropensities[ri];
+                            if (rProp <= 0.0) continue;
+                            lastPos = ri;
+                            if (choice < rProp) {
+                                selected_rule = ri;
+                                const auto& wVec = matchWeights[ri];
+                                std::size_t pick = wVec.size() - 1;
+                                for (std::size_t k = 0; k < wVec.size(); ++k) {
+                                    if (choice < wVec[k]) { pick = k; break; }
+                                    choice -= wVec[k];
+                                }
+                                const std::uint32_t listId = compactArrPlans[ri].active
+                                    ? compactArrPlans[ri].listId
+                                    : ruleIncPlans[ri].list0;
+                                selected_particle = incIndex.singleList(listId).particles()[pick];
+                                found = true;
+                                break;
+                            }
+                            choice -= rProp;
+                        }
+                        if (!found && lastPos < nExpandedRules) {
+                            selected_rule = lastPos;
+                            const std::uint32_t listId = compactArrPlans[lastPos].active
+                                ? compactArrPlans[lastPos].listId
+                                : ruleIncPlans[lastPos].list0;
+                            selected_particle = incIndex.singleList(listId).particles().back();
+                            found = true;
+                        }
+                        if (!found) refuse("reaction selection lost floating-point mass");
+                    }
+                    pending = true;
+                }
+                if (next_elapsed > sample_elapsed) break;
+                if (output.event_count >= request.max_events) refuse("event budget exhausted");
+                if (!(next_elapsed > elapsed)) refuse("event clock cannot advance");
+                elapsed = next_elapsed;
+                for (const auto& act : model.expanded_rules[selected_rule].actions) {
+                    state.setSiteStateUnchecked(selected_particle, static_cast<std::uint16_t>(act.site), act.value);
+                }
                 ++output.event_count;
                 pending = false;
             }

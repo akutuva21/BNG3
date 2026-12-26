@@ -3313,6 +3313,84 @@ end reaction rules
     }
 }
 
+void executesSingleNodePerMatchFastLoopParity() {
+    // 1. 2-node bonded Ising pair with 1-node + 2-node bond energy patterns (exercises
+    //    allRulesSingleNodePerMatch + fastBondPair + 1-hop direct invalidation).
+    auto parsedArr = bng::parser::parseModel(R"BNG(
+begin parameters
+  Gf_up 0.3
+  Gf_mis 0.8
+  Ea0 0.5
+  phi 0.5
+end parameters
+begin molecule types
+  M(n,s,sp~dn~up)
+end molecule types
+begin seed species
+  M(n!1,s!2,sp~dn).M(n!2,s!1,sp~dn) 4
+end seed species
+begin energy patterns
+  M(sp~up) Gf_up
+  M(n!1,sp~dn).M(s!1,sp~up) Gf_mis
+  M(n!1,sp~up).M(s!1,sp~dn) Gf_mis
+end energy patterns
+begin observables
+  Molecules Up M(sp~up)
+  Molecules Dn M(sp~dn)
+end observables
+begin reaction rules
+  M%x(sp~dn) <-> M%x(sp~up) Arrhenius(phi,Ea0)
+end reaction rules
+)BNG");
+    assert(parsedArr);
+    const bng::compile::CompiledModel cmArr(*parsedArr);
+    nfnext::BngExecutionRequest reqArr;
+    reqArr.sample_times = {0.0, 2.0, 10.0, 50.0};
+    reqArr.seed = 77;
+    const auto rArr1 = nfnext::executeFromBioNetGen(cmArr, reqArr);
+    const auto rArr2 = nfnext::executeFromBioNetGen(cmArr, reqArr);
+    assert(rArr1.event_count == rArr2.event_count && rArr1.event_count > 50);
+    assert(rArr1.rows == rArr2.rows);
+    for (const auto& row : rArr1.rows) {
+        assert(row[1] + row[2] == 8.0);
+    }
+
+    // 2. Radius-1 molecule-scoped local function model (exercises SingleNodePerMatch fast loop).
+    auto parsedLoc = bng::parser::parseModel(R"BNG(
+begin parameters
+  k0 0.4
+  k1 1.2
+end parameters
+begin molecule types
+  S(l,r,st~0~1)
+end molecule types
+begin seed species
+  S(l!1,r!2,st~0).S(l!2,r!1,st~1) 3
+end seed species
+begin observables
+  Molecules S1 S(st~1)
+  Molecules Nb1 S(r!1).S(l!1,st~1)
+end observables
+begin functions
+  flip_up(x) = k0 + k1 * Nb1(x)
+  flip_dn(x) = k0
+end functions
+begin reaction rules
+  S%x(st~0) -> S%x(st~1) flip_up(x)
+  S%x(st~1) -> S%x(st~0) flip_dn(x)
+end reaction rules
+)BNG");
+    assert(parsedLoc);
+    const bng::compile::CompiledModel cmLoc(*parsedLoc);
+    nfnext::BngExecutionRequest reqLoc;
+    reqLoc.sample_times = {0.0, 1.0, 5.0};
+    reqLoc.seed = 99;
+    const auto rLoc1 = nfnext::executeFromBioNetGen(cmLoc, reqLoc);
+    const auto rLoc2 = nfnext::executeFromBioNetGen(cmLoc, reqLoc);
+    assert(rLoc1.event_count == rLoc2.event_count && rLoc1.event_count > 5);
+    assert(rLoc1.rows == rLoc2.rows);
+}
+
 int main() {
     // Mirror the worked typed-semantic fixture in formal/lean/BNG/Examples.lean.
     // The production side deliberately starts from BNGL so this test crosses
@@ -3458,6 +3536,7 @@ end reaction rules
     executesSingleNodePerMatchLocalFunctionCaches();
     executesTwoCompIndepDisjointAndOverlappingTopology();
     executesDisjointSameTypeAndDynamicGlobalIncFastPaths();
+    executesSingleNodePerMatchFastLoopParity();
 
     std::cout << "BNG -> NFnext lowering bridge: PASS\n";
     return 0;
