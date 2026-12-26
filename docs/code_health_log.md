@@ -244,3 +244,33 @@ Tracks strictly behavior-preserving C++ and Python code-health, compiler-warning
 - Full C++ CTest: **1053/1053 passed** (`1.72s`), including `architecture_layer_dependencies`.
 - Python architecture & affected suites (`test_architecture_dependencies.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_h_r1_parser_core.py`, `test_h_r2_writers_io.py`, `test_audit_loop2_parser_bindings.py`, `test_audit_loop3_writers.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_xml_writer_molecule_deletion.py`): **98 passed, 15 skipped, 0 failed** (`1.50s`).
 - `git diff --check`: clean.
+
+---
+
+## 2026-12-26 (`chore/daily-code-health-2026-12-26`, base: `chore/daily-code-health-2026-12-25` / PR `#32`)
+
+### Summary
+- **First-party `-Wall -Wextra -Woverloaded-virtual -Wunreachable-code` (+ non-NFsim `-Wshadow`) warnings (325 unblocked TUs)**: **17 -> 6** (**-11 / -64.7%**; **0 `-Wshadow` warnings** across all 277 unblocked non-NFsim TUs including all included NFsim headers, and **0 `-Wunreachable-code` warnings** across all 325 TUs; remaining 6 are upstream BNGcore `cpp/core/Map.cpp:127` `-Wfor-loop-analysis`, upstream NFsim `cpp/nfsim/NFinput/parseSymRxns.cpp:396` `-Wunreachable-code-loop-increment` — both intentionally preserved to avoid altering loop semantics — and 4 in legacy C validation fixture `tests/validation/Validate/DAT_validate/localfunc_mex_cvode.c`). Default Release build remains at **0** first-party compiler warnings (39 total third-party/GNU-ld archive-cycle warnings).
+- **Dead code removal**: deleted 3 unreachable dead-code blocks across `cpp/nfsim` (`MoleculeType::getRxnIndex` legacy fallback in `cpp/nfsim/NFcore/moleculeType.cpp`, unreachable error tail in `System::getRxnByName` in `cpp/nfsim/NFcore/system.cpp`, and unreachable fallback in `LocalFunction::getValue` in `cpp/nfsim/NFfunction/localFunction.cpp`) and simplified single-iteration loop in `cpp/core/PatternGraph.cpp`.
+- **Header fan-out & compile-time decoupling**:
+  - Moved `ModelFunctionEvaluator` (~290 lines of inline bodies) and `validateNativeEventSubset` (~365 lines of inline body) out of line into `cpp/ast/ModelFunctionEvaluator.cpp` and `cpp/ast/EventSupport.cpp` (auto-globbed into `bng_ast`), dropping `ast/Model.hpp` from both headers.
+  - Extracted lightweight `cpp/ast/Event.hpp` (`EventAssignment`, `Event`, included by `ast/Model.hpp`) and decoupled `cpp/engine/OdeIntegrator.hpp` (29 TUs), `cpp/engine/BatchSsa.hpp` (10 TUs), and `cpp/engine/SsaSimulator.hpp` from `ast/Model.hpp` and `engine/NetworkGenerator.hpp` via forward declarations while keeping `provenance/architecture/ast_compat_allowlist.txt` untouched and passing `tools/check_architecture_dependencies.py`.
+  - Preprocessed line reductions (`clang++ -E`): `EventSupport.hpp` **77,447 -> 20** (**-77,427 / -99.97%**), `BatchSsa.hpp` **86,418 -> 53,709** (**-32,709 / -37.8%**), `GpuSsaBackend.hpp` **86,516 -> 53,807** (**-32,709 / -37.8%**), `ModelFunctionEvaluator.hpp` **77,115 -> 62,187** (**-14,928 / -19.4%**), `FimAnalyzer.hpp` **88,048 -> 76,253** (**-11,795 / -13.4%**), `OdeIntegrator.hpp` **86,151 -> 74,404** (**-11,747 / -13.6%** across 29 TUs), `PsaSimulator.hpp` **82,808 -> 75,990** (**-6,818 / -8.2%**), `SsaSimulator.hpp` **86,222 -> 79,406** (**-6,816 / -7.9%**).
+  - Clean full-tree Release build (`cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build`): baseline `122.53s` real / `1069.54s` user / `62.90s` sys (cold FetchContent clone); post-change `90.02s` real / `1040.97s` user / `56.57s` sys (cached `_deps/*-src`; **-28.57s user CPU / -2.7%**, **-6.33s sys / -10.1%**). Hosted profile targets (`bng_hosted_core`, `bng_interchange_hosted_core`) also verified clean.
+- **Open-PR conflict hygiene**: 0 overlapping files across all 9 open non-health PRs (`#28`, `#29`, `#30`, `#31`, `#34`, `#35`, `#36`, `#37`, `#38`).
+
+### Changes
+1. **`chore(cpp): move ModelFunctionEvaluator and EventSupport out of line into bng_ast`**
+   - Added `cpp/ast/ModelFunctionEvaluator.cpp` and `cpp/ast/EventSupport.cpp`, removing `Model.hpp` and inline implementations from `cpp/ast/ModelFunctionEvaluator.hpp` and `cpp/ast/EventSupport.hpp`.
+2. **`chore(cpp): decouple OdeIntegrator, BatchSsa, and SsaSimulator headers via forward declarations`**
+   - Extracted `cpp/ast/Event.hpp` (`EventAssignment`, `Event`) included by `cpp/ast/Model.hpp` and `cpp/engine/OdeIntegrator.hpp`.
+   - Removed `ast/Model.hpp` and `NetworkGenerator.hpp` from `cpp/engine/OdeIntegrator.hpp`, removed unused `NetworkGenerator.hpp` and `OdeIntegrator.hpp` from `cpp/engine/BatchSsa.hpp`, removed unused `NetworkGenerator.hpp` from `cpp/engine/SsaSimulator.hpp`, and added direct includes to `EventClock.cpp` (plus private `OdeIntegrator::isTimeDependentParameter` helper keeping `EventClock.cpp` AST-Model-free), `SsaSimulator.cpp`, `BatchSsa.cpp`, `BngsimBackend.cpp`, `BifurcationAnalyzer.cpp`, `CrntAnalyzer.cpp`, `QssaReducer.cpp`, `bind_jax_ssa.cpp`, `test_gpu_batch_ssa_backend.cpp`, and `test_analysis_math.cpp`.
+3. **`chore(cpp): remove dead unreachable code and fix remaining header -Wshadow warnings`**
+   - Fixed 7 public-header `-Wshadow` warnings in `cpp/nfsim/NFcore/NFcore.hh` (5) and `cpp/nfsim/NFcore/energyPattern.hh` (2).
+   - Replaced single-iteration `for (... break;)` with `if` in `cpp/core/PatternGraph.cpp` (`-Wunreachable-code-loop-increment`) and removed 3 unreachable dead-code blocks in `cpp/nfsim/NFcore/moleculeType.cpp`, `cpp/nfsim/NFcore/system.cpp`, and `cpp/nfsim/NFfunction/localFunction.cpp`.
+
+### Verification
+- Full C++ CTest: **1053/1053 passed** (`1.91s`), including `architecture_layer_dependencies`.
+- Hosted profile build (`-DBNG3_BUILD_HOSTED=ON`): `bng_hosted_core` and `bng_interchange_hosted_core` built cleanly (`0` errors).
+- Python architecture & affected suites (`test_architecture_dependencies.py`, `test_atomizer_sbml_citations.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_audit_wave2_ode_ssa.py`, `test_stochastic_direct_batch_parity.py`, `test_h_r1_parser_core.py`, `test_h_r2_writers_io.py`, `test_xml_writer_molecule_deletion.py`): **71 passed, 15 skipped, 0 failed**.
+- `git diff --check`: clean; license/IP grep: 0 matches.
