@@ -1205,88 +1205,132 @@ std::string Expression::toBnglString() const {
     return renderExpression(true);
 }
 
-std::string Expression::renderExpression(bool canonicalFunctionNames) const {
-    const auto join = [&](const std::vector<Expression>& args) {
-        std::ostringstream out;
+namespace {
+
+void appendRenderedDouble(std::string& out, double value) {
+    char buf[64];
+    const int n = std::snprintf(buf, sizeof(buf), "%.17g", value);
+    if (n > 0 && static_cast<std::size_t>(n) < sizeof(buf)) {
+        out.append(buf, static_cast<std::size_t>(n));
+        return;
+    }
+    std::ostringstream oss;
+    oss << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
+    out.append(oss.str());
+}
+
+void appendExpressionRendered(std::string& out,
+                              const Expression& expr,
+                              bool canonicalFunctionNames) {
+    const auto appendJoined = [&](const std::vector<Expression>& args) {
         for (std::size_t i = 0; i < args.size(); ++i) {
             if (i > 0) {
-                out << ", ";
+                out.append(", ", 2);
             }
-            out << args[i].renderExpression(canonicalFunctionNames);
+            appendExpressionRendered(out, args[i], canonicalFunctionNames);
         }
-        return out.str();
     };
-    switch (kind_) {
-    case ExpressionKind::Number: {
-        std::ostringstream out;
-        out << std::setprecision(std::numeric_limits<double>::max_digits10)
-            << numberValue_;
-        return out.str();
-    }
+    switch (expr.kind()) {
+    case ExpressionKind::Number:
+        appendRenderedDouble(out, expr.numberValue());
+        return;
     case ExpressionKind::Identifier:
-        return text_;
+        out.append(expr.name());
+        return;
     case ExpressionKind::Unary: {
-        std::string operand = children_.front().renderExpression(canonicalFunctionNames);
-        if (children_.front().kind() == ExpressionKind::Unary ||
-            (children_.front().kind() == ExpressionKind::Number &&
-             (children_.front().numberValue() < 0.0 ||
-              std::signbit(children_.front().numberValue())))) {
-            operand = "(" + operand + ")";
-        }
-        return text_ + operand;
+        out.append(expr.name());
+        const Expression& child = expr.args().front();
+        const bool wrap = child.kind() == ExpressionKind::Unary ||
+            (child.kind() == ExpressionKind::Number &&
+             (child.numberValue() < 0.0 || std::signbit(child.numberValue())));
+        if (wrap) out.push_back('(');
+        appendExpressionRendered(out, child, canonicalFunctionNames);
+        if (wrap) out.push_back(')');
+        return;
     }
     case ExpressionKind::Binary: {
-        std::string lhs = children_[0].renderExpression(canonicalFunctionNames);
-        const auto needsPowerBaseParens = [](const Expression& expr) {
-            if (expr.kind() == ExpressionKind::Number) {
-                return expr.numberValue() < 0.0 || std::signbit(expr.numberValue());
-            }
-            return expr.kind() == ExpressionKind::Unary;
-        };
-        if ((text_ == "^" || text_ == "**") && needsPowerBaseParens(children_[0])) {
-            lhs = "(" + lhs + ")";
-        }
-        return "(" + lhs + " " + text_ + " " +
-               children_[1].renderExpression(canonicalFunctionNames) + ")";
+        out.push_back('(');
+        const Expression& lhs = expr.args()[0];
+        const auto& op = expr.name();
+        const bool wrapLhs = (op == "^" || op == "**") &&
+            (lhs.kind() == ExpressionKind::Unary ||
+             (lhs.kind() == ExpressionKind::Number &&
+              (lhs.numberValue() < 0.0 || std::signbit(lhs.numberValue()))));
+        if (wrapLhs) out.push_back('(');
+        appendExpressionRendered(out, lhs, canonicalFunctionNames);
+        if (wrapLhs) out.push_back(')');
+        out.push_back(' ');
+        out.append(op);
+        out.push_back(' ');
+        appendExpressionRendered(out, expr.args()[1], canonicalFunctionNames);
+        out.push_back(')');
+        return;
     }
     case ExpressionKind::Function: {
         const char* canonical =
-            canonicalFunctionNames ? canonicalBnglFunctionName(text_) : nullptr;
-        const std::string name =
-            canonical != nullptr ? std::string(canonical) : text_;
-        return name + "(" + join(children_) + ")";
+            canonicalFunctionNames ? canonicalBnglFunctionName(expr.name()) : nullptr;
+        if (canonical != nullptr) {
+            out.append(canonical);
+        } else {
+            out.append(expr.name());
+        }
+        out.push_back('(');
+        appendJoined(expr.args());
+        out.push_back(')');
+        return;
     }
     case ExpressionKind::ObservableRef:
-        return text_ + "(" + join(children_) + ")";
+        out.append(expr.name());
+        out.push_back('(');
+        appendJoined(expr.args());
+        out.push_back(')');
+        return;
     case ExpressionKind::TableFunction: {
-        std::ostringstream out;
-        out << "tfun(";
-        if (!tableFilePath_.empty()) {
-            const char quote = (tableFilePath_.find('\'') == std::string::npos) ? '\'' : '"';
-            out << quote << tableFilePath_ << quote;
+        out.append("tfun(", 5);
+        const auto& filePath = expr.tableFilePath();
+        if (!filePath.empty()) {
+            const char quote = (filePath.find('\'') == std::string::npos) ? '\'' : '"';
+            out.push_back(quote);
+            out.append(filePath);
+            out.push_back(quote);
         } else {
             const auto writeValues = [&](const std::vector<double>& values) {
-                out << '[';
+                out.push_back('[');
                 for (std::size_t i = 0; i < values.size(); ++i) {
-                    if (i > 0) out << ", ";
-                    out << std::setprecision(17) << values[i];
+                    if (i > 0) out.append(", ", 2);
+                    appendRenderedDouble(out, values[i]);
                 }
-                out << ']';
+                out.push_back(']');
             };
-            writeValues(tableXValues_);
-            out << ", ";
-            writeValues(tableYValues_);
+            writeValues(expr.tableXValues());
+            out.append(", ", 2);
+            writeValues(expr.tableYValues());
         }
-        if (!children_.empty()) {
-            out << ", " << children_.front().renderExpression(canonicalFunctionNames);
+        if (!expr.args().empty()) {
+            out.append(", ", 2);
+            appendExpressionRendered(out, expr.args().front(), canonicalFunctionNames);
         }
-        if (tableMethod_ != "linear") out << ", method=>\"" << tableMethod_ << "\"";
-        out << ')';
-        return out.str();
+        if (expr.tableMethod() != "linear") {
+            out.append(", method=>\"", 11);
+            out.append(expr.tableMethod());
+            out.push_back('"');
+        }
+        out.push_back(')');
+        return;
     }
     }
+}
 
-    return {};
+} // namespace
+
+std::string Expression::renderExpression(bool canonicalFunctionNames) const {
+    if (kind_ == ExpressionKind::Identifier) {
+        return text_;
+    }
+    std::string out;
+    out.reserve(kind_ == ExpressionKind::Number ? 24 : 48);
+    appendExpressionRendered(out, *this, canonicalFunctionNames);
+    return out;
 }
 
 Expression partialEvaluate(const Expression& expression,

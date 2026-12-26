@@ -205,6 +205,7 @@ public:
 
     InMemoryExecutionState& state() noexcept { return *state_; }
     const InMemoryExecutionState& state() const noexcept { return *state_; }
+    const compile::Document& document() const noexcept { return generator_.document(); }
 
     void reset();
     void refreshCompiledModel();

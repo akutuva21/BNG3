@@ -60,6 +60,21 @@ struct BnglFunctionContext {
     std::set<std::string> rate_rule_variables;
     std::set<std::string> reserved_amt_names;
     std::set<std::string> protected_names;
+
+    // Optional non-owning references used by hot internal callers to avoid
+    // deep-copying model-wide containers per reaction. When non-null, each
+    // pointer overrides the corresponding owned member above.
+    const std::vector<std::string>* compartments_ref = nullptr;
+    const std::vector<std::string>* parameter_names_ref = nullptr;
+    const std::set<std::string>* assignment_rule_variables_ref = nullptr;
+    const std::set<std::string>* observable_converted_rules_ref = nullptr;
+    const std::set<std::string>* species_with_conc_functions_ref = nullptr;
+    const OrderedMap<std::string, std::string>* sbml_to_bngl_id_ref = nullptr;
+    const std::set<std::string>* rate_rule_variables_ref = nullptr;
+    const std::set<std::string>* reserved_amt_names_ref = nullptr;
+    const std::set<std::string>* protected_names_ref = nullptr;
+    const std::set<std::string>* prebuilt_amt_collision_names = nullptr;
+    bool sbml_keys_all_standardized = false;
 };
 
 struct ProcessReactionRateOptions {
@@ -95,7 +110,9 @@ struct WriterModelCache {
     std::optional<std::set<std::string>> reserved_model_names_lower;
     std::optional<std::set<std::string>> reserved_model_amt_names;
     std::optional<std::set<std::string>> parameter_amt_names;
+    std::optional<std::vector<std::string>> parameter_amt_names_vec;
     std::optional<OrderedMap<std::string, std::string>> species_map;
+    bool species_map_all_standardized = false;
     std::optional<std::set<std::string>> species_amt_names;
     std::optional<std::vector<std::string>> compartment_ids;
     std::optional<std::set<std::string>> compartment_amt_names;
@@ -103,6 +120,14 @@ struct WriterModelCache {
     std::optional<FunctionDefinitionLookup> fn_lookup_with_names;
     std::optional<FunctionDefinitionLookup> fn_lookup_ids_only;
     std::optional<bool> parameters_plain_ascii;
+
+    // Model-wide rate-classification sets (guarded by species/rules counts).
+    std::size_t rate_cache_species_size = 0;
+    std::size_t rate_cache_rules_size = 0;
+    std::optional<std::set<std::string>> model_assignment_variables;
+    std::optional<std::set<std::string>> model_rate_rule_variables;
+    std::optional<std::set<std::string>> concentration_names;
+    std::optional<std::set<std::string>> amt_collision_names_cache;
 
     // Species reference classification index (std_to_std, amt_to_std, conc_to_std)
     std::optional<std::unordered_map<std::string, std::string>> std_to_std;

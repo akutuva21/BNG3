@@ -15,7 +15,10 @@ class Model;
 class Rxn;
 } // namespace bng::ast
 namespace bng::compile { class CompiledModel; }
-namespace bng::engine { struct GeneratedNetwork; }
+namespace bng::engine {
+struct GeneratedNetwork;
+class ObservableProjection;
+} // namespace bng::engine
 
 namespace bng::io {
 
@@ -63,6 +66,8 @@ public:
         // (simulate -> setParameter/setConcentration/addConcentration -> simulate)
         // when no explicit model events or SBML sourceMetadata are present.
         bool exportActionPhaseEvents = true;
+        // Optional precompiled model matching `model` to avoid rebuilding CompiledModel.
+        const compile::CompiledModel* precompiled = nullptr;
     };
 
     static std::string write(
@@ -157,6 +162,8 @@ private:
         const engine::GeneratedNetwork& network,
         const ast::Model& model,
         const SymbolIds& symbolIds,
+        const compile::CompiledModel& compiled,
+        const engine::ObservableProjection& projection,
         int level,
         double startTime);
     // Serialize the native event block as SBML events so an exported model
@@ -171,7 +178,9 @@ private:
         bool exportActionPhaseEvents = true);
 
     static std::vector<ObservableGroup> computeObservableGroups(
-        const ast::Model& model, const engine::GeneratedNetwork& network);
+        const ast::Model& model,
+        const engine::GeneratedNetwork& network,
+        const engine::ObservableProjection& projection);
 
     // MathML generation helpers
     static std::string exprToMathML(

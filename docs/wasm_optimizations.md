@@ -454,3 +454,71 @@ Initial linear memory unchanged (4 MiB); the widened ATN vectors (152 KB) are he
 | `sbml_to_bngl` warm steady state, per call (400 calls/process, 9 alternating process pairs; candidate faster in 9/9 pairs) | 0.5123 ms | 0.4712 ms | **-8.0%** |
 | `sbml_to_bngl` × 200 incl. first-call warm-up (9 alternating pairs) | 172.931 ms | 164.365 ms | **-5.0%** |
 | cold init / `hello` × 500 / `bngl_to_export(sbml)` × 10 / `analyze(crnt, lna)` × 10 (11 pairs) | — | — | within ±3% noise (paths not touched) |
+
+---
+
+## 2026-12-26 — Daily WASM Optimization Pass (`perf/daily-wasm-2026-12-26`)
+
+- **Base**: `origin/perf/daily-wasm-2026-12-24` (`74b4d083`, PR #28)
+- **Toolchain**: `emcc 6.0.10-git`, `node v26.10.0`, `Ninja`, `Release` + `-Oz -flto -fwasm-exceptions` (`-DBNG3_WASM_ENABLE_CLOSURE=OFF` locally because Closure Compiler requires a JVM/native binary; `.wasm` comparisons are unaffected).
+
+### Profiling Findings
+1. **Redundant `CompiledModel` & `ObservableProjection` Constructions Across Writers and Host ABI**: V8 `--cpu-prof` on `--profiling-funcs` builds showed `CompiledModel::CompiledModel` accounting for **52.0%** of `session_export_text(net)` (`bng3_finite`), **26.7%** of `bngl_to_export(sbml)` (`bng3_interchange`), and **19.6%** of `session_open` (`bng3_finite`):
+   - `NetWriter::write` constructed `CompiledModel` + `ObservableProjection` at entry and then called `NetWriter::buildDerivedRateParams`, which constructed a second `CompiledModel` + `ObservableProjection`.
+   - `SbmlWriter::write` constructed `CompiledModel` three separate times (`write`, `computeObservableGroups`, and `writeReactions` → `NetWriter::buildDerivedRateParams`) on top of `InMemoryActionExecutor`'s already-compiled model in `bngl_to_export`.
+   - `handleSessionOpen` constructed `InMemoryActionExecutor(*model)` (building `compile::Document` inside `NetworkGenerator`) and immediately built a second `compile::Document(*model)`; `handleSessionValidate` also rebuilt `Document` when validating by `session_handle`.
+2. **Per-Seed & Per-Reaction O(N) Table Rebuilds and Eager Ryū Formatting in `bng::atomizer`**: V8 `--cpu-prof` on `sbml_to_bngl` showed `write_reaction_rules` (23.9%), `_seed_symbol_values` (20.4%), and `process_reaction_rate` (20.2%) dominating:
+   - `_seed_symbol_values` copied the entire `symbols` `std::unordered_map` on every seed species in its fixpoint loop (`resolved_values()`), `prepare_seed_expression` rebuilt the model-wide `defined` set and scanned all reactions even for plain numeric literals, and `substitute_seed_symbols` eagerly formatted every symbol in `symbols` with Ryū (`format_number`) on every call.
+   - `_rate_for_reaction` rebuilt model-wide `assignment_variables`, `rate_rule_variables`, `lowerable_species_std`, and `concentration_names`, scanned all `N` species in `*reactant_structures`, deep-copied 8 whole-model containers into `BnglFunctionContext`, and `bngl_function` recomputed `amt_collision_names` and `sbml_keys` per reaction.
+3. **`std::ostringstream` / `std::locale` Churn in `Expression::renderExpression`**: `Expression::renderExpression` accounted for 11.3% of `session_export_text(net)` and 4.0% of `session_open` (`fmt_fp` + `std::locale::locale()`) by constructing a fresh `std::ostringstream` for every numeric literal and argument join.
+
+### Optimizations Implemented
+1. **`perf(wasm,io): eliminate redundant CompiledModel/ObservableProjection builds in writers and Host ABI`** (`cpp/actions/InMemoryActionExecutor.hpp`, `cpp/io/NetWriter.{hpp,cpp}`, `cpp/io/SbmlWriter.{hpp,cpp}`, `cpp/host/host_finite.cpp`, `cpp/host/host_interchange.cpp`)
+   - Added an optional `precompiled` pointer to `NetWriterOptions` and `SbmlWriter::Options` and a 4-argument `NetWriter::buildDerivedRateParams` overload sharing one `CompiledModel` + `ObservableProjection`.
+   - Exposed `InMemoryActionExecutor::document()` and reused it in `handleSessionOpen` (when no parameter/compartment overrides are present), `handleSessionExportText(net)`, and `handleBnglToExport(net/sbml/omex)`.
+2. **`perf(wasm,atomizer): eliminate per-seed/per-reaction O(N) table rebuilds and eager formatting`** (`cpp/atomizer/writer.cpp`, `cpp/atomizer/writer_math.{hpp,cpp}`)
+   - Maintained `merged` incrementally in `_seed_symbol_values`, fast-pathed plain numeric literals in `prepare_seed_expression` / `substitute_seed_symbols`, prebuilt `SeedPrepCache` once per `_seed_symbol_values`, and lazily formatted only symbols present in the expression.
+   - Added count-guarded model-wide rate sets and `amt_collision_names` to `WriterModelCache`, added optional non-owning `*_ref` pointers on `BnglFunctionContext`, replaced the O(S) `*reactant_structures` scan with O(|reactants| + |products|) lookups, and guarded no-op `bngl_function` passes (`standardize_declared_id_runs`, compartments, `Sat`/`MM`/`Hill`).
+3. **`perf(wasm,ast): zero-ostringstream Expression::renderExpression and session_validate Document reuse`** (`cpp/ast/Expression.cpp`, `cpp/host/host_finite.cpp`)
+   - Rewrote `Expression::renderExpression` to append into one pre-reserved `std::string` using stack `std::snprintf("%.17g")` (verified 0 diffs vs `std::ostringstream` + `setprecision(17)` on both native clang++ and Emscripten).
+   - Reused `sess->executor->document()` in `handleSessionValidate` when validating an existing `session_handle`.
+
+### Measured Results (Baseline `74b4d083` vs. Candidate `perf/daily-wasm-2026-12-26`)
+
+#### Binary & JS Glue Sizes
+| Module | Artifact | Baseline Raw | Candidate Raw | Delta Raw | Baseline Gzip-9 | Candidate Gzip-9 | Delta Gzip-9 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bng3_finite` | `.wasm` | 2,406,751 B | 2,406,750 B | -0.00% (-1 B) | 913,979 B | 913,889 B | -0.01% (-90 B) |
+| `bng3_finite` | `.mjs` | 14,661 B | 14,661 B | 0.00% | 5,049 B | 5,049 B | 0.00% |
+| `bng3_nf` | `.wasm` | 1,976,296 B | 1,975,550 B | -0.04% (-746 B) | 759,152 B | 758,942 B | -0.03% (-210 B) |
+| `bng3_nf` | `.mjs` | 14,347 B | 14,347 B | 0.00% | 4,967 B | 4,967 B | 0.00% |
+| `bng3_interchange` | `.wasm` | 4,759,183 B | 4,765,135 B | +0.13% (+5,952 B) | 1,822,281 B | 1,825,825 B | +0.19% (+3,544 B) |
+| `bng3_interchange` | `.mjs` | 14,342 B | 14,342 B | 0.00% | 4,978 B | 4,978 B | 0.00% |
+| **Total WASM** | **3 `.wasm`** | **9,142,230 B** | **9,147,435 B** | **+0.06%** (+5,205 B) | **3,495,412 B** | **3,498,656 B** | **+0.09%** (+3,244 B) |
+
+#### Interleaved Node.js Cold-Init & First-Op Timings (11 alternating subprocess pairs, median)
+| Module | Cold Init (import + init + open/hello/close) | Cold First Op |
+| --- | ---: | ---: |
+| `bng3_finite` | 5.186 ms → 5.131 ms (-1.1%) | 20.458 ms → 19.882 ms (**-2.8%**, 10/11 wins, `session_open`) |
+| `bng3_nf` | 4.540 ms → 4.538 ms (-0.0%) | 32.375 ms → 31.905 ms (-1.5%, 9/11 wins, `nf_run`) |
+| `bng3_interchange` | 11.810 ms → 11.764 ms (-0.4%) | 25.926 ms → 24.818 ms (**-4.3%**, 11/11 wins, `sbml_to_bngl`) |
+
+#### Interleaved Node.js Steady-State Host ABI Timings (11 alternating pairs with per-workload TurboFan warmup, median)
+| Workload | Baseline | Candidate | Delta | Pair Wins |
+| --- | ---: | ---: | ---: | ---: |
+| `bng3_finite` `session_validate` (handle, 30-rule) × 20 | 3.521 ms | 0.857 ms | **-75.7%** | 11/11 |
+| `bng3_finite` `session_export_text(net)` (30-rule) × 20 | 9.432 ms | 3.110 ms | **-67.0%** | 11/11 |
+| `bng3_interchange` `sbml_to_bngl` (15-sp/20-rxn) × 20 | 36.383 ms | 28.190 ms | **-22.5%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(sbml)` (30-rule) × 10 | 20.924 ms | 16.652 ms | **-20.4%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(net)` (30-rule) × 10 | 15.416 ms | 12.517 ms | **-18.8%** | 11/11 |
+| `bng3_interchange` `sbml_to_bngl` (small) × 20 | 26.932 ms | 22.863 ms | **-15.1%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(sbml)` (small) × 20 | 17.157 ms | 14.629 ms | **-14.7%** | 11/11 |
+| `bng3_finite` `session_open` (30-rule) × 10 | 12.940 ms | 11.149 ms | **-13.8%** | 11/11 |
+| `bng3_finite` `session_open` (small) × 20 | 12.143 ms | 11.153 ms | **-8.2%** | 10/11 |
+| `bng3_nf` `nf_run` (50 steps) × 10 | 8.028 ms | 7.877 ms | -1.9% | 6/11 |
+| untouched paths (`session_validate` by source, `analyze(crnt/lna)`, `hello`) | — | — | within ±0.8% noise | — |
+
+### Verification
+- `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
+- Byte-for-byte JSON/BNGL/NET/SBML output parity verified against baseline `74b4d083` across all tested Host ABI ops (`session_open`, `session_validate`, `session_export_text(net)`, `bngl_to_export(sbml/net)`, `sbml_to_bngl`).
+- Native Release `cmake --build` + `ctest --output-on-failure`: **1054/1054 tests passed (0 failures)**, including all `host::` and atomizer C++ tests.

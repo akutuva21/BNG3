@@ -11,8 +11,13 @@
 #include "ast/Expression.hpp"
 #include "ast/Model.hpp"
 
+namespace bng::compile {
+class CompiledModel;
+} // namespace bng::compile
+
 namespace bng::engine {
 struct GeneratedNetwork;
+class ObservableProjection;
 } // namespace bng::engine
 
 namespace bng::io {
@@ -49,6 +54,8 @@ struct DerivedRateInfo {
 
 struct NetWriterOptions {
     bool evaluateExpressions = true;
+    // Optional precompiled model matching `model` to avoid rebuilding CompiledModel.
+    const compile::CompiledModel* precompiled = nullptr;
 };
 
 class NetWriter {
@@ -62,6 +69,11 @@ public:
     static std::unordered_map<std::string, DerivedRateInfo> buildDerivedRateParams(
         const ast::Model& model,
         const engine::GeneratedNetwork& network);
+    static std::unordered_map<std::string, DerivedRateInfo> buildDerivedRateParams(
+        const ast::Model& model,
+        const engine::GeneratedNetwork& network,
+        const compile::CompiledModel& compiledModel,
+        const engine::ObservableProjection& observableProjection);
     static std::optional<double> computeUnitConversionFactor(
         const ast::Rxn& reaction,
         const ast::Model& model,

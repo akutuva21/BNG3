@@ -603,8 +603,10 @@ BNG_HOST_NOINLINE HostResponse handleBnglToExport(const JsonValue& req) {
                 }
             }
         } else if (format == "net") {
+            bng::io::NetWriterOptions netOpts;
+            netOpts.precompiled = &pm.exec->document().model();
             text = bng::io::NetWriter::writeToString(
-                *pm.model, *pm.exec->state().network);
+                *pm.model, *pm.exec->state().network, netOpts);
         } else if (format == "ode") {
             bng::io::XppOdeOptions xppOpts;
             if (optsObj && optsObj->isObject()) {
@@ -631,6 +633,7 @@ BNG_HOST_NOINLINE HostResponse handleBnglToExport(const JsonValue& req) {
                 pm.exec->ensureNetwork(execOpts);
                 netPtr = &*pm.exec->state().network;
             }
+            sbmlOpts.precompiled = &pm.exec->document().model();
             text = bng::io::SbmlWriter::write(*pm.model, netPtr, sbmlOpts);
         } else if (format == "sbml_multi") {
             bng::io::SbmlMultiWriter::Options multiOpts;
@@ -693,8 +696,10 @@ BNG_HOST_NOINLINE HostResponse handleBnglToExport(const JsonValue& req) {
             }
             if (includeSbml && omexOpts.sbmlXml.empty()) {
                 pm.exec->ensureNetwork(execOpts);
+                bng::io::SbmlWriter::Options omexSbmlOpts;
+                omexSbmlOpts.precompiled = &pm.exec->document().model();
                 omexOpts.sbmlXml = bng::io::SbmlWriter::write(
-                    *pm.model, &*pm.exec->state().network);
+                    *pm.model, &*pm.exec->state().network, omexSbmlOpts);
             }
             const auto bundle = bng::io::OmexManifestWriter::buildArchiveBundle(*pm.model, omexOpts);
             archiveFiles = bundle.entries;
