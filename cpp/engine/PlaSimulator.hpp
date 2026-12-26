@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ast/Expression.hpp"
+#include "engine/SsaFunctionalVm.hpp"
 
 namespace bng::ast {
 class Model;
@@ -94,8 +95,20 @@ private:
         std::vector<std::pair<std::size_t, double>> entries;
     };
 
+    struct alignas(32) FastPlaRxn {
+        double effRate = 0.0;        // statFactor * rateConstant (or statFactor if functional)
+        std::uint32_t r0 = 0;        // kind 1..3: reactant 0; kind 4: genReactOff
+        std::uint32_t r1 = 0;        // kind 2: reactant 1; kind 4: genReactLen
+        std::uint32_t stoichOff = 0; // offset into non-fixed CSR stoichiometry
+        std::uint16_t stoichLen = 0; // count of non-fixed stoichiometry entries
+        std::uint8_t kind = 4;       // 0=Zero, 1=Uni, 2=BiDistinct, 3=BiHomo, 4=General
+        std::uint8_t flags = 0;      // bit0=functional, bit1=hasDelay, bit2=nonConsuming, bit3=oobReactant
+    };
+
     void compile();
     void compileGroups();
+    void compileFunctionalVms();
+    void compileDependencies();
 
     double computePropensity(const CompiledReaction& rxn, const std::vector<double>& state) const;
     void computeAllPropensities(const std::vector<double>& state, std::vector<double>& a) const;
@@ -104,6 +117,17 @@ private:
     // Tau calculation
     double computeTau(const std::vector<double>& state, const std::vector<double>& a,
                       const PlaConfig& config) const;
+    double computeTauFromMuSigma(const double* state, double a0, const PlaConfig& config,
+                                 const double* mu, const double* sigma2,
+                                 std::size_t& minSpHint,
+                                 double maxTauForAllEsSkip = 0.0,
+                                 double maxAForAllEsSkip = 0.0,
+                                 bool* fastAllEsOut = nullptr) const;
+    double computeTauScratch(const std::vector<double>& state, const std::vector<double>& a,
+                             double a0, const PlaConfig& config,
+                             std::vector<double>& mu, std::vector<double>& sigma2,
+                             const std::uint64_t* activeWords = nullptr,
+                             std::size_t nActiveWords = 0) const;
 
     // Reaction classification
     std::vector<RxnClass> classifyReactions(const std::vector<double>& a,
@@ -130,10 +154,42 @@ private:
     std::filesystem::path sourceDir_;
     std::vector<CompiledReaction> compiledRxns_;
     std::vector<CompiledGroup> compiledGroups_;
-    std::vector<bool> fixedSpecies_;
+    std::vector<FastPlaRxn> fastRxns_;
+    std::vector<std::uint32_t> stoichSp_;
+    std::vector<std::int32_t> stoichCoeff_;
+    std::vector<double> stoichCoeffD_;
+    std::vector<double> stoichCoeffSqD_;
+    std::vector<std::uint32_t> genReactSp_;
+    std::vector<std::uint8_t> genReactDupOff_;
+    std::vector<std::uint32_t> obsOff_;
+    std::vector<std::uint32_t> obsSp_;
+    std::vector<double> obsWeight_;
+    std::vector<SsaFunctionalVm> funcVms_;
+    std::vector<std::int32_t> rxnVmIdx_;
+    std::vector<std::uint32_t> funcUsedObs_;
+    std::vector<std::uint32_t> spToRxnOff_;
+    std::vector<std::uint32_t> spToRxn_;
+    std::vector<std::uint32_t> rxnToRxnOff_;
+    std::vector<std::uint32_t> rxnToRxn_;
+    std::vector<std::uint32_t> spToObsOff_;
+    std::vector<std::uint32_t> spToObs_;
+    std::vector<double> spToObsWt_;
+    std::vector<std::uint32_t> obsToFuncRxnOff_;
+    std::vector<std::uint32_t> obsToFuncRxn_;
+    std::vector<std::uint32_t> nonFixedSpecies_;
+    std::vector<std::uint32_t> delayReactOff_;
+    std::vector<std::uint32_t> delayReactSp_;
+    std::vector<std::int32_t> delayReactCount_;
+    std::vector<std::uint32_t> delayProdOff_;
+    std::vector<std::uint32_t> delayProdSp_;
+    std::vector<std::uint8_t> fixedSpecies_;
     std::vector<double> speciesG_;
+    std::vector<double> invSpeciesG_;
     std::size_t nSpecies_ = 0;
     bool tIsUserSymbol_ = false;
+    bool hasFunctional_ = false;
+    bool allFuncCompiled_ = false;
+    bool hasAnyDelay_ = false;
     double modelTimeScale_ = 1.0;
 };
 
