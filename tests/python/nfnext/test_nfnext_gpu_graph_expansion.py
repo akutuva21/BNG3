@@ -256,3 +256,242 @@ end model
         bionetgen.load(str(p2)).simulate_nfnext_gpu(
             [0.0, 1.0], seed=1, batch_size=4, backend=backend, mode="graph"
         )
+
+
+def test_nfnext_gpu_graph_cyclic_diffcomp_ring_exclusion_parity(tmp_path: Path):
+    """Verify cyclic type-contact graphs preserve DifferentComplex ring exclusion."""
+    backend = _usable_gpu_backend()
+    if backend is None:
+        return
+
+    src = """begin model
+begin parameters
+  k_on  0.08
+  k_off 0.5
+end parameters
+begin molecule types
+  A(b,c)
+  B(a,c)
+  C(a,b)
+end molecule types
+begin seed species
+  A(b,c) 24
+  B(a,c) 24
+  C(a,b) 24
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules BC B(c!1).C(b!1)
+  Molecules CA C(a!1).A(c!1)
+  Species   TriRing A(b!1,c!3).B(a!1,c!2).C(b!2,a!3)
+end observables
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) k_on, k_off
+  B(c) + C(b) <-> B(c!1).C(b!1) k_on, k_off
+  C(a) + A(c) <-> C(a!1).A(c!1) k_on, k_off
+end reaction rules
+end model
+"""
+    path = tmp_path / "nfnext_cyclic_diffcomp.bngl"
+    path.write_text(src, encoding="utf-8")
+    model = bionetgen.load(str(path))
+    times = [0.0, 0.5, 1.5, 3.0]
+    gpu = model.simulate_nfnext_gpu(
+        times, seed=7401, batch_size=512, backend=backend, mode="graph"
+    )
+    # Every bind rule uses '+', so intramolecular 3-rings must never form.
+    assert np.all(gpu.observables["TriRing"] == 0.0)
+    assert int(np.sum(gpu.event_counts)) > 0
+
+    cpu = _run_nfnext_cpu_ensemble(model, times, n_runs=192, seed_base=7401)
+    _assert_ensemble_parity(cpu, gpu, ("AB", "BC", "CA", "TriRing"))
+
+
+def test_nfnext_gpu_graph_dynamic_lut_parity_and_negative_rate_fail_closed(
+    tmp_path: Path,
+):
+    """Verify host-precomputed 1D dynamic rate LUT parity and negative-rate fail-closed."""
+    backend = _usable_gpu_backend()
+    if backend is None:
+        return
+
+    src_bond = """begin model
+begin parameters
+  k_on  0.04
+  k_off 0.5
+  k_d   0.8
+end parameters
+begin molecule types
+  X(b,s~u~p)
+  Y(x)
+end molecule types
+begin seed species
+  X(b,s~u) 30
+  Y(x) 15
+end seed species
+begin observables
+  Molecules Xp X(s~p)
+  Molecules XY X(b!1).Y(x!1)
+end observables
+begin functions
+  f_act() = 3.0 / (1.0 + (Xp / 10.0)^2)
+end functions
+begin reaction rules
+  X(s~u) -> X(s~p) f_act()
+  X(s~p) -> X(s~u) k_d
+  X(b) + Y(x) <-> X(b!1).Y(x!1) k_on, k_off
+end reaction rules
+end model
+"""
+    p1 = tmp_path / "nfnext_dyn_lut_bond.bngl"
+    p1.write_text(src_bond, encoding="utf-8")
+    m1 = bionetgen.load(str(p1))
+    times = [0.0, 0.5, 1.5, 3.0]
+    gpu = m1.simulate_nfnext_gpu(
+        times, seed=7501, batch_size=512, backend=backend, mode="graph"
+    )
+    cpu = _run_nfnext_cpu_ensemble(m1, times, n_runs=192, seed_base=7501)
+    _assert_ensemble_parity(cpu, gpu, ("Xp", "XY"))
+
+    # Dynamic rate becoming negative must still fail closed (both monomer LUT and graph LUT).
+    src_neg = """begin model
+begin molecule types
+  A(s~u~p)
+end molecule types
+begin seed species
+  A(s~u) 10
+end seed species
+begin observables
+  Molecules Ap A(s~p)
+end observables
+begin functions
+  f_bad() = 2.0 - 3.0 * Ap
+end functions
+begin reaction rules
+  A(s~u) -> A(s~p) f_bad()
+end reaction rules
+end model
+"""
+    p2 = tmp_path / "nfnext_dyn_lut_neg.bngl"
+    p2.write_text(src_neg, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="invalid dynamic rate"):
+        bionetgen.load(str(p2)).simulate_nfnext_gpu(
+            [0.0, 2.0], seed=7502, batch_size=32, backend=backend, mode="graph"
+        )
+
+
+def test_nfnext_gpu_graph_monomer_fastpath_and_capacity_overflow(tmp_path: Path):
+    """Verify bond-free monomer CTMC fast path parity and capacity-overflow fail-closed."""
+    backend = _usable_gpu_backend()
+    if backend is None:
+        return
+
+    src = """begin model
+begin parameters
+  k_prod 4.0
+  k_conv 0.6
+  k_deg  0.3
+end parameters
+begin molecule types
+  S()
+  X(s~a~b)
+end molecule types
+begin seed species
+  S() 5
+  X(s~a) 10
+end seed species
+begin observables
+  Molecules Xa X(s~a)
+  Molecules Xb X(s~b)
+end observables
+begin reaction rules
+  S() -> S() + X(s~a) k_prod
+  X(s~a) -> X(s~b) k_conv
+  X(s~b) -> 0 k_deg
+end reaction rules
+end model
+"""
+    path = tmp_path / "nfnext_monomer_fast.bngl"
+    path.write_text(src, encoding="utf-8")
+    model = bionetgen.load(str(path))
+    times = [0.0, 0.5, 1.5, 3.0]
+    gpu = model.simulate_nfnext_gpu(
+        times, seed=7601, batch_size=512, backend=backend, mode="graph"
+    )
+    gpu2 = model.simulate_nfnext_gpu(
+        times, seed=7601, batch_size=512, backend=backend, mode="graph"
+    )
+    np.testing.assert_array_equal(gpu.observables["Xa"], gpu2.observables["Xa"])
+    np.testing.assert_array_equal(gpu.observables["Xb"], gpu2.observables["Xb"])
+
+    cpu = _run_nfnext_cpu_ensemble(model, times, n_runs=192, seed_base=7601)
+    _assert_ensemble_parity(cpu, gpu, ("Xa", "Xb"))
+
+    # Tiny capacity must still fail closed when creation exceeds max_particles.
+    with pytest.raises(RuntimeError, match="particle capacity exceeded"):
+        model.simulate_nfnext_gpu(
+            [0.0, 4.0],
+            seed=7602,
+            batch_size=16,
+            backend=backend,
+            mode="graph",
+            max_particles=20,
+        )
+
+
+def test_nfnext_gpu_graph_incremental_propensities_multisite_parity(tmp_path: Path):
+    """Verify >8-rule static fast path with incremental propensities and dirty-site bitsets."""
+    backend = _usable_gpu_backend()
+    if backend is None:
+        return
+
+    src = """begin model
+begin parameters
+  k_on  0.03
+  k_off 0.4
+  k_p   1.5
+  k_d   0.7
+end parameters
+begin molecule types
+  R(l,s1~u~p,s2~u~p,s3~u~p,s4~u~p)
+  L(r)
+end molecule types
+begin seed species
+  R(l,s1~u,s2~u,s3~u,s4~u) 25
+  L(r) 25
+end seed species
+begin observables
+  Molecules Bound R(l!+)
+  Molecules P1 R(s1~p)
+  Molecules P2 R(s2~p)
+  Molecules P3 R(s3~p)
+  Molecules P4 R(s4~p)
+end observables
+begin reaction rules
+  R(l) + L(r) <-> R(l!1).L(r!1) k_on, k_off
+  R(l!1,s1~u).L(r!1) -> R(l!1,s1~p).L(r!1) k_p
+  R(s1~p) -> R(s1~u) k_d
+  R(l!1,s2~u).L(r!1) -> R(l!1,s2~p).L(r!1) k_p
+  R(s2~p) -> R(s2~u) k_d
+  R(l!1,s3~u).L(r!1) -> R(l!1,s3~p).L(r!1) k_p
+  R(s3~p) -> R(s3~u) k_d
+  R(l!1,s4~u).L(r!1) -> R(l!1,s4~p).L(r!1) k_p
+  R(s4~p) -> R(s4~u) k_d
+end reaction rules
+end model
+"""
+    path = tmp_path / "nfnext_multisite_inc.bngl"
+    path.write_text(src, encoding="utf-8")
+    model = bionetgen.load(str(path))
+    times = [0.0, 0.5, 1.5, 3.0]
+    gpu = model.simulate_nfnext_gpu(
+        times, seed=7701, batch_size=512, backend=backend, mode="graph"
+    )
+    gpu2 = model.simulate_nfnext_gpu(
+        times, seed=7701, batch_size=512, backend=backend, mode="graph"
+    )
+    for key in ("Bound", "P1", "P2", "P3", "P4"):
+        np.testing.assert_array_equal(gpu.observables[key], gpu2.observables[key])
+
+    cpu = _run_nfnext_cpu_ensemble(model, times, n_runs=192, seed_base=7701)
+    _assert_ensemble_parity(cpu, gpu, ("Bound", "P1", "P2", "P3", "P4"))
