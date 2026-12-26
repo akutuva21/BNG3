@@ -8948,6 +8948,34 @@ BngExecutionResult executeFromBioNetGen(const bng::compile::CompiledModel& sourc
             incIndex.setTrackBound(id, needsBound[id] != 0);
         }
     }
+    // Share already-registered rule SimpleBond / ConnectedPattern lists with non-hot
+    // Molecules observables at zero extra sync cost.
+    for (auto& obs : observables) {
+        if (obs.kind != bng::compile::ObservableKind::Molecules) continue;
+        for (auto& term : obs.terms) {
+            if (term.incSingleListId != IncrementalRuleIndex::kNone ||
+                term.incBondListId != IncrementalRuleIndex::kNone ||
+                term.incConnListId != IncrementalRuleIndex::kNone ||
+                isSimplePopulationObsTerm(term.pattern)) {
+                continue;
+            }
+            const auto& pat = term.pattern;
+            if (pat.nodes.size() == 2 && pat.bonds.size() == 1) {
+                const auto bid = incIndex.findExistingSimpleBond(pat, true);
+                if (bid != IncrementalRuleIndex::kNone) {
+                    term.incBondListId = bid;
+                    continue;
+                }
+            }
+            if (pat.nodes.size() >= 2 && !pat.bonds.empty()) {
+                const auto cid = incIndex.findExistingConnectedPattern(pat);
+                if (cid != IncrementalRuleIndex::kNone) {
+                    term.incConnListId = cid;
+                }
+            }
+        }
+    }
+
     incIndex.initialize(state);
     incIndexInitialized = true;
 

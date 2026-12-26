@@ -1353,6 +1353,85 @@ int main() {
         idx.sync(st);
         assert(idx.connectedList(c1).size() == 1);
     }
+
+    // Verify GenericMatcher::countMatches O(N) fast paths (2-node SameComplex same/distinct/interchangeable,
+    // 2-node SimpleBond, and 3-node connected chain + cyclic triangle) match enumerate().size() exactly.
+    {
+        ModelIR m;
+        MoleculeTypeIR mtA{0, "A", {{"x", {}}, {"y", {}}, {"s", {"0", "1"}}}, false};
+        MoleculeTypeIR mtB{1, "B", {{"x", {}}, {"y", {}}}, false};
+        MoleculeTypeIR mtC{2, "C", {{"x", {}}, {"y", {}}}, false};
+        m.molecule_types = {mtA, mtB, mtC};
+
+        GenericGraphState st(m);
+        // Complex 1: triangle A0-B0-C0-A0 plus A1 attached to B0 via nothing (no, attach A1 to A0)
+        const auto a0 = st.create(0);
+        const auto a1 = st.create(0);
+        const auto a2 = st.create(0);
+        const auto b0 = st.create(1);
+        const auto c0 = st.create(2);
+        st.setSiteState(a0, 2, 1);
+        st.setSiteState(a1, 2, 0);
+        st.setSiteState(a2, 2, 1);
+        st.bind(a0, 0, b0, 0);
+        st.bind(b0, 1, c0, 0);
+        st.bind(c0, 1, a0, 1);
+        // Complex 2: A1 - A2 dimer
+        st.bind(a1, 0, a2, 0);
+        // Monomer A3
+        const auto a3 = st.create(0);
+        (void)a3;
+
+        GenericMatcher gm(m);
+
+        // 2-node SameComplex same-type ordered (A().A())
+        PatternIR pSameOrd;
+        pSameOrd.addNode(0);
+        pSameOrd.addNode(0);
+        pSameOrd.molecularity.push_back({MolecularityKind::SameComplex, 0, 1});
+        assert(gm.countMatches(pSameOrd, st) == gm.enumerate(pSameOrd, st).size());
+        assert(gm.countMatches(pSameOrd, st) == 2); // (a1,a2) and (a2,a1)
+
+        // 2-node SameComplex same-type interchangeable
+        PatternIR pSameInter = pSameOrd;
+        pSameInter.interchangeable.push_back({0, 1});
+        assert(gm.countMatches(pSameInter, st) == gm.enumerate(pSameInter, st).size());
+        assert(gm.countMatches(pSameInter, st) == 1);
+
+        // 2-node SameComplex same-type asymmetric constraints (A(s~0).A(s~1))
+        PatternIR pSameAsym = pSameOrd;
+        pSameAsym.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 2, 0, {}});
+        pSameAsym.nodes[1].constraints.push_back({PatternIR::SiteConstraintKind::State, 2, 1, {}});
+        assert(gm.countMatches(pSameAsym, st) == gm.enumerate(pSameAsym, st).size());
+        assert(gm.countMatches(pSameAsym, st) == 1);
+
+        // 2-node SameComplex distinct types (A().C())
+        PatternIR pSameDist;
+        pSameDist.addNode(0);
+        pSameDist.addNode(2);
+        pSameDist.molecularity.push_back({MolecularityKind::SameComplex, 0, 1});
+        assert(gm.countMatches(pSameDist, st) == gm.enumerate(pSameDist, st).size());
+        assert(gm.countMatches(pSameDist, st) == 1);
+
+        // 2-node SimpleBond (A(x!1).B(x!1))
+        PatternIR pSB;
+        pSB.addNode(0);
+        pSB.addNode(1);
+        pSB.bonds.push_back({0, 0, 1, 0});
+        assert(gm.countMatches(pSB, st) == gm.enumerate(pSB, st).size());
+        assert(gm.countMatches(pSB, st) == 1);
+
+        // 3-node cyclic triangle (A(x!1,y!3).B(x!1,y!2).C(x!2,y!3))
+        PatternIR pTri;
+        pTri.addNode(0);
+        pTri.addNode(1);
+        pTri.addNode(2);
+        pTri.bonds.push_back({0, 0, 1, 0});
+        pTri.bonds.push_back({1, 1, 2, 0});
+        pTri.bonds.push_back({2, 1, 0, 1});
+        assert(gm.countMatches(pTri, st) == gm.enumerate(pTri, st).size());
+        assert(gm.countMatches(pTri, st) == 1);
+    }
     std::cout << "nfnext tests: PASS\n";
     return 0;
 }
