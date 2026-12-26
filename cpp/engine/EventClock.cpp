@@ -1,4 +1,5 @@
 #include "OdeIntegrator.hpp"
+#include "SimulationSession.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -44,8 +45,7 @@ void OdeIntegrator::initializePeriodicEventClocks(const std::vector<double>& sta
                 if (isClockSymbol(nm)) return false;
                 if (observableIndex_.count(nm) > 0) return false;
                 if (eventDependentParameterNames_.count(nm) > 0) return false;
-                if (model_.getParameters().contains(nm) &&
-                    model_.getParameters().isTimeDependent(nm)) return false;
+                if (isTimeDependentParameter(nm)) return false;
                 return true;
             }
             case ast::ExpressionKind::ObservableRef:

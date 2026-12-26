@@ -3,10 +3,11 @@
 #include <filesystem>
 
 #include "ast/Model.hpp"
-#include "engine/NetworkGenerator.hpp"
 #include "engine/OdeIntegrator.hpp"
 
 namespace bng::engine {
+
+struct GeneratedNetwork;
 
 /**
  * SsaSimulator - Dedicated first-class exact Gillespie SSA engine.

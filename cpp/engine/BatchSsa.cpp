@@ -1,6 +1,8 @@
 #include "compile/CompiledModel.hpp"
 #include "engine/BatchSsa.hpp"
 #include "engine/DelayedSemanticsGuard.hpp"
+#include "engine/NetworkGenerator.hpp"
+#include "engine/OdeIntegrator.hpp"
 
 #include <algorithm>
 #include <chrono>

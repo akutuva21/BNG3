@@ -14348,4 +14348,9 @@ void OdeIntegrator::loadTfun(const std::string& name,
     tfunRegistry_.addTable(name, std::move(table));
 }
 
+bool OdeIntegrator::isTimeDependentParameter(const std::string& name) const {
+    return model_.getParameters().contains(name) &&
+           model_.getParameters().isTimeDependent(name);
+}
+
 } // namespace bng::engine

@@ -1,4 +1,5 @@
 #include "engine/SsaSimulator.hpp"
+#include "engine/NetworkGenerator.hpp"
 
 #include <algorithm>
 #include <cassert>

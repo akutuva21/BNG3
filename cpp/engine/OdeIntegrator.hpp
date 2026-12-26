@@ -1,19 +1,31 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
-#include "ast/Model.hpp"
+#include "ast/Event.hpp"
+#include "ast/Expression.hpp"
 #include "io/TfunReader.hpp"
 #include "ast/ModelFunctionEvaluator.hpp"
 #include "compile/CompiledRateLaw.hpp"
 #include "engine/SsaFunctionalVm.hpp"
-#include "NetworkGenerator.hpp"
+
+namespace bng::ast {
+class Compartment;
+class Model;
+} // namespace bng::ast
 
 namespace bng::engine {
+
+struct GeneratedNetwork;
+struct SimulationSession;
 
 // The reactant-count offset canonical BioNetGen applies to a repeated
 // identical reactant.
@@ -665,6 +677,7 @@ private:
     bool isClockSymbol(const std::string& name) const {
         return name == "time" || (name == "t" && !tIsUserSymbol_);
     }
+    bool isTimeDependentParameter(const std::string& name) const;
     // Seconds per declared model time unit (1.0 when unset/second or units off).
     double modelTimeScale_ = 1.0;
     double expressionClock(double solverTime) const {

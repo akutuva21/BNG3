@@ -642,8 +642,6 @@ ReactionClass * System::getReactionByName(string rName)
 		}
 	}
 	return 0;
-	cerr<<"!!! warning !!! cannot find reaction type name '"<< rName << "' in System: '"<<this->name<<"'"<<endl;
-	throw std::runtime_error("NFsim System error at line 624");
 }
 
 

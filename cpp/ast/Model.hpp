@@ -7,6 +7,7 @@
 #include "Compartment.hpp"
 #include "BarrierPattern.hpp"
 #include "EnergyPattern.hpp"
+#include "Event.hpp"
 #include "Expression.hpp"
 #include "Function.hpp"
 #include "GraphTypeRegistry.hpp"
@@ -33,22 +34,6 @@ inline constexpr char kUnsupportedEventExecutionMessage[] =
 struct Action {
     std::string name;
     std::map<std::string, std::string> arguments;
-};
-
-struct EventAssignment {
-    std::string target;
-    Expression value;
-};
-
-struct Event {
-    std::string id;
-    Expression trigger;
-    bool initialValue = false;
-    bool persistent = true;
-    bool useValuesFromTriggerTime = true;
-    std::optional<Expression> delay;
-    std::optional<Expression> priority;
-    std::vector<EventAssignment> assignments;
 };
 
 class Model {
