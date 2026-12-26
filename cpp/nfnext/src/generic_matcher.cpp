@@ -2010,6 +2010,327 @@ std::size_t GenericMatcher::countMatches(const PatternIR& pattern,
         if (const auto independent = countIndependent(pattern, state)) {
             return independent->count;
         }
+        // O(N) fast path for 2-node 0-bond SameComplex patterns (e.g. Dimers egfr().egfr()).
+        if (pattern.nodes.size() == 2 && pattern.aliases.empty() &&
+            pattern.connected_to.empty() && pattern.species_compartments.empty() &&
+            !pattern.molecularity.empty()) {
+            bool allSame = true;
+            for (const auto& mc : pattern.molecularity) {
+                if (mc.kind != MolecularityKind::SameComplex) { allSame = false; break; }
+            }
+            bool interOk = pattern.interchangeable.empty();
+            bool isInter = false;
+            if (!interOk && pattern.interchangeable.size() == 1 &&
+                pattern.interchangeable[0].size() == 2) {
+                const auto a = pattern.interchangeable[0][0];
+                const auto b = pattern.interchangeable[0][1];
+                if ((a == 0 && b == 1) || (a == 1 && b == 0)) {
+                    interOk = true;
+                    isInter = true;
+                }
+            }
+            const auto& n0 = pattern.nodes[0];
+            const auto& n1 = pattern.nodes[1];
+            if (allSame && interOk &&
+                !hasDuplicateSiteNames(n0.molecule_type) &&
+                !hasDuplicateSiteNames(n1.molecule_type) &&
+                lookupType(n0.molecule_type) && lookupType(n1.molecule_type)) {
+                if (state.hasNoBonds()) return 0;
+                const auto& s0 = state.liveSlotsOfType(n0.molecule_type);
+                const auto& s1 = state.liveSlotsOfType(n1.molecule_type);
+                if (s0.empty() || s1.empty()) return 0;
+                state.ensureComplexTrackingReady();
+                const std::size_t cap = std::max(state.capacity(), state.complexIdCapacity());
+                if (freq_stamp_.size() < cap) {
+                    freq_stamp_.resize(cap, 0);
+                    freq_count_.resize(cap, 0);
+                }
+                if (++freq_epoch_ == 0) {
+                    std::fill(freq_stamp_.begin(), freq_stamp_.end(), 0);
+                    freq_epoch_ = 1;
+                }
+                const std::uint32_t ep = freq_epoch_;
+                std::size_t total = 0;
+                if (n0.molecule_type != n1.molecule_type) {
+                    const bool s0Smaller = (s0.size() <= s1.size());
+                    const auto& buildSlots = s0Smaller ? s0 : s1;
+                    const auto& probeSlots = s0Smaller ? s1 : s0;
+                    const auto& buildNode = s0Smaller ? n0 : n1;
+                    const auto& probeNode = s0Smaller ? n1 : n0;
+                    for (const auto slot : buildSlots) {
+                        if (!state.anySiteBoundAtSlot(slot)) continue;
+                        if (!nodeMatchesSlotKnownType(buildNode, slot, state)) continue;
+                        const std::uint32_t cid = state.complexIdAtSlot(slot);
+                        if (freq_stamp_[cid] != ep) {
+                            freq_stamp_[cid] = ep;
+                            freq_count_[cid] = 1;
+                        } else {
+                            ++freq_count_[cid];
+                        }
+                    }
+                    for (const auto slot : probeSlots) {
+                        if (!state.anySiteBoundAtSlot(slot)) continue;
+                        if (!nodeMatchesSlotKnownType(probeNode, slot, state)) continue;
+                        const std::uint32_t cid = state.complexIdAtSlot(slot);
+                        if (freq_stamp_[cid] == ep) total += freq_count_[cid];
+                    }
+                    return total;
+                }
+                // Same-type pair: pack (c0 << 32) | c1 per complex in a single pass.
+                if (isInter) {
+                    // Interchangeable nodes may still have identical or distinct constraints;
+                    // for identical constraints (standard BNGL), ordered pairs / 2 is exact.
+                    const bool sameNode =
+                        n0.compartment == n1.compartment &&
+                        n0.constraints.size() == n1.constraints.size() &&
+                        std::equal(n0.constraints.begin(), n0.constraints.end(),
+                                   n1.constraints.begin(),
+                                   [](const auto& a, const auto& b) {
+                                       return a.kind == b.kind && a.site == b.site &&
+                                              a.state == b.state && a.states == b.states;
+                                   });
+                    if (sameNode) {
+                        for (const auto slot : s0) {
+                            if (!state.anySiteBoundAtSlot(slot)) continue;
+                            if (!nodeMatchesSlotKnownType(n0, slot, state)) continue;
+                            const std::uint32_t cid = state.complexIdAtSlot(slot);
+                            if (freq_stamp_[cid] != ep) {
+                                freq_stamp_[cid] = ep;
+                                freq_count_[cid] = 1;
+                            } else {
+                                total += freq_count_[cid];
+                                ++freq_count_[cid];
+                            }
+                        }
+                        return total;
+                    }
+                } else {
+                    for (const auto slot : s0) {
+                        if (!state.anySiteBoundAtSlot(slot)) continue;
+                        const bool m0 = nodeMatchesSlotKnownType(n0, slot, state);
+                        const bool m1 = nodeMatchesSlotKnownType(n1, slot, state);
+                        if (!m0 && !m1) continue;
+                        const std::uint32_t cid = state.complexIdAtSlot(slot);
+                        std::size_t packed = 0;
+                        if (freq_stamp_[cid] != ep) {
+                            freq_stamp_[cid] = ep;
+                        } else {
+                            packed = freq_count_[cid];
+                            if (m0) total += (packed & 0xFFFFFFFFu);
+                            if (m1) total += (packed >> 32);
+                        }
+                        freq_count_[cid] = packed + (m0 ? (std::size_t{1} << 32) : 0) + (m1 ? 1u : 0);
+                    }
+                    return total;
+                }
+            }
+        }
+    }
+    // Zero-alloc O(N) fast path for 2-node 1-bond patterns (mirrors countAndSampleSimpleBond).
+    if (pattern.nodes.size() == 2 && pattern.bonds.size() == 1 &&
+        pattern.aliases.empty() && pattern.connected_to.empty() &&
+        pattern.species_compartments.empty() && pattern.interchangeable.empty()) {
+        bool allSame = true;
+        for (const auto& mc : pattern.molecularity) {
+            if (mc.kind != MolecularityKind::SameComplex) { allSame = false; break; }
+        }
+        const auto& bond = pattern.bonds.front();
+        if (allSame && bond.first != bond.second) {
+            const auto* type0 = lookupType(pattern.nodes[0].molecule_type);
+            const auto* type1 = lookupType(pattern.nodes[1].molecule_type);
+            if (type0 && type1) {
+                if (state.hasNoBonds()) return 0;
+                const bool dup0 = hasDuplicateSiteNames(pattern.nodes[0].molecule_type);
+                const bool dup1 = hasDuplicateSiteNames(pattern.nodes[1].molecule_type);
+                bool simpleOk = true;
+                NodeSiteSpec spec0, spec1;
+                if (dup0) {
+                    spec0 = buildNodeSiteSpec(pattern, 0, *type0);
+                    if (spec0.mentioned.size() > 1) simpleOk = false;
+                }
+                if (simpleOk && dup1) {
+                    spec1 = buildNodeSiteSpec(pattern, 1, *type1);
+                    if (spec1.mentioned.size() > 1) simpleOk = false;
+                }
+                if (simpleOk) {
+                    const std::size_t sz0 = state.liveSlotsOfType(pattern.nodes[0].molecule_type).size();
+                    const std::size_t sz1 = state.liveSlotsOfType(pattern.nodes[1].molecule_type).size();
+                    if (sz0 == 0 || sz1 == 0) return 0;
+                    const std::size_t aNode = (sz1 < sz0) ? 1 : 0;
+                    const std::size_t bNode = 1 - aNode;
+                    const std::uint16_t aPatSite = static_cast<std::uint16_t>(
+                        (bond.first == aNode) ? bond.first_site : bond.second_site);
+                    const std::uint16_t bPatSite = static_cast<std::uint16_t>(
+                        (bond.first == aNode) ? bond.second_site : bond.first_site);
+                    const auto& nodeA = pattern.nodes[aNode];
+                    const auto& nodeB = pattern.nodes[bNode];
+                    const bool dupA = (aNode == 0) ? dup0 : dup1;
+                    const bool dupB = (bNode == 0) ? dup0 : dup1;
+                    const NodeSiteSpec& specA = (aNode == 0) ? spec0 : spec1;
+                    const NodeSiteSpec& specB = (bNode == 0) ? spec0 : spec1;
+                    const auto& slotsA = state.liveSlotsOfType(nodeA.molecule_type);
+                    std::array<std::uint16_t, 1> singleA{aPatSite};
+                    const std::uint16_t* aSitesData = dupA ? specA.same_name_sites[aPatSite].data() : singleA.data();
+                    const std::size_t aSitesLen = dupA ? specA.same_name_sites[aPatSite].size() : 1;
+                    const bool hasCompA = nodeA.compartment.has_value();
+                    const CompartmentId reqCompA = hasCompA ? *nodeA.compartment : 0;
+                    const bool hasCompB = nodeB.compartment.has_value();
+                    const CompartmentId reqCompB = hasCompB ? *nodeB.compartment : 0;
+                    std::size_t count = 0;
+                    for (const auto slot : slotsA) {
+                        if (!state.anySiteBoundAtSlot(slot)) continue;
+                        if (hasCompA && state.compartmentAtSlot(slot) != reqCompA) continue;
+                        if (!dupA && !nodeMatchesSlotKnownType(nodeA, slot, state)) continue;
+                        const std::size_t baseA = state.slotBase(slot);
+                        for (std::size_t ai = 0; ai < aSitesLen; ++ai) {
+                            const std::uint16_t sA = aSitesData[ai];
+                            const auto bi = state.bondAtOffset(baseA + sA);
+                            if (!bi.particle.valid() || bi.particle.index == slot) continue;
+                            const auto pB = bi.particle;
+                            if (!state.alive(pB) || state.typeAtSlot(pB.index) != nodeB.molecule_type) continue;
+                            if (hasCompB && state.compartmentAtSlot(pB.index) != reqCompB) continue;
+                            if (dupA && !concreteSiteSatisfiesAtOffset(nodeA, specA, aPatSite, sA, baseA, state)) continue;
+                            const std::uint16_t sB = bi.site;
+                            if (!dupB) {
+                                if (sB != bPatSite) continue;
+                                if (!nodeMatchesSlotKnownType(nodeB, pB.index, state)) continue;
+                            } else {
+                                const auto& allowedB = specB.same_name_sites[bPatSite];
+                                if (std::find(allowedB.begin(), allowedB.end(), sB) == allowedB.end()) continue;
+                                if (!concreteSiteSatisfiesAtOffset(nodeB, specB, bPatSite, sB,
+                                                                   state.slotBase(pB.index), state)) continue;
+                            }
+                            ++count;
+                        }
+                    }
+                    return count;
+                }
+            }
+        }
+    }
+    // Zero-alloc O(min-pop) spanning-tree counter for non-dup k-node connected bond patterns (3 <= k <= 16).
+    if (pattern.nodes.size() >= 3 && pattern.nodes.size() <= 16 &&
+        !pattern.bonds.empty() && pattern.aliases.empty() &&
+        pattern.connected_to.empty() && pattern.species_compartments.empty() &&
+        pattern.interchangeable.empty()) {
+        bool ok = true;
+        for (const auto& mc : pattern.molecularity) {
+            if (mc.kind != MolecularityKind::SameComplex) { ok = false; break; }
+        }
+        const std::size_t n = pattern.nodes.size();
+        for (std::size_t u = 0; u < n && ok; ++u) {
+            const TypeId tid = pattern.nodes[u].molecule_type;
+            if (!lookupType(tid) || hasDuplicateSiteNames(tid)) ok = false;
+        }
+        if (ok) {
+            if (state.hasNoBonds()) return 0;
+            // Pick anchor with smallest live population.
+            std::size_t anchor = 0;
+            std::size_t bestPop = state.liveSlotsOfType(pattern.nodes[0].molecule_type).size();
+            for (std::size_t u = 1; u < n; ++u) {
+                const std::size_t pop = state.liveSlotsOfType(pattern.nodes[u].molecule_type).size();
+                if (pop < bestPop) { bestPop = pop; anchor = u; }
+            }
+            if (bestPop == 0) return 0;
+
+            struct Step { std::uint16_t node; std::uint16_t parent; std::uint16_t pSite; std::uint16_t mSite; };
+            struct ExBond { std::uint16_t a; std::uint16_t sa; std::uint16_t b; std::uint16_t sb; };
+            std::array<Step, 16> plan{};
+            std::array<std::uint8_t, 16> inPlan{};
+            std::array<std::uint16_t, 16> depthOf{};
+            std::size_t planLen = 0;
+            inPlan[anchor] = 1;
+            depthOf[anchor] = 0;
+            plan[planLen++] = {static_cast<std::uint16_t>(anchor), 0, 0, 0};
+            for (std::size_t head = 0; head < planLen; ++head) {
+                const std::uint16_t cur = plan[head].node;
+                for (const auto& b : pattern.bonds) {
+                    if (b.first == b.second) continue;
+                    std::uint16_t nb = 0, pS = 0, mS = 0;
+                    if (b.first == cur) {
+                        nb = static_cast<std::uint16_t>(b.second);
+                        pS = static_cast<std::uint16_t>(b.first_site);
+                        mS = static_cast<std::uint16_t>(b.second_site);
+                    } else if (b.second == cur) {
+                        nb = static_cast<std::uint16_t>(b.first);
+                        pS = static_cast<std::uint16_t>(b.second_site);
+                        mS = static_cast<std::uint16_t>(b.first_site);
+                    } else {
+                        continue;
+                    }
+                    if (!inPlan[nb]) {
+                        inPlan[nb] = 1;
+                        depthOf[nb] = static_cast<std::uint16_t>(planLen);
+                        plan[planLen++] = {nb, cur, pS, mS};
+                    }
+                }
+            }
+            if (planLen == n) {
+                std::vector<ExBond> extraBonds;
+                for (const auto& b : pattern.bonds) {
+                    const std::uint16_t deeper = std::max(depthOf[b.first], depthOf[b.second]);
+                    bool isTree = false;
+                    if (deeper > 0 && b.first != b.second) {
+                        const auto& st = plan[deeper];
+                        if ((st.node == b.first && st.parent == b.second &&
+                             st.mSite == b.first_site && st.pSite == b.second_site) ||
+                            (st.node == b.second && st.parent == b.first &&
+                             st.mSite == b.second_site && st.pSite == b.first_site)) {
+                            isTree = true;
+                        }
+                    }
+                    if (!isTree) {
+                        extraBonds.push_back({static_cast<std::uint16_t>(b.first),
+                                              static_cast<std::uint16_t>(b.first_site),
+                                              static_cast<std::uint16_t>(b.second),
+                                              static_cast<std::uint16_t>(b.second_site)});
+                    }
+                }
+                const auto& anchorNode = pattern.nodes[anchor];
+                const auto& anchorSlots = state.liveSlotsOfType(anchorNode.molecule_type);
+                std::size_t count = 0;
+                ParticleId assign[16];
+                for (const auto slot : anchorSlots) {
+                    if (!state.anySiteBoundAtSlot(slot)) continue;
+                    if (!nodeMatchesSlotKnownType(anchorNode, slot, state)) continue;
+                    assign[anchor] = state.particleAtSlot(slot);
+                    bool matched = true;
+                    for (std::size_t d = 1; d < n; ++d) {
+                        const auto& st = plan[d];
+                        const auto bi = state.bondAtSlot(assign[st.parent].index, st.pSite);
+                        if (!bi.particle.valid() || bi.site != st.mSite || !state.alive(bi.particle)) {
+                            matched = false;
+                            break;
+                        }
+                        if (state.typeAtSlot(bi.particle.index) != pattern.nodes[st.node].molecule_type) {
+                            matched = false;
+                            break;
+                        }
+                        for (std::size_t prev = 0; prev < d; ++prev) {
+                            if (assign[plan[prev].node] == bi.particle) {
+                                matched = false;
+                                break;
+                            }
+                        }
+                        if (!matched || !nodeMatchesSlotKnownType(pattern.nodes[st.node], bi.particle.index, state)) {
+                            matched = false;
+                            break;
+                        }
+                        assign[st.node] = bi.particle;
+                    }
+                    if (!matched) continue;
+                    for (const auto& eb : extraBonds) {
+                        const auto bi = state.bondAtSlot(assign[eb.a].index, eb.sa);
+                        if (bi.particle != assign[eb.b] || bi.site != eb.sb) {
+                            matched = false;
+                            break;
+                        }
+                    }
+                    if (matched) ++count;
+                }
+                return count;
+            }
+        }
     }
     if (pattern.interchangeable.empty()) {
         std::size_t count = 0;
