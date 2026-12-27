@@ -791,3 +791,133 @@ TEST_CASE("PatternGraph bulk build and inline typed Node constructors preserve M
     REQUIRE(g.match_index().entries.size() == 4);
     REQUIRE(&b->get_state() == &BNGcore::BOUND_STATE);
 }
+
+TEST_CASE("Ullmann: count_matches, has_match, pointer-walk, bitset-RI, and >64 undo-trail parity",
+          "[Ullmann][PatternMatching]") {
+    // 1. Multi-word (>64) chain with >64-node sub-chain pattern exercises undo-trail fallback.
+    std::string chain20;
+    for (int i = 0; i < 20; ++i) {
+        if (i > 0) chain20 += ".";
+        chain20 += "A(l";
+        if (i > 0) chain20 += "!" + std::to_string(i);
+        chain20 += ",r";
+        if (i + 1 < 20) chain20 += "!" + std::to_string(i + 1);
+        chain20 += ",x~" + std::string((i % 3 == 0) ? "1" : "0") + ")";
+    }
+    std::string sub17;
+    for (int i = 0; i < 17; ++i) {
+        if (i > 0) sub17 += ".";
+        sub17 += "A(";
+        bool comma = false;
+        if (i > 0) { sub17 += "l!" + std::to_string(i); comma = true; }
+        if (i + 1 < 17) { if (comma) sub17 += ","; sub17 += "r!" + std::to_string(i + 1); comma = true; }
+        if (comma) sub17 += ",";
+        sub17 += "x~" + std::string((i % 3 == 0) ? "1" : "0") + ")";
+    }
+    auto model = parseModel(
+        "begin parameters\n  k 1.0\nend parameters\n"
+        "begin molecule types\n  A(l,r,x~0~1)\n  M(s,s,s,s,t~0~1)\nend molecule types\n"
+        "begin seed species\n"
+        "  " + chain20 + " 1\n"
+        "  M(s!1,s!2,s,s,t~0).M(s!1,s!3,s,s,t~1).M(s!2,s!3,s,s,t~0) 1\n"
+        "  A(l,r,x~0) 1\n"
+        "end seed species\n"
+        "begin reaction rules\n"
+        "  " + sub17 + " -> 0 k\n"
+        "  A(r!1,x~1).A(l!1,r!2,x~0).A(l!2,x~0) -> 0 k\n"
+        "  M(s!1,s,s,t~0).M(s!1,s,t~1) -> 0 k\n"
+        "  M(s!+,s!?,t~0) -> 0 k\n"
+        "  A(x~1).A(x~0) -> 0 k\n"
+        "end reaction rules\n");
+
+    const auto& chainG = model->getSeedSpecies()[0].getGraph();
+    const auto& triM = model->getSeedSpecies()[1].getGraph();
+    const auto& monoA = model->getSeedSpecies()[2].getGraph();
+    const auto& patSub17 = model->getReactionRules()[0].getReactantPatterns()[0].getGraph();
+    const auto& patChain3 = model->getReactionRules()[1].getReactantPatterns()[0].getGraph();
+    const auto& patDupM = model->getReactionRules()[2].getReactantPatterns()[0].getGraph();
+    const auto& patWildM = model->getReactionRules()[3].getReactantPatterns()[0].getGraph();
+    const auto& patDisc = model->getReactionRules()[4].getReactantPatterns()[0].getGraph();
+
+    REQUIRE(patSub17.size() > 64);
+    REQUIRE(chainG.size() > 64);
+
+    // Check parity between count_matches, has_match, for_each_match, and set_max_maps across all paths.
+    auto checkParity = [](const BNGcore::PatternGraph& pat, const BNGcore::PatternGraph& tgt, size_t expected) {
+        BNGcore::UllmannSGIso u(pat, tgt);
+        const size_t cnt = u.count_matches();
+        const bool has = u.has_match();
+        const size_t vis = u.for_each_match([](BNGcore::Node* const*, size_t) { return true; });
+        REQUIRE(cnt == expected);
+        REQUIRE(vis == expected);
+        REQUIRE(has == (expected > 0));
+        if (expected >= 2) {
+            u.set_max_maps(2);
+            REQUIRE(u.count_matches() == 2);
+            REQUIRE(u.for_each_match([](BNGcore::Node* const*, size_t) { return true; }) == 2);
+            u.set_max_maps(0);
+        }
+    };
+
+    checkParity(patSub17, chainG, 2);
+    checkParity(patChain3, chainG, 6);
+    // 2 bonds (t~0 <-> t~1) * 2! ways for (s,s) on t~0 * 2 ways for (s) on t~1 = 8
+    checkParity(patDupM, triM, 8);
+    checkParity(patDisc, chainG, 7 * 13);
+    checkParity(patChain3, monoA, 0);
+
+    // Pinned node from a DIFFERENT graph must yield 0 matches (in-target check in pointer-walk).
+    {
+        BNGcore::UllmannSGIso u(patChain3, chainG);
+        const BNGcore::Node* patMol = patChain3.node_vector()[0];
+        const BNGcore::Node* foreignNode = monoA.node_vector()[0];
+        u.constrain_node(patMol, foreignNode);
+        REQUIRE(u.count_matches() == 0);
+        REQUIRE_FALSE(u.has_match());
+    }
+
+    // Wildcard-bond flat dedup on duplicate-site complex: 2 M(t~0) molecules each with 2 bound + 2 free sites.
+    // Distinct (M, s_bound, s_any, t~0) non-wildcard tuples per M(t~0): 2 * 3 = 6 -> 12 total across 2 M(t~0).
+    REQUIRE(core::countPatternMatches(patWildM, triM) == 12);
+}
+
+TEST_CASE("PatternMatching: exact automorphism leaf-twig factoring and 1-WL core parity",
+          "[Ullmann][PatternMatching]") {
+    auto model = parseModel(R"(
+begin parameters
+    k 1.0
+end parameters
+begin molecule types
+    L(r,r,r)
+    R(l,l)
+    M(s,s,s,s)
+    A(l,r,x~0~1)
+end molecule types
+begin seed species
+end seed species
+begin reaction rules
+    L(r!1,r!2,r!3).R(l!1,l).R(l!2,l).R(l!3,l) -> 0 k
+    M(s!1,s!2,s!3,s!4).M(s!1,s,s,s).M(s!2,s,s,s).M(s!3,s,s,s).M(s!4,s,s,s) -> 0 k
+    A(l!4,r!1,x~0).A(l!1,r!2,x~0).A(l!2,r!3,x~0).A(l!3,r!4,x~0) -> 0 k
+    A(l!6,r!1,x~0).A(l!1,r!2,x~1).A(l!2,r!3,x~0).A(l!3,r!4,x~1).A(l!4,r!5,x~0).A(l!5,r!6,x~1) -> 0 k
+    A(l,r!1,x~0).A(l!1,r!2,x~0).A(l!2,r,x~1) -> 0 k
+    L(r!+,r!+,r!?) -> 0 k
+    A(x~0).A(x~0) -> 0 k
+end reaction rules
+)");
+    const auto& rules = model->getReactionRules();
+    // L(r!1,r!2,r!3).R(l!1,l).R(l!2,l).R(l!3,l): 3! = 6
+    REQUIRE(core::countExactPatternAutomorphisms(rules[0].getReactantPatterns()[0].getGraph()) == 6);
+    // Symmetric 4-arm star of M(s,s,s,s): 4! * (3!)^4 = 24 * 1296 = 31104
+    REQUIRE(core::countExactPatternAutomorphisms(rules[1].getReactantPatterns()[0].getGraph()) == 31104);
+    // Directed 4-ring of identical A(x~0): 4 cyclic rotations
+    REQUIRE(core::countExactPatternAutomorphisms(rules[2].getReactantPatterns()[0].getGraph()) == 4);
+    // Directed 6-ring with alternating x~0/x~1: 3 rotations
+    REQUIRE(core::countExactPatternAutomorphisms(rules[3].getReactantPatterns()[0].getGraph()) == 3);
+    // Asymmetric directed chain: 1
+    REQUIRE(core::countExactPatternAutomorphisms(rules[4].getReactantPatterns()[0].getGraph()) == 1);
+    // Wildcard bond pattern L(r!+,r!+,r!?): swapping the two identical !+ sites = 2
+    REQUIRE(core::countExactPatternAutomorphisms(rules[5].getReactantPatterns()[0].getGraph()) == 2);
+    // Disconnected identical monomers A(x~0).A(x~0): 2
+    REQUIRE(core::countExactPatternAutomorphisms(rules[6].getReactantPatterns()[0].getGraph()) == 2);
+}
