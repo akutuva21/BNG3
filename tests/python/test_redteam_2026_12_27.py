@@ -27,26 +27,21 @@ def _run_nf_mean(
     tmp_path: Path,
 ) -> tuple[float, float]:
     vals: list[float] = []
-    if engine == "nfnext":
-        model = cpp.parse_string(bngl)
-        for seed in range(1, n_runs + 1):
-            res = cpp.simulate_nfnext(model, t_end=t_end, n_steps=n_steps, seed=seed)
-            vals.append(float(res["observables"][obs][-1]))
-    elif engine == "nfcore":
+    if engine == "nfcore":
         model = cpp.parse_string(bngl)
         for seed in range(1, n_runs + 1):
             res = cpp.simulate_nf(model, t_end=t_end, n_steps=n_steps, seed=seed)
             vals.append(float(res["observables"][obs][-1]))
-    elif engine == "rm":
+    elif engine in ("nfnext", "rm"):
         for seed in range(1, n_runs + 1):
-            p = tmp_path / f"rm_{seed}.bngl"
+            p = tmp_path / f"{engine}_{seed}.bngl"
             p.write_text(
                 bngl
-                + f'\nsimulate({{method=>"rm",t_end=>{t_end},n_steps=>{n_steps},seed=>{seed}}})\n',
+                + f'\nsimulate({{method=>"{engine}",t_end=>{t_end},n_steps=>{n_steps},seed=>{seed}}})\n',
                 encoding="utf-8",
             )
             bionetgen.run(str(p), out=str(tmp_path), suppress=True)
-            gdat = tmp_path / f"rm_{seed}.gdat"
+            gdat = tmp_path / f"{engine}_{seed}.gdat"
             lines = [
                 line.strip()
                 for line in gdat.read_text(encoding="utf-8").splitlines()
@@ -193,3 +188,51 @@ end model
     assert abs(mean_t1 - ode_t1) <= max(4.0 * se_t1, 4.0), (
         f"{engine} local func A1t1={mean_t1:.2f}±{se_t1:.2f} != ODE {ode_t1:.2f}"
     )
+
+
+@pytest.mark.parametrize("engine", ["nfnext", "nfcore", "rm"])
+@pytest.mark.parametrize(
+    "modifier",
+    [
+        "include_reactants(1,B()) include_reactants(1,C())",
+        "include_products(1,B()) include_products(1,C())",
+        "exclude_reactants(1,B()) exclude_reactants(1,C())",
+        "exclude_products(1,B()) exclude_products(1,C())",
+    ],
+)
+def test_nf_engines_coalesce_repeated_slot_filter_clauses_disjunctively(
+    tmp_path: Path, engine: str, modifier: str
+) -> None:
+    """RT-2026-12-27-02: Separate include_reactants/include_products clauses on the
+    same pattern slot must be evaluated disjunctively (OR), matching BNG2.pl and ODE."""
+    bngl = f"""begin model
+begin parameters
+  k 0.5
+end parameters
+begin molecule types
+  A(b,s~0~1)
+  B(a)
+  C(a)
+  D(a)
+end molecule types
+begin seed species
+  A(b!1,s~0).B(a!1) 100
+  A(b!1,s~0).C(a!1) 100
+  A(b!1,s~0).D(a!1) 100
+end seed species
+begin observables
+  Molecules A1 A(s~1)
+end observables
+begin reaction rules
+  A(s~0) -> A(s~1) k {modifier}
+end reaction rules
+end model
+"""
+    ode_a1 = _run_ode_final(bngl, "A1", t_end=1.5, n_steps=5)
+    mean_a1, se_a1 = _run_nf_mean(
+        bngl, "A1", t_end=1.5, n_steps=5, n_runs=20, engine=engine, tmp_path=tmp_path
+    )
+    assert abs(mean_a1 - ode_a1) <= max(4.0 * se_a1, 5.0), (
+        f"{engine} {modifier} A1={mean_a1:.2f}±{se_a1:.2f} != ODE {ode_a1:.2f}"
+    )
+

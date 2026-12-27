@@ -180,7 +180,26 @@ void parseFilter(const std::string& modifier,
             return;
         }
     }
-    filters.push_back(std::move(filter));
+    // Coalesce repeated clauses targeting the same (include, products, patternIndex)
+    // slot into one CompiledFilter so separate include_reactants(1, B())
+    // include_reactants(1, C()) clauses are disjunctive (B OR C), matching BNG2.pl's
+    // per-slot Rinclude/Pinclude/Rexclude/Pexclude lists and NetworkGenerator.
+    auto existing = std::find_if(filters.begin(), filters.end(), [&](const CompiledFilter& f) {
+        return f.include == filter.include && f.products == filter.products &&
+               f.patternIndex == filter.patternIndex;
+    });
+    if (existing != filters.end()) {
+        existing->sourcePatterns.insert(
+            existing->sourcePatterns.end(),
+            std::make_move_iterator(filter.sourcePatterns.begin()),
+            std::make_move_iterator(filter.sourcePatterns.end()));
+        existing->patterns.insert(
+            existing->patterns.end(),
+            std::make_move_iterator(filter.patterns.begin()),
+            std::make_move_iterator(filter.patterns.end()));
+    } else {
+        filters.push_back(std::move(filter));
+    }
 }
 
 void parseFilters(const ast::ReactionRule& rule,
