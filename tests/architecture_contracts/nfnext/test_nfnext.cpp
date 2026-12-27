@@ -1264,6 +1264,174 @@ int main() {
         assert(idx.singleList(idRPart).size() == 1);
         (void)s0;
     }
+
+    // Verify SimpleBond/ConnectedPattern deduplication, findExisting* (forward & reversed),
+    // deterministic_tree over a bivalent 2-copy dup-site bridge (Rec-Lig(l,l)-Rec), and
+    // CompactNodeMatcher (>4 constraints overflow).
+    {
+        ModelIR m;
+        MoleculeTypeIR mtRec{0, "Rec", {{"a", {}}, {"b", {"Y", "pY"}}, {"g", {"Y", "pY"}}, {"d", {"0", "1"}}, {"e", {"0", "1"}}}, false};
+        MoleculeTypeIR mtLig{1, "Lig", {{"l", {}}, {"l", {}}}, false};
+        m.molecule_types = {mtRec, mtLig};
+
+        // 2-node SimpleBond dedup + reversed findExistingSimpleBond
+        PatternIR pBond;
+        pBond.addNode(0);
+        pBond.addNode(1);
+        pBond.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 1, 0, {}});
+        pBond.bonds.push_back({0, 0, 1, 0});
+
+        PatternIR pBondRev;
+        pBondRev.addNode(1);
+        pBondRev.addNode(0);
+        pBondRev.nodes[1].constraints.push_back({PatternIR::SiteConstraintKind::State, 1, 0, {}});
+        pBondRev.bonds.push_back({0, 0, 1, 0});
+
+        // 3-node Rec1(a!1,b~Y) - Lig(l!1,l!2) - Rec2(a!2,g~pY) with Rec1 as sole relevant node
+        PatternIR pBridge;
+        pBridge.addNode(0);
+        pBridge.addNode(1);
+        pBridge.addNode(0);
+        pBridge.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 1, 0, {}});
+        pBridge.nodes[2].constraints.push_back({PatternIR::SiteConstraintKind::State, 2, 1, {}});
+        pBridge.bonds.push_back({0, 0, 1, 0});
+        pBridge.bonds.push_back({1, 1, 2, 0});
+        std::vector<bool> relNodes{true, false, false};
+
+        // 5-constraint SingleNodeList to exercise CompactNodeMatcher overflow fallback
+        PatternIR pFiveC;
+        pFiveC.addNode(0);
+        pFiveC.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::Bound, 0, 0, {}});
+        pFiveC.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 1, 0, {}});
+        pFiveC.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 2, 0, {}});
+        pFiveC.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 3, 1, {}});
+        pFiveC.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 4, 1, {}});
+
+        IncrementalRuleIndex idx(m);
+        const auto b1 = idx.registerSimpleBond(pBond);
+        const auto b2 = idx.registerSimpleBond(pBond);
+        assert(b1 == b2 && idx.bondListCount() == 1);
+        assert(idx.findExistingSimpleBond(pBond, false) == b1);
+        assert(idx.findExistingSimpleBond(pBondRev, false) == IncrementalRuleIndex::kNone);
+        assert(idx.findExistingSimpleBond(pBondRev, true) == b1);
+
+        const auto c1 = idx.registerConnectedPattern(pBridge, &relNodes, nullptr);
+        const auto c2 = idx.registerConnectedPattern(pBridge, &relNodes, nullptr);
+        assert(c1 == c2 && idx.connectedListCount() == 1);
+        assert(idx.connectedList(c1).deterministic_tree);
+        assert(idx.connectedList(c1).single_match_dedup);
+
+        const auto cPlain = idx.registerConnectedPattern(pBridge, nullptr, nullptr);
+        assert(cPlain != c1);
+        assert(idx.findExistingConnectedPattern(pBridge) == cPlain);
+
+        const auto s5 = idx.registerSingleNode(pFiveC, 0, nullptr);
+        assert(idx.singleList(s5).compact_node.overflow);
+
+        GenericGraphState st(m);
+        const auto r1 = st.create(0);
+        const auto r2 = st.create(0);
+        const auto lig = st.create(1);
+        st.setSiteState(r1, 3, 1);
+        st.setSiteState(r1, 4, 1);
+        st.setSiteState(r2, 2, 1); // g~pY
+        st.bind(r1, 0, lig, 1);    // deliberately bind site 1 first (reversed dup-site order!)
+        st.bind(r2, 0, lig, 0);
+        idx.initialize(st);
+        assert(idx.singleList(s5).size() == 1);
+        assert(idx.bondList(b1).size() == 2); // r1-lig and r2-lig (both have b~Y)
+        assert(idx.connectedList(c1).size() == 1); // anchor r1 -> lig(1->0) -> r2(g~pY)
+        const auto emb = idx.connectedList(c1).buildEmbeddingAt(0);
+        assert(emb.particle(0) == r1 && emb.particle(1) == lig && emb.particle(2) == r2);
+        assert(emb.mappedSite(1, 0) == 1 && emb.mappedSite(1, 1) == 0);
+
+        // Mutating r2.g to 0 invalidates c1 via conn_by_type_site_ + BFS; restoring restores it.
+        st.setSiteState(r2, 2, 0);
+        idx.sync(st);
+        assert(idx.connectedList(c1).empty());
+        st.setSiteState(r2, 2, 1);
+        idx.sync(st);
+        assert(idx.connectedList(c1).size() == 1);
+    }
+
+    // Verify GenericMatcher::countMatches O(N) fast paths (2-node SameComplex same/distinct/interchangeable,
+    // 2-node SimpleBond, and 3-node connected chain + cyclic triangle) match enumerate().size() exactly.
+    {
+        ModelIR m;
+        MoleculeTypeIR mtA{0, "A", {{"x", {}}, {"y", {}}, {"s", {"0", "1"}}}, false};
+        MoleculeTypeIR mtB{1, "B", {{"x", {}}, {"y", {}}}, false};
+        MoleculeTypeIR mtC{2, "C", {{"x", {}}, {"y", {}}}, false};
+        m.molecule_types = {mtA, mtB, mtC};
+
+        GenericGraphState st(m);
+        // Complex 1: triangle A0-B0-C0-A0 plus A1 attached to B0 via nothing (no, attach A1 to A0)
+        const auto a0 = st.create(0);
+        const auto a1 = st.create(0);
+        const auto a2 = st.create(0);
+        const auto b0 = st.create(1);
+        const auto c0 = st.create(2);
+        st.setSiteState(a0, 2, 1);
+        st.setSiteState(a1, 2, 0);
+        st.setSiteState(a2, 2, 1);
+        st.bind(a0, 0, b0, 0);
+        st.bind(b0, 1, c0, 0);
+        st.bind(c0, 1, a0, 1);
+        // Complex 2: A1 - A2 dimer
+        st.bind(a1, 0, a2, 0);
+        // Monomer A3
+        const auto a3 = st.create(0);
+        (void)a3;
+
+        GenericMatcher gm(m);
+
+        // 2-node SameComplex same-type ordered (A().A())
+        PatternIR pSameOrd;
+        pSameOrd.addNode(0);
+        pSameOrd.addNode(0);
+        pSameOrd.molecularity.push_back({MolecularityKind::SameComplex, 0, 1});
+        assert(gm.countMatches(pSameOrd, st) == gm.enumerate(pSameOrd, st).size());
+        assert(gm.countMatches(pSameOrd, st) == 2); // (a1,a2) and (a2,a1)
+
+        // 2-node SameComplex same-type interchangeable
+        PatternIR pSameInter = pSameOrd;
+        pSameInter.interchangeable.push_back({0, 1});
+        assert(gm.countMatches(pSameInter, st) == gm.enumerate(pSameInter, st).size());
+        assert(gm.countMatches(pSameInter, st) == 1);
+
+        // 2-node SameComplex same-type asymmetric constraints (A(s~0).A(s~1))
+        PatternIR pSameAsym = pSameOrd;
+        pSameAsym.nodes[0].constraints.push_back({PatternIR::SiteConstraintKind::State, 2, 0, {}});
+        pSameAsym.nodes[1].constraints.push_back({PatternIR::SiteConstraintKind::State, 2, 1, {}});
+        assert(gm.countMatches(pSameAsym, st) == gm.enumerate(pSameAsym, st).size());
+        assert(gm.countMatches(pSameAsym, st) == 1);
+
+        // 2-node SameComplex distinct types (A().C())
+        PatternIR pSameDist;
+        pSameDist.addNode(0);
+        pSameDist.addNode(2);
+        pSameDist.molecularity.push_back({MolecularityKind::SameComplex, 0, 1});
+        assert(gm.countMatches(pSameDist, st) == gm.enumerate(pSameDist, st).size());
+        assert(gm.countMatches(pSameDist, st) == 1);
+
+        // 2-node SimpleBond (A(x!1).B(x!1))
+        PatternIR pSB;
+        pSB.addNode(0);
+        pSB.addNode(1);
+        pSB.bonds.push_back({0, 0, 1, 0});
+        assert(gm.countMatches(pSB, st) == gm.enumerate(pSB, st).size());
+        assert(gm.countMatches(pSB, st) == 1);
+
+        // 3-node cyclic triangle (A(x!1,y!3).B(x!1,y!2).C(x!2,y!3))
+        PatternIR pTri;
+        pTri.addNode(0);
+        pTri.addNode(1);
+        pTri.addNode(2);
+        pTri.bonds.push_back({0, 0, 1, 0});
+        pTri.bonds.push_back({1, 1, 2, 0});
+        pTri.bonds.push_back({2, 1, 0, 1});
+        assert(gm.countMatches(pTri, st) == gm.enumerate(pTri, st).size());
+        assert(gm.countMatches(pTri, st) == 1);
+    }
     std::cout << "nfnext tests: PASS\n";
     return 0;
 }

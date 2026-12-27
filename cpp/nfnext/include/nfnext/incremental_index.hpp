@@ -45,11 +45,53 @@ public:
     static constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
     static constexpr TypeId kNoType = std::numeric_limits<TypeId>::max();
 
+    struct CompactConstraint {
+        std::uint16_t site{0};
+        std::uint8_t kind{0}; // 0=State, 1=Free, 2=Bound, 3=StateSet
+        std::uint8_t fallback_idx{0};
+        std::int32_t state{0};
+    };
+
+    struct CompactNodeMatcher {
+        std::array<CompactConstraint, 4> inline_c{};
+        std::uint8_t count{0};
+        bool overflow{false};
+        bool has_comp{false};
+        CompartmentId req_comp{0};
+
+        void init(const PatternIR::Node& node) {
+            has_comp = node.compartment.has_value();
+            req_comp = has_comp ? *node.compartment : 0;
+            if (node.constraints.size() > inline_c.size()) {
+                overflow = true;
+                count = 0;
+                return;
+            }
+            overflow = false;
+            count = static_cast<std::uint8_t>(node.constraints.size());
+            for (std::size_t i = 0; i < node.constraints.size(); ++i) {
+                const auto& c = node.constraints[i];
+                CompactConstraint cc{};
+                cc.site = static_cast<std::uint16_t>(c.site);
+                cc.fallback_idx = static_cast<std::uint8_t>(i);
+                cc.state = c.state;
+                switch (c.kind) {
+                    case PatternIR::SiteConstraintKind::State: cc.kind = 0; break;
+                    case PatternIR::SiteConstraintKind::Free: cc.kind = 1; break;
+                    case PatternIR::SiteConstraintKind::Bound: cc.kind = 2; break;
+                    case PatternIR::SiteConstraintKind::StateSet: cc.kind = 3; break;
+                }
+                inline_c[i] = cc;
+            }
+        }
+    };
+
     struct NodeSpec {
         std::uint16_t total_sites{0};
         std::vector<std::uint16_t> mentioned;
         std::vector<std::vector<std::size_t>> constraints_by_site;
         std::vector<std::vector<std::uint16_t>> same_name_sites;
+        std::vector<std::uint64_t> same_name_mask;
     };
 
     // Flat intrusive slot-keyed pool supporting multiple entries per slot
@@ -152,6 +194,7 @@ public:
 
     struct SingleNodeList {
         PatternIR::Node node;
+        CompactNodeMatcher compact_node;
         bool dup_sites{false};
         bool has_rel_filter{false};
         bool single_site_relevant{true};
@@ -248,6 +291,8 @@ public:
     struct SimpleBondList {
         PatternIR::Node nodeA;
         PatternIR::Node nodeB;
+        CompactNodeMatcher compactA;
+        CompactNodeMatcher compactB;
         std::uint16_t aPatSite{0};
         std::uint16_t bPatSite{0};
         bool dupA{false};
@@ -308,12 +353,26 @@ public:
             std::uint16_t second_site{0};
         };
 
+        struct DetDupInfo {
+            bool is_det_dup{false};
+            std::uint16_t pin_pat{0};
+            std::uint16_t other_pat{0xFFFFu};
+            std::uint16_t site_a{0};
+            std::uint16_t site_b{0};
+            bool has_pin_constraints{false};
+            bool has_other_constraints{false};
+            bool has_comp{false};
+            CompartmentId req_comp{0};
+        };
+
         PatternIR pattern;
         std::uint16_t n_nodes{0};
         std::uint16_t anchor_node{0};
         TypeId anchor_type{0};
         std::uint16_t radius{0};
         bool use_site_maps{false};
+        bool deterministic_tree{false};
+        bool single_match_dedup{false};
         std::uint16_t total_smap_len{0};
         bool has_dedup{false};
         bool is_closed_complex{false};
@@ -322,6 +381,8 @@ public:
         std::vector<std::uint8_t> node_dup;
         std::vector<std::uint16_t> site_counts;
         std::vector<std::uint16_t> smap_offsets;
+        std::vector<CompactNodeMatcher> compact_nodes;
+        std::vector<DetDupInfo> det_dup;
         std::vector<NodeSpec> node_specs;
         std::vector<PlanStep> plan;
         std::vector<std::vector<ExtraBond>> extra_bonds_at_depth;
@@ -438,11 +499,13 @@ public:
         bond_b_by_type_site_.resize(nTypes);
         conn_by_anchor_type_.resize(nTypes);
         conn_by_involved_type_.resize(nTypes);
+        conn_by_type_site_.resize(nTypes);
         for (const auto& mt : model.molecule_types) {
             types_by_id_[mt.id] = &mt;
             single_by_type_site_[mt.id].resize(mt.sites.size());
             bond_a_by_type_site_[mt.id].resize(mt.sites.size());
             bond_b_by_type_site_[mt.id].resize(mt.sites.size());
+            conn_by_type_site_[mt.id].resize(mt.sites.size());
             bool dup = false;
             for (std::size_t i = 0; i < mt.sites.size() && !dup; ++i) {
                 for (std::size_t j = i + 1; j < mt.sites.size(); ++j) {
@@ -477,6 +540,7 @@ public:
         single_lists_.emplace_back();
         auto& lst = single_lists_.back();
         lst.node = node;
+        lst.compact_node.init(node);
         lst.dup_sites = dup;
         if (relevantSites != nullptr) {
             lst.has_rel_filter = true;
@@ -583,13 +647,26 @@ public:
             if (spec1.mentioned.size() > 1) return kNone;
         }
 
+        const std::uint16_t aPatSite = static_cast<std::uint16_t>(bond.first == 0 ? bond.first_site : bond.second_site);
+        const std::uint16_t bPatSite = static_cast<std::uint16_t>(bond.first == 0 ? bond.second_site : bond.first_site);
+        for (const std::uint32_t existingId : bond_a_by_type_[t0]) {
+            const auto& existing = bond_lists_[existingId];
+            if (existing.aPatSite == aPatSite && existing.bPatSite == bPatSite &&
+                sameNodeDef(existing.nodeA, pattern.nodes[0]) &&
+                sameNodeDef(existing.nodeB, pattern.nodes[1])) {
+                return existingId;
+            }
+        }
+
         const std::uint32_t id = static_cast<std::uint32_t>(bond_lists_.size());
         bond_lists_.emplace_back();
         auto& bl = bond_lists_.back();
         bl.nodeA = pattern.nodes[0];
         bl.nodeB = pattern.nodes[1];
-        bl.aPatSite = static_cast<std::uint16_t>(bond.first == 0 ? bond.first_site : bond.second_site);
-        bl.bPatSite = static_cast<std::uint16_t>(bond.first == 0 ? bond.second_site : bond.first_site);
+        bl.compactA.init(bl.nodeA);
+        bl.compactB.init(bl.nodeB);
+        bl.aPatSite = aPatSite;
+        bl.bPatSite = bPatSite;
         bl.dupA = dup0;
         bl.dupB = dup1;
         bl.specA = std::move(spec0);
@@ -731,18 +808,77 @@ public:
         }
         if (bestAnchor == n) return kNone;
 
+        // Deduplicate against already registered connected patterns on the same anchor type.
+        bool candUseSiteMaps = false;
+        for (std::size_t u = 0; u < n; ++u) {
+            if (type_has_dup_[pattern.nodes[u].molecule_type]) { candUseSiteMaps = true; break; }
+        }
+        bool candHasDedup = false;
+        std::vector<std::uint16_t> candDedupNodes;
+        std::vector<std::pair<std::uint16_t, std::uint16_t>> candDedupSites;
+        if (relNodes != nullptr) {
+            bool hasContextNode = false;
+            for (std::size_t u = 0; u < n; ++u) {
+                if (u < relNodes->size() && !(*relNodes)[u]) {
+                    hasContextNode = true;
+                } else {
+                    candDedupNodes.push_back(static_cast<std::uint16_t>(u));
+                }
+            }
+            if (hasContextNode || candUseSiteMaps) {
+                candHasDedup = true;
+                if (candUseSiteMaps && relSites != nullptr) {
+                    for (const std::uint16_t u : candDedupNodes) {
+                        const std::size_t nSites = types_by_id_[pattern.nodes[u].molecule_type]->sites.size();
+                        if (u < relSites->size()) {
+                            for (const std::uint16_t rs : (*relSites)[u]) {
+                                if (rs < nSites) candDedupSites.emplace_back(u, rs);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        const TypeId candAnchorType = pattern.nodes[bestAnchor].molecule_type;
+        for (const std::uint32_t existingId : conn_by_anchor_type_[candAnchorType]) {
+            const auto& ex = connected_lists_[existingId];
+            if (ex.n_nodes != n || ex.pattern.bonds.size() != pattern.bonds.size() ||
+                ex.has_dedup != candHasDedup) {
+                continue;
+            }
+            if (candHasDedup && (ex.dedup_nodes != candDedupNodes || ex.dedup_sites != candDedupSites)) {
+                continue;
+            }
+            bool samePat = true;
+            for (std::size_t u = 0; u < n; ++u) {
+                if (!sameNodeDef(ex.pattern.nodes[u], pattern.nodes[u])) { samePat = false; break; }
+            }
+            if (!samePat) continue;
+            for (std::size_t bi = 0; bi < pattern.bonds.size(); ++bi) {
+                const auto& eb = ex.pattern.bonds[bi];
+                const auto& cb = pattern.bonds[bi];
+                if (eb.first != cb.first || eb.first_site != cb.first_site ||
+                    eb.second != cb.second || eb.second_site != cb.second_site) {
+                    samePat = false;
+                    break;
+                }
+            }
+            if (samePat) return existingId;
+        }
+
         const std::uint32_t id = static_cast<std::uint32_t>(connected_lists_.size());
         connected_lists_.emplace_back();
         auto& cl = connected_lists_.back();
         cl.pattern = pattern;
         cl.n_nodes = static_cast<std::uint16_t>(n);
         cl.anchor_node = static_cast<std::uint16_t>(bestAnchor);
-        cl.anchor_type = pattern.nodes[bestAnchor].molecule_type;
+        cl.anchor_type = candAnchorType;
         cl.radius = static_cast<std::uint16_t>(bestEcc);
         cl.node_types.resize(n);
         cl.node_dup.resize(n, 0);
         cl.site_counts.resize(n, 0);
         cl.smap_offsets.resize(n, 0);
+        cl.compact_nodes.resize(n);
         cl.node_specs.resize(n);
         std::uint16_t totalSmap = 0;
         for (std::size_t u = 0; u < n; ++u) {
@@ -751,6 +887,7 @@ public:
             cl.node_types[u] = tid;
             cl.site_counts[u] = static_cast<std::uint16_t>(mt.sites.size());
             cl.smap_offsets[u] = totalSmap;
+            cl.compact_nodes[u].init(pattern.nodes[u]);
             totalSmap += cl.site_counts[u];
             if (type_has_dup_[tid]) {
                 cl.node_dup[u] = 1;
@@ -830,7 +967,56 @@ public:
                 }
                 cl.dedup_key_len = static_cast<std::uint16_t>(
                     cl.dedup_nodes.size() + cl.dedup_sites.size());
+                cl.single_match_dedup =
+                    (cl.dedup_nodes.size() == 1 &&
+                     cl.dedup_nodes[0] == cl.anchor_node &&
+                     cl.dedup_sites.empty());
             }
+        }
+
+        // Check whether every step in cl.plan is deterministic (0-or-1 choice per anchor):
+        // anchor is non-dup, and every non-anchor node is either non-dup or a 2-copy dup-site
+        // node whose mentioned sites all belong to the pinned site's 2-element name group
+        // (e.g., bivalent Lig(l!1,l!2) in fceri_ji / fceri_fyn).
+        cl.det_dup.resize(n);
+        if (!cl.node_dup[cl.anchor_node]) {
+            bool det = true;
+            for (std::size_t depth = 1; depth < n; ++depth) {
+                const auto& st = cl.plan[depth];
+                const std::uint16_t u = st.node;
+                if (!cl.node_dup[u]) continue;
+                const auto& spec = cl.node_specs[u];
+                const std::uint16_t pinPat = st.my_site;
+                if (pinPat >= spec.same_name_sites.size() ||
+                    spec.same_name_sites[pinPat].size() != 2 ||
+                    spec.mentioned.empty() || spec.mentioned.size() > 2) {
+                    det = false;
+                    break;
+                }
+                const auto& grp = spec.same_name_sites[pinPat];
+                std::uint16_t otherPat = 0xFFFFu;
+                bool groupOk = true;
+                for (const std::uint16_t ms : spec.mentioned) {
+                    if (ms == pinPat) continue;
+                    if (ms >= spec.same_name_sites.size() || spec.same_name_sites[ms] != grp) {
+                        groupOk = false;
+                        break;
+                    }
+                    otherPat = ms;
+                }
+                if (!groupOk) { det = false; break; }
+                auto& dd = cl.det_dup[u];
+                dd.is_det_dup = true;
+                dd.pin_pat = pinPat;
+                dd.other_pat = otherPat;
+                dd.site_a = grp[0];
+                dd.site_b = grp[1];
+                dd.has_pin_constraints = !spec.constraints_by_site[pinPat].empty();
+                dd.has_other_constraints = (otherPat != 0xFFFFu && !spec.constraints_by_site[otherPat].empty());
+                dd.has_comp = pattern.nodes[u].compartment.has_value();
+                dd.req_comp = dd.has_comp ? *pattern.nodes[u].compartment : 0;
+            }
+            cl.deterministic_tree = det;
         }
 
         // Determine whether every site of every node in the pattern is either explicitly
@@ -886,11 +1072,93 @@ public:
             cl.watched_mask_by_type[tid] |= m;
         }
         for (TypeId tid = 0; tid < cl.watched_mask_by_type.size(); ++tid) {
-            if (cl.watched_mask_by_type[tid] != 0ULL) {
+            const std::uint64_t wm = cl.watched_mask_by_type[tid];
+            if (wm != 0ULL) {
                 conn_by_involved_type_[tid].push_back(id);
+                auto& bySite = conn_by_type_site_[tid];
+                for (std::size_t s = 0; s < bySite.size() && s < 59; ++s) {
+                    if ((wm & GenericGraphState::siteDirtyBit(static_cast<std::uint16_t>(s))) != 0ULL) {
+                        bySite[s].push_back(id);
+                    }
+                }
             }
         }
         return id;
+    }
+
+    // Lookup an already-registered SimpleBondList matching pattern (exact or reversed endpoints
+    // when allowReversed is true, suitable for pure count queries like Molecules observables).
+    std::uint32_t findExistingSimpleBond(const PatternIR& pattern, bool allowReversed = false) const {
+        if (pattern.nodes.size() != 2 || pattern.bonds.size() != 1 ||
+            !pattern.aliases.empty() || !pattern.connected_to.empty() ||
+            !pattern.species_compartments.empty() || !pattern.interchangeable.empty()) {
+            return kNone;
+        }
+        for (const auto& mc : pattern.molecularity) {
+            if (mc.kind != MolecularityKind::SameComplex) return kNone;
+        }
+        const auto& bond = pattern.bonds.front();
+        if (bond.first == bond.second) return kNone;
+        const TypeId t0 = pattern.nodes[0].molecule_type;
+        const TypeId t1 = pattern.nodes[1].molecule_type;
+        const std::uint16_t s0 = static_cast<std::uint16_t>(bond.first == 0 ? bond.first_site : bond.second_site);
+        const std::uint16_t s1 = static_cast<std::uint16_t>(bond.first == 0 ? bond.second_site : bond.first_site);
+        if (t0 < bond_a_by_type_.size()) {
+            for (const std::uint32_t id : bond_a_by_type_[t0]) {
+                const auto& bl = bond_lists_[id];
+                if (bl.aPatSite == s0 && bl.bPatSite == s1 &&
+                    sameNodeDef(bl.nodeA, pattern.nodes[0]) &&
+                    sameNodeDef(bl.nodeB, pattern.nodes[1])) {
+                    return id;
+                }
+            }
+        }
+        if (allowReversed && t1 < bond_a_by_type_.size()) {
+            for (const std::uint32_t id : bond_a_by_type_[t1]) {
+                const auto& bl = bond_lists_[id];
+                if (bl.aPatSite == s1 && bl.bPatSite == s0 &&
+                    sameNodeDef(bl.nodeA, pattern.nodes[1]) &&
+                    sameNodeDef(bl.nodeB, pattern.nodes[0])) {
+                    return id;
+                }
+            }
+        }
+        return kNone;
+    }
+
+    // Lookup an already-registered non-dedup ConnectedPatternList matching pattern exactly.
+    std::uint32_t findExistingConnectedPattern(const PatternIR& pattern) const {
+        const std::size_t n = pattern.nodes.size();
+        if (n < 2 || n > 16 || pattern.bonds.empty() ||
+            !pattern.aliases.empty() || !pattern.connected_to.empty() ||
+            !pattern.species_compartments.empty() || !pattern.interchangeable.empty()) {
+            return kNone;
+        }
+        for (const auto& mc : pattern.molecularity) {
+            if (mc.kind != MolecularityKind::SameComplex) return kNone;
+        }
+        for (std::uint32_t id = 0; id < connected_lists_.size(); ++id) {
+            const auto& ex = connected_lists_[id];
+            if (ex.has_dedup || ex.n_nodes != n || ex.pattern.bonds.size() != pattern.bonds.size()) {
+                continue;
+            }
+            bool same = true;
+            for (std::size_t u = 0; u < n; ++u) {
+                if (!sameNodeDef(ex.pattern.nodes[u], pattern.nodes[u])) { same = false; break; }
+            }
+            if (!same) continue;
+            for (std::size_t bi = 0; bi < pattern.bonds.size(); ++bi) {
+                const auto& eb = ex.pattern.bonds[bi];
+                const auto& cb = pattern.bonds[bi];
+                if (eb.first != cb.first || eb.first_site != cb.first_site ||
+                    eb.second != cb.second || eb.second_site != cb.second_site) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return id;
+        }
+        return kNone;
     }
 
     void setTrackBound(std::uint32_t listId, bool enable) {
@@ -1060,26 +1328,48 @@ public:
                                 const auto& sameSites = lst.spec.same_name_sites[ps];
                                 const bool takeAll = lst.single_site_relevant;
                                 auto& pool = lst.dup_pool;
+                                const std::size_t maxEntries = slots.size() * (takeAll ? sameSites.size() : 1u);
+                                pool.particles.resize(maxEntries);
+                                pool.concrete_sites.resize(maxEntries);
+                                pool.entry_slot.resize(maxEntries);
+                                pool.entry_prev.resize(maxEntries);
+                                pool.entry_next.resize(maxEntries);
+                                ParticleId* __restrict pOut = pool.particles.data();
+                                std::uint16_t* __restrict cOut = pool.concrete_sites.data();
+                                std::uint32_t* __restrict esOut = pool.entry_slot.data();
+                                std::uint32_t* __restrict epOut = pool.entry_prev.data();
+                                std::uint32_t* __restrict enOut = pool.entry_next.data();
+                                std::uint32_t* __restrict shOut = pool.slot_head.data();
+                                std::uint16_t* __restrict scOut = pool.slot_count.data();
+                                std::uint32_t idx = 0;
                                 for (const std::uint32_t slot : slots) {
                                     if (hasComp && state.compartmentAtSlot(slot) != reqComp) continue;
                                     const ParticleId p = state.particleAtSlot(slot);
                                     const std::size_t base = state.slotBase(slot);
+                                    std::uint32_t head = shOut[slot];
+                                    std::uint16_t cnt = scOut[slot];
                                     for (const std::uint16_t cs : sameSites) {
                                         if (concreteSiteSatisfiesAtOffset(lst.node, lst.spec, ps, cs, base, state)) {
-                                            const std::uint32_t idx = static_cast<std::uint32_t>(pool.particles.size());
-                                            const std::uint32_t oldHead = pool.slot_head[slot];
-                                            pool.particles.push_back(p);
-                                            pool.concrete_sites.push_back(cs);
-                                            pool.entry_slot.push_back(slot);
-                                            pool.entry_prev.push_back(kNone);
-                                            pool.entry_next.push_back(oldHead);
-                                            if (oldHead != kNone) pool.entry_prev[oldHead] = idx;
-                                            pool.slot_head[slot] = idx;
-                                            ++pool.slot_count[slot];
+                                            pOut[idx] = p;
+                                            cOut[idx] = cs;
+                                            esOut[idx] = slot;
+                                            epOut[idx] = kNone;
+                                            enOut[idx] = head;
+                                            if (head != kNone) epOut[head] = idx;
+                                            head = idx;
+                                            ++cnt;
+                                            ++idx;
                                             if (!takeAll) break;
                                         }
                                     }
+                                    shOut[slot] = head;
+                                    scOut[slot] = cnt;
                                 }
+                                pool.particles.resize(idx);
+                                pool.concrete_sites.resize(idx);
+                                pool.entry_slot.resize(idx);
+                                pool.entry_prev.resize(idx);
+                                pool.entry_next.resize(idx);
                             } else {
                                 for (const std::uint32_t slot : slots) {
                                     syncSingleSlot(lst, slot, state, true);
@@ -1334,7 +1624,11 @@ public:
                             for (const auto blId : bySiteA[s]) {
                                 auto& bl = bond_lists_[blId];
                                 const std::size_t prevSz = bl.size();
-                                for (const auto sA : bl.aSites) syncHalfBond(bl, slot, sA, state);
+                                if (!bl.dupA) {
+                                    syncHalfBondKnownAliveType(bl, slot, bl.aPatSite, state);
+                                } else {
+                                    for (const auto sA : bl.aSites) syncHalfBondKnownAliveType(bl, slot, sA, state);
+                                }
                                 if (bl.size() != prevSz) markBondListDirty(blId);
                             }
                         }
@@ -1343,7 +1637,11 @@ public:
                             auto& bl = bond_lists_[blId];
                             if (typeChanged || (dmask & bl.watched_a_mask) != 0) {
                                 const std::size_t prevSz = bl.size();
-                                for (const auto sA : bl.aSites) syncHalfBond(bl, slot, sA, state);
+                                if (!bl.dupA) {
+                                    syncHalfBondKnownAliveType(bl, slot, bl.aPatSite, state);
+                                } else {
+                                    for (const auto sA : bl.aSites) syncHalfBondKnownAliveType(bl, slot, sA, state);
+                                }
                                 if (bl.size() != prevSz) markBondListDirty(blId);
                             }
                         }
@@ -1354,14 +1652,27 @@ public:
                     auto syncBondB = [&](std::uint32_t blId) {
                         auto& bl = bond_lists_[blId];
                         const std::size_t prevSz = bl.size();
-                        for (const auto sB : bl.bSites) {
-                            const auto bi = state.bondAtOffset(baseB + sB);
-                            if (!bi.particle.valid() || bi.particle.index == slot) continue;
-                            if (!state.alive(bi.particle)) continue;
-                            const std::uint32_t slotA = bi.particle.index;
-                            if (state.typeAtSlot(slotA) != bl.nodeA.molecule_type) continue;
-                            if (bi.site < bl.aSiteMask.size() && bl.aSiteMask[bi.site]) {
-                                syncHalfBond(bl, slotA, bi.site, state);
+                        if (!bl.dupB) {
+                            const auto bi = state.bondAtOffset(baseB + bl.bPatSite);
+                            if (bi.particle.valid() && bi.particle.index != slot && state.alive(bi.particle)) {
+                                const std::uint32_t slotA = bi.particle.index;
+                                if (state.typeAtSlot(slotA) == bl.nodeA.molecule_type &&
+                                    ((!bl.dupA && bi.site == bl.aPatSite) ||
+                                     (bl.dupA && bi.site < bl.aSiteMask.size() && bl.aSiteMask[bi.site]))) {
+                                    syncHalfBondKnownAliveType(bl, slotA, bi.site, state);
+                                }
+                            }
+                        } else {
+                            for (const auto sB : bl.bSites) {
+                                const auto bi = state.bondAtOffset(baseB + sB);
+                                if (!bi.particle.valid() || bi.particle.index == slot) continue;
+                                if (!state.alive(bi.particle)) continue;
+                                const std::uint32_t slotA = bi.particle.index;
+                                if (state.typeAtSlot(slotA) != bl.nodeA.molecule_type) continue;
+                                if ((!bl.dupA && bi.site == bl.aPatSite) ||
+                                    (bl.dupA && bi.site < bl.aSiteMask.size() && bl.aSiteMask[bi.site])) {
+                                    syncHalfBondKnownAliveType(bl, slotA, bi.site, state);
+                                }
                             }
                         }
                         if (bl.size() != prevSz) markBondListDirty(blId);
@@ -1408,10 +1719,21 @@ public:
                     }
                 }
                 if (newType != kNoType && newType < conn_by_involved_type_.size()) {
-                    for (const auto clId : conn_by_involved_type_[newType]) {
-                        const auto& cl = connected_lists_[clId];
-                        if (typeChanged || (dmask & cl.watched_mask_by_type[newType]) != 0ULL) {
-                            markConnAffected(clId);
+                    if (siteOnlyMask) {
+                        const auto& bySite = conn_by_type_site_[newType];
+                        std::uint64_t bits = dmask & ((1ULL << 59) - 1ULL);
+                        while (bits != 0) {
+                            const unsigned s = detail::ctz64(bits);
+                            bits &= bits - 1;
+                            if (s >= bySite.size()) continue;
+                            for (const auto clId : bySite[s]) markConnAffected(clId);
+                        }
+                    } else {
+                        for (const auto clId : conn_by_involved_type_[newType]) {
+                            const auto& cl = connected_lists_[clId];
+                            if (typeChanged || (dmask & cl.watched_mask_by_type[newType]) != 0ULL) {
+                                markConnAffected(clId);
+                            }
                         }
                     }
                 }
@@ -1521,6 +1843,34 @@ private:
         return false;
     }
 
+    static bool nodeMatchesCompact(const CompactNodeMatcher& cm,
+                                   const PatternIR::Node& fallbackNode,
+                                   std::uint32_t slot,
+                                   const GenericGraphState& state) noexcept {
+        if (cm.has_comp && state.compartmentAtSlot(slot) != cm.req_comp) return false;
+        if (cm.overflow) return nodeMatchesSlotKnownType(fallbackNode, slot, state);
+        const std::uint8_t n = cm.count;
+        if (n == 0) return true;
+        const std::size_t base = state.slotBase(slot);
+        for (std::uint8_t i = 0; i < n; ++i) {
+            const auto& c = cm.inline_c[i];
+            const std::size_t off = base + c.site;
+            if (c.kind == 0) {
+                if (state.siteStateAtOffset(off) != c.state) return false;
+            } else if (c.kind == 1) {
+                if (state.boundAtOffset(off)) return false;
+            } else if (c.kind == 2) {
+                if (!state.boundAtOffset(off)) return false;
+            } else {
+                if (!containsState(fallbackNode.constraints[c.fallback_idx].states,
+                                   state.siteStateAtOffset(off))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     static bool nodeMatchesSlotKnownType(const PatternIR::Node& node,
                                          std::uint32_t slot,
                                          const GenericGraphState& state) noexcept {
@@ -1574,11 +1924,17 @@ private:
             spec.constraints_by_site[node.constraints[ci].site].push_back(ci);
         }
         spec.same_name_sites.resize(spec.total_sites);
+        spec.same_name_mask.assign(spec.total_sites, 0ULL);
         for (std::uint16_t ps = 0; ps < spec.total_sites; ++ps) {
             const auto& name = type.sites[ps].name;
+            std::uint64_t m = 0ULL;
             for (std::uint16_t cs = 0; cs < spec.total_sites; ++cs) {
-                if (type.sites[cs].name == name) spec.same_name_sites[ps].push_back(cs);
+                if (type.sites[cs].name == name) {
+                    spec.same_name_sites[ps].push_back(cs);
+                    if (cs < 64) m |= (1ULL << cs);
+                }
             }
+            spec.same_name_mask[ps] = m;
         }
         return spec;
     }
@@ -1738,7 +2094,7 @@ private:
         const ParticleId p = state.particleAtSlot(slot);
         const bool isBound = lst.track_bound && state.anySiteBoundAtSlot(slot);
         if (!lst.dup_sites) {
-            if (nodeMatchesSlotKnownType(lst.node, slot, state)) {
+            if (nodeMatchesCompact(lst.compact_node, lst.node, slot, state)) {
                 upsertFastVec(lst.fast_particles, lst.fast_pos, slot, p);
                 if (lst.track_bound) {
                     if (isBound) upsertFastVec(lst.fast_bound, lst.fast_bound_pos, slot, p);
@@ -1834,32 +2190,33 @@ private:
         bl.pos_by_hb[hb] = kNone;
     }
 
-    void syncHalfBond(SimpleBondList& bl, std::uint32_t slotA, std::uint16_t sA,
-                      const GenericGraphState& state) {
+    void syncHalfBondKnownAliveType(SimpleBondList& bl, std::uint32_t slotA, std::uint16_t sA,
+                                    const GenericGraphState& state) {
+        const std::size_t baseA = state.slotBase(slotA);
+        const auto bi = state.bondAtOffset(baseA + sA);
+        if (!bi.particle.valid() || bi.particle.index == slotA) {
+            removeHalfBond(bl, slotA, sA);
+            return;
+        }
         bool valid = false;
         SimpleBondHit hit{};
-        if (state.slotAlive(slotA) &&
-            state.typeAtSlot(slotA) == bl.nodeA.molecule_type &&
-            state.anySiteBoundAtSlot(slotA) &&
+        if (((!bl.dupB && bi.site == bl.bPatSite) ||
+             (bl.dupB && bi.site < bl.bSiteMask.size() && bl.bSiteMask[bi.site])) &&
+            state.alive(bi.particle) &&
+            state.typeAtSlot(bi.particle.index) == bl.nodeB.molecule_type &&
             (!bl.hasCompA || state.compartmentAtSlot(slotA) == bl.reqCompA) &&
-            (bl.dupA || nodeMatchesSlotKnownType(bl.nodeA, slotA, state))) {
-            const std::size_t baseA = state.slotBase(slotA);
-            const auto bi = state.bondAtOffset(baseA + sA);
-            if (bi.particle.valid() && bi.particle.index != slotA &&
-                state.alive(bi.particle) &&
-                state.typeAtSlot(bi.particle.index) == bl.nodeB.molecule_type &&
-                (!bl.hasCompB || state.compartmentAtSlot(bi.particle.index) == bl.reqCompB) &&
-                bi.site < bl.bSiteMask.size() && bl.bSiteMask[bi.site] &&
-                (!bl.dupA || concreteSiteSatisfiesAtOffset(bl.nodeA, bl.specA, bl.aPatSite, sA, baseA, state))) {
-                const std::uint32_t slotB = bi.particle.index;
-                const bool bOk = bl.dupB
-                    ? concreteSiteSatisfiesAtOffset(bl.nodeB, bl.specB, bl.bPatSite, bi.site,
-                                                    state.slotBase(slotB), state)
-                    : nodeMatchesSlotKnownType(bl.nodeB, slotB, state);
-                if (bOk) {
-                    valid = true;
-                    hit = SimpleBondHit{state.particleAtSlot(slotA), bi.particle, sA, bi.site};
-                }
+            (!bl.hasCompB || state.compartmentAtSlot(bi.particle.index) == bl.reqCompB) &&
+            (bl.dupA
+                 ? concreteSiteSatisfiesAtOffset(bl.nodeA, bl.specA, bl.aPatSite, sA, baseA, state)
+                 : nodeMatchesCompact(bl.compactA, bl.nodeA, slotA, state))) {
+            const std::uint32_t slotB = bi.particle.index;
+            const bool bOk = bl.dupB
+                ? concreteSiteSatisfiesAtOffset(bl.nodeB, bl.specB, bl.bPatSite, bi.site,
+                                                state.slotBase(slotB), state)
+                : nodeMatchesCompact(bl.compactB, bl.nodeB, slotB, state);
+            if (bOk) {
+                valid = true;
+                hit = SimpleBondHit{state.particleAtSlot(slotA), bi.particle, sA, bi.site};
             }
         }
         if (!valid) {
@@ -1875,6 +2232,15 @@ private:
         } else {
             bl.hits[pos] = hit;
         }
+    }
+
+    void syncHalfBond(SimpleBondList& bl, std::uint32_t slotA, std::uint16_t sA,
+                      const GenericGraphState& state) {
+        if (!state.slotAlive(slotA) || state.typeAtSlot(slotA) != bl.nodeA.molecule_type) {
+            removeHalfBond(bl, slotA, sA);
+            return;
+        }
+        syncHalfBondKnownAliveType(bl, slotA, sA, state);
     }
 
     template <class Callback>
@@ -1906,8 +2272,12 @@ private:
         for (std::size_t s = 0; s < totalSites; ++s) smap[s] = static_cast<std::uint16_t>(s);
         if (hasPinned) {
             if (pinnedPatSite >= totalSites || pinnedConcSite >= totalSites) return;
-            const auto& allowed = spec.same_name_sites[pinnedPatSite];
-            if (std::find(allowed.begin(), allowed.end(), pinnedConcSite) == allowed.end()) return;
+            if (pinnedConcSite < 64) {
+                if ((spec.same_name_mask[pinnedPatSite] & (1ULL << pinnedConcSite)) == 0ULL) return;
+            } else {
+                const auto& allowed = spec.same_name_sites[pinnedPatSite];
+                if (std::find(allowed.begin(), allowed.end(), pinnedConcSite) == allowed.end()) return;
+            }
             if (!concreteSiteSatisfiesAtOffset(node, spec, pinnedPatSite, pinnedConcSite, base, state)) return;
             smap[pinnedPatSite] = pinnedConcSite;
             used[pinnedConcSite] = 1;
@@ -2017,42 +2387,125 @@ private:
         // Early anchor reject before initializing site-map scratch or recursing.
         const std::uint16_t aNodeIdx = cl.anchor_node;
         if (!cl.node_dup[aNodeIdx] &&
-            !nodeMatchesSlotKnownType(cl.pattern.nodes[aNodeIdx], anchorSlot, state)) {
+            !nodeMatchesCompact(cl.compact_nodes[aNodeIdx], cl.pattern.nodes[aNodeIdx], anchorSlot, state)) {
             return;
         }
 
         const std::uint16_t n = cl.n_nodes;
-        std::array<ParticleId, 16> assignment{};
-        std::array<std::uint16_t, 64> smapStack{};
-        std::vector<std::uint16_t> smapHeap;
-        std::uint16_t* flatSmap = smapStack.data();
-        if (cl.use_site_maps) {
-            if (cl.total_smap_len > smapStack.size()) {
-                smapHeap.resize(cl.total_smap_len);
-                flatSmap = smapHeap.data();
+        // Zero-recursion flat spanning-tree fast path for deterministic connected patterns
+        // (non-dup patterns and bivalent 2-copy dup-site nodes like Lig(l!1,l!2)).
+        if (cl.deterministic_tree) {
+            ParticleId assignment[16];
+            std::uint16_t detPinConc[16];
+            std::uint16_t detOtherConc[16];
+            assignment[aNodeIdx] = state.particleAtSlot(anchorSlot);
+            auto resolveDetSite = [&](std::uint16_t u, std::uint16_t ps) -> std::uint16_t {
+                const auto& dd = cl.det_dup[u];
+                if (!dd.is_det_dup) return ps;
+                if (ps == dd.pin_pat) return detPinConc[u];
+                if (ps == dd.other_pat) return detOtherConc[u];
+                return ps;
+            };
+            for (const auto& eb : cl.extra_bonds_at_depth[0]) {
+                const auto bi = state.bondAtSlot(assignment[eb.first].index, eb.first_site);
+                if (bi.particle != assignment[eb.second] || bi.site != eb.second_site) return;
             }
-            for (std::uint16_t u = 0; u < n; ++u) {
-                std::uint16_t* dst = flatSmap + cl.smap_offsets[u];
-                for (std::uint16_t s = 0; s < cl.site_counts[u]; ++s) dst[s] = s;
+            for (std::uint16_t depth = 1; depth < n; ++depth) {
+                const auto& step = cl.plan[depth];
+                const std::uint16_t nodeIdx = step.node;
+                const std::uint16_t pSite = resolveDetSite(step.parent, step.parent_site);
+                const auto bi = state.bondAtSlot(assignment[step.parent].index, pSite);
+                if (!bi.particle.valid() || !state.alive(bi.particle)) return;
+                if (state.typeAtSlot(bi.particle.index) != cl.node_types[nodeIdx]) return;
+                for (std::uint16_t prev = 0; prev < depth; ++prev) {
+                    if (assignment[cl.plan[prev].node] == bi.particle) return;
+                }
+                const auto& dd = cl.det_dup[nodeIdx];
+                if (!dd.is_det_dup) {
+                    if (bi.site != step.my_site) return;
+                    if (!nodeMatchesCompact(cl.compact_nodes[nodeIdx], cl.pattern.nodes[nodeIdx],
+                                            bi.particle.index, state)) {
+                        return;
+                    }
+                } else {
+                    if (bi.site != dd.site_a && bi.site != dd.site_b) return;
+                    const std::uint32_t slotU = bi.particle.index;
+                    if (dd.has_comp && state.compartmentAtSlot(slotU) != dd.req_comp) return;
+                    const std::uint16_t otherConc = (bi.site == dd.site_a) ? dd.site_b : dd.site_a;
+                    if (dd.has_pin_constraints || dd.has_other_constraints) {
+                        const std::size_t baseU = state.slotBase(slotU);
+                        if (dd.has_pin_constraints &&
+                            !concreteSiteSatisfiesAtOffset(cl.pattern.nodes[nodeIdx], cl.node_specs[nodeIdx],
+                                                           dd.pin_pat, bi.site, baseU, state)) {
+                            return;
+                        }
+                        if (dd.has_other_constraints &&
+                            !concreteSiteSatisfiesAtOffset(cl.pattern.nodes[nodeIdx], cl.node_specs[nodeIdx],
+                                                           dd.other_pat, otherConc, baseU, state)) {
+                            return;
+                        }
+                    }
+                    detPinConc[nodeIdx] = bi.site;
+                    detOtherConc[nodeIdx] = otherConc;
+                }
+                assignment[nodeIdx] = bi.particle;
+                for (const auto& eb : cl.extra_bonds_at_depth[depth]) {
+                    const std::uint16_t s1 = resolveDetSite(eb.first, eb.first_site);
+                    const std::uint16_t s2 = resolveDetSite(eb.second, eb.second_site);
+                    const auto ebi = state.bondAtSlot(assignment[eb.first].index, s1);
+                    if (ebi.particle != assignment[eb.second] || ebi.site != s2) return;
+                }
             }
+            if (!cl.use_site_maps) {
+                cl.addMatch(anchorSlot, assignment, nullptr);
+            } else {
+                std::uint16_t smapStack[64];
+                std::vector<std::uint16_t> smapHeap;
+                std::uint16_t* flatSmap = smapStack;
+                if (cl.total_smap_len > 64) {
+                    smapHeap.resize(cl.total_smap_len);
+                    flatSmap = smapHeap.data();
+                }
+                for (std::uint16_t u = 0; u < n; ++u) {
+                    std::uint16_t* dst = flatSmap + cl.smap_offsets[u];
+                    for (std::uint16_t s = 0; s < cl.site_counts[u]; ++s) dst[s] = s;
+                    const auto& dd = cl.det_dup[u];
+                    if (dd.is_det_dup) {
+                        dst[dd.pin_pat] = detPinConc[u];
+                        if (dd.other_pat != 0xFFFFu) dst[dd.other_pat] = detOtherConc[u];
+                    }
+                }
+                cl.addMatch(anchorSlot, assignment, flatSmap);
+            }
+            return;
         }
-        if (cl.has_dedup) conn_seen_dedup_keys_.clear();
-        std::array<std::uint32_t, 32> keyStack{};
+
+        ParticleId assignment[16];
+        std::uint16_t smapStack[64];
+        std::vector<std::uint16_t> smapHeap;
+        std::uint16_t* flatSmap = smapStack;
+        if (cl.total_smap_len > 64) {
+            smapHeap.resize(cl.total_smap_len);
+            flatSmap = smapHeap.data();
+        }
+        for (std::uint16_t u = 0; u < n; ++u) {
+            std::uint16_t* dst = flatSmap + cl.smap_offsets[u];
+            for (std::uint16_t s = 0; s < cl.site_counts[u]; ++s) dst[s] = s;
+        }
+        if (cl.has_dedup && !cl.single_match_dedup) conn_seen_dedup_keys_.clear();
+        std::uint32_t keyStack[32];
         std::vector<std::uint32_t> keyHeap;
-        std::uint32_t* keyBuf = keyStack.data();
-        if (cl.has_dedup && cl.dedup_key_len > keyStack.size()) {
+        std::uint32_t* keyBuf = keyStack;
+        if (cl.has_dedup && !cl.single_match_dedup && cl.dedup_key_len > 32) {
             keyHeap.resize(cl.dedup_key_len);
             keyBuf = keyHeap.data();
         }
 
+        bool foundSingleMatch = false;
         auto checkExtraBonds = [&](std::size_t depth) -> bool {
             for (const auto& eb : cl.extra_bonds_at_depth[depth]) {
-                const std::uint16_t s1 = cl.use_site_maps
-                    ? flatSmap[cl.smap_offsets[eb.first] + eb.first_site]
-                    : eb.first_site;
-                const std::uint16_t s2 = cl.use_site_maps
-                    ? flatSmap[cl.smap_offsets[eb.second] + eb.second_site]
-                    : eb.second_site;
+                const std::uint16_t s1 = flatSmap[cl.smap_offsets[eb.first] + eb.first_site];
+                const std::uint16_t s2 = flatSmap[cl.smap_offsets[eb.second] + eb.second_site];
                 const auto bi = state.bondAtSlot(assignment[eb.first].index, s1);
                 if (bi.particle != assignment[eb.second] || bi.site != s2) return false;
             }
@@ -2060,7 +2513,13 @@ private:
         };
 
         auto dfs = [&](auto& self, std::size_t depth) -> void {
+            if (foundSingleMatch) return;
             if (depth == n) {
+                if (cl.single_match_dedup) {
+                    cl.addMatch(anchorSlot, assignment, flatSmap);
+                    foundSingleMatch = true;
+                    return;
+                }
                 if (cl.has_dedup) {
                     std::size_t kw = 0;
                     for (const std::uint16_t u : cl.dedup_nodes) {
@@ -2079,7 +2538,7 @@ private:
                     }
                     conn_seen_dedup_keys_.insert(conn_seen_dedup_keys_.end(), keyBuf, keyBuf + klen);
                 }
-                cl.addMatch(anchorSlot, assignment.data(), flatSmap);
+                cl.addMatch(anchorSlot, assignment, flatSmap);
                 return;
             }
 
@@ -2094,12 +2553,10 @@ private:
             if (depth == 0) {
                 particle = state.particleAtSlot(anchorSlot);
             } else {
-                const std::uint16_t pSite = cl.use_site_maps
-                    ? flatSmap[cl.smap_offsets[step.parent] + step.parent_site]
-                    : step.parent_site;
+                const std::uint16_t pSite = flatSmap[cl.smap_offsets[step.parent] + step.parent_site];
                 const auto bi = state.bondAtSlot(assignment[step.parent].index, pSite);
                 if (!bi.particle.valid() || !state.alive(bi.particle)) return;
-                if (state.typeAtSlot(bi.particle.index) != node.molecule_type) return;
+                if (state.typeAtSlot(bi.particle.index) != cl.node_types[nodeIdx]) return;
                 for (std::size_t prev = 0; prev < depth; ++prev) {
                     if (assignment[cl.plan[prev].node] == bi.particle) return;
                 }
@@ -2111,7 +2568,10 @@ private:
 
             if (!cl.node_dup[nodeIdx]) {
                 if (hasPinned && pinPat != pinConc) return;
-                if (!nodeMatchesSlotKnownType(node, particle.index, state)) return;
+                if (depth != 0 &&
+                    !nodeMatchesCompact(cl.compact_nodes[nodeIdx], node, particle.index, state)) {
+                    return;
+                }
                 assignment[nodeIdx] = particle;
                 if (checkExtraBonds(depth)) self(self, depth + 1);
                 return;
@@ -2214,6 +2674,7 @@ private:
     std::vector<std::vector<std::vector<std::uint32_t>>> bond_b_by_type_site_;
     std::vector<std::vector<std::uint32_t>> conn_by_anchor_type_;
     std::vector<std::vector<std::uint32_t>> conn_by_involved_type_;
+    std::vector<std::vector<std::vector<std::uint32_t>>> conn_by_type_site_;
     std::vector<std::uint32_t> single_dirty_stamp_;
     std::vector<std::uint32_t> bond_dirty_stamp_;
     std::vector<std::uint32_t> conn_dirty_stamp_;
