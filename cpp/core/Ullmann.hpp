@@ -53,23 +53,62 @@ namespace BNGcore
             // 0 = general, 1 = trivial (NullState/wildcard, no comp/anyBond), 2 = concrete LabelState
             std::vector< uint8_t >               row_match_kind;
             std::vector< size_t >                row_eval_order;
+            struct TypeDemand {
+                uint64_t type_hash;
+                uint32_t min_count;
+                uint32_t min_mol_count;
+                bool     is_bond;
+            };
+            std::vector< TypeDemand >            type_demands;
+            std::vector< uint32_t >              row_demand_idx;
+            std::vector< int32_t >               row_m0_clone_of;
+            std::vector< uint16_t >              row_max_bond_out_;
+            std::vector< uint8_t >               row_role_req_;
+            bool                                 has_bng_filters_ = false;
+            uint32_t                             min_target_nodes = 0;
             bool                                 ga_meta_built = false;
 
-            // Precomputed Ga adjacency in dense row indices [0..pa-1]
-            std::vector< std::vector< size_t > > ga_out_adj;
-            std::vector< std::vector< size_t > > ga_in_adj;
-            // Precomputed per-row bond predicates and mandatory sibling bond rows
+            // Precomputed Ga adjacency in dense flat CSR [0..pa-1]
+            std::vector< uint32_t >              ga_out_off;
+            std::vector< uint32_t >              ga_out_nbrs;
+            std::vector< uint32_t >              ga_in_off;
+            std::vector< uint32_t >              ga_in_nbrs;
+            // Precomputed per-row bond predicates and mandatory sibling bond rows (flat CSR)
             std::vector< uint8_t >               row_wildcard_bond;
-            std::vector< std::vector< size_t > > row_sibling_bonds;
+            std::vector< uint32_t >              sib_off;
+            std::vector< uint32_t >              sib_nbrs;
+            std::vector< uint64_t >              ga_nbr_mask;
+            std::vector< uint16_t >              ga_total_deg;
+            // Precomputed connected pointer-walk plan (cached per seed row)
+            struct WalkPlan {
+                uint32_t seed = UINT32_MAX;
+                uint32_t ord[64];
+                uint32_t parent[64];
+                uint8_t  parent_is_out[64]; // 1: parent -> ord[d], 0: ord[d] -> parent
+                uint32_t extra_out_off[65];
+                uint32_t extra_in_off[65];
+                uint32_t same_type_off[65];
+                std::vector<uint32_t> extra_out_nbr;
+                std::vector<uint32_t> extra_in_nbr;
+                std::vector<uint32_t> same_type_prev;
+            };
+            WalkPlan                             walk_plan;
+            bool                                 ga_is_connected = false;
+            bool                                 ga_is_tree = false;
+            bool                                 ga_has_dup_sites = false;
+            bool                                 ga_has_siblings = false;
+            bool                                 ga_has_self_loop = false;
             bool                                 ga_adj_built = false;
             bool                                 ga_has_edges = false;
 
             // Reusable working buffers across reset_target() calls
+            struct TrailEntry { uint32_t idx; uint64_t val; };
             std::vector< uint64_t >              M_bits;
-            std::vector< uint64_t >              M_stack;
+            std::vector< TrailEntry >            undo_trail;
             const uint64_t *                     gb_out_bits_ptr = nullptr;
             const uint64_t *                     gb_in_bits_ptr = nullptr;
             std::vector< Node * >                cur_map;
+            std::vector< uint32_t >              cur_b_idx;
             std::vector< uint64_t >              used_bits;
             std::vector< uint8_t >               dirty_rows;
     };
@@ -114,14 +153,48 @@ namespace BNGcore
             // Set maximum number of maps to find (0 = unlimited). Stops early once limit reached.
             void set_max_maps ( size_t max ) { max_maps_ = max; };
 
+            // Zero-callback fast paths: count all matches or test existence without std::function overhead.
+            size_t count_matches ( );
+            bool   has_match ( );
+
+            // Opt-in per-row max bond out-degree cap & molecule/non-molecule role filter pushed
+            // directly into build_M0() for BioNetGen semantic matching. Zero effect when unset.
+            void set_bng_exact_filters ( std::vector<uint16_t> max_bond_out,
+                                         std::vector<uint8_t>  role_req ) {
+                row_max_bond_out_ = std::move( max_bond_out );
+                row_role_req_ = std::move( role_req );
+                has_bng_filters_ = (row_max_bond_out_.size() == pa && row_role_req_.size() == pa);
+                // Recompute M0 clone sharing lazily if metadata was already built
+                if ( ga_meta_built ) ga_meta_built = false;
+            }
+
         protected:
-            bool     build_M0  ( );
+            bool     build_M0  ( const PatternGraphMatchIndex & gidx,
+                                 const PatternGraphMatchIndex::TypeBucket * const * demand_bkts );
             void     build_gb_adjacency ( );
-            bool     refine_M_1w ( int seed_row );
-            bool     refine_M_mw ( int seed_row );
+            bool     refine_M_1w ( int seed_row, bool record_trail );
+            bool     refine_M_mw ( int seed_row, bool record_trail );
             bool     sibling_bond_uses_target ( size_t row_idx, const Node * target ) const;
             template <bool SingleWord, typename Visitor>
             bool     next_node_visit_impl ( size_t d, Visitor & visitor, size_t & visited_count );
+            template <bool SingleWord, int Mode, typename Visitor>
+            bool     direct_ri_search ( const uint32_t * ord,
+                                        const uint32_t * bk_out_off, const uint32_t * bk_out_nbr,
+                                        const uint32_t * bk_in_off, const uint32_t * bk_in_nbr,
+                                        size_t d, uint64_t used0, Visitor & visitor, size_t & visited_count );
+            void     build_walk_plan ( uint32_t seed );
+            template <bool CheckBng>
+            bool     node_matches_row ( size_t row, const Node * nb ) const;
+            bool     check_type_demands ( const PatternGraphMatchIndex & gidx,
+                                          const PatternGraphMatchIndex::TypeBucket ** demand_bkts ) const;
+            template <int Mode, bool CheckBng, typename Visitor>
+            bool     ptr_walk_dfs ( size_t d, Visitor & visitor, size_t & visited_count );
+            template <int Mode, typename Visitor>
+            size_t   run_ptr_walk_impl ( const PatternGraphMatchIndex & gidx,
+                                         const PatternGraphMatchIndex::TypeBucket * const * demand_bkts,
+                                         Visitor & visitor );
+            template <int Mode, typename Visitor>
+            size_t   run_search_impl ( Visitor & visitor );
 
             std::vector< std::pair<size_t, const Node *> > constraints_;
             size_t   max_maps_ = 0;  // 0 = unlimited
