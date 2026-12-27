@@ -394,6 +394,19 @@ namespace NFcore
 			bool usingSymmetryFactor() const { return useSymmetryFactor; };
 			double getSymmetryFactor() const { return symmetryFactor; };
 			void   setSymmetryFactor(double val) { symmetryFactor = val; useSymmetryFactor = true; };
+			void   setWithinPatternSymmetryFactors(std::vector<double> factors) {
+				withinPatternSymmetryFactors = std::move(factors);
+			}
+			bool   hasWithinPatternSymmetryFactors() const {
+				return !withinPatternSymmetryFactors.empty();
+			}
+			double getWithinPatternSymmetryFactor(unsigned int reactantIndex) const {
+				if (reactantIndex < withinPatternSymmetryFactors.size()) {
+					const double f = withinPatternSymmetryFactors[reactantIndex];
+					if (std::isfinite(f) && f > 0.0) return f;
+				}
+				return 1.0;
+			}
 
 			/* True when the rule does not transform this reactant at all.  The
 			 * answer is recorded by finalize() before its EMPTY placeholder is
@@ -583,6 +596,7 @@ namespace NFcore
 			/*! are we using the new general method for symmetry handling	*/
 			bool   useSymmetryFactor;
 			double symmetryFactor;
+			std::vector<double> withinPatternSymmetryFactors;
 
 			bool   check_collisions;
 			vector < pair<int,int> >  collision_pairs;

@@ -105,12 +105,12 @@ end model
     mean_t1, se_t1 = _run_nf_mean(
         bngl, "A1t1", t_end=1.5, n_steps=5, n_runs=25, engine=engine, tmp_path=tmp_path
     )
-    assert abs(mean_t0 - ode_t0) <= max(4.0 * se_t0, 4.0), (
-        f"{engine} {modifier} A1t0={mean_t0:.2f}±{se_t0:.2f} != ODE {ode_t0:.2f}"
-    )
-    assert abs(mean_t1 - ode_t1) <= max(4.0 * se_t1, 4.0), (
-        f"{engine} {modifier} A1t1={mean_t1:.2f}±{se_t1:.2f} != ODE {ode_t1:.2f}"
-    )
+    assert abs(mean_t0 - ode_t0) <= max(
+        4.0 * se_t0, 4.0
+    ), f"{engine} {modifier} A1t0={mean_t0:.2f}±{se_t0:.2f} != ODE {ode_t0:.2f}"
+    assert abs(mean_t1 - ode_t1) <= max(
+        4.0 * se_t1, 4.0
+    ), f"{engine} {modifier} A1t1={mean_t1:.2f}±{se_t1:.2f} != ODE {ode_t1:.2f}"
 
 
 @pytest.mark.parametrize("engine", ["nfcore", "rm"])
@@ -140,9 +140,9 @@ end model
     mean_a1, se_a1 = _run_nf_mean(
         bngl, "A1", t_end=1.5, n_steps=5, n_runs=25, engine=engine, tmp_path=tmp_path
     )
-    assert abs(mean_a1 - ode_a1) <= max(4.0 * se_a1, 5.0), (
-        f"{engine} onesided MatchOnce A1={mean_a1:.2f}±{se_a1:.2f} != ODE {ode_a1:.2f}"
-    )
+    assert abs(mean_a1 - ode_a1) <= max(
+        4.0 * se_a1, 5.0
+    ), f"{engine} onesided MatchOnce A1={mean_a1:.2f}±{se_a1:.2f} != ODE {ode_a1:.2f}"
 
 
 @pytest.mark.parametrize("engine", ["nfcore", "rm"])
@@ -182,12 +182,12 @@ end model
     mean_t1, se_t1 = _run_nf_mean(
         bngl, "A1t1", t_end=1.5, n_steps=5, n_runs=25, engine=engine, tmp_path=tmp_path
     )
-    assert abs(mean_t0 - ode_t0) <= max(4.0 * se_t0, 4.0), (
-        f"{engine} local func A1t0={mean_t0:.2f}±{se_t0:.2f} != ODE {ode_t0:.2f}"
-    )
-    assert abs(mean_t1 - ode_t1) <= max(4.0 * se_t1, 4.0), (
-        f"{engine} local func A1t1={mean_t1:.2f}±{se_t1:.2f} != ODE {ode_t1:.2f}"
-    )
+    assert abs(mean_t0 - ode_t0) <= max(
+        4.0 * se_t0, 4.0
+    ), f"{engine} local func A1t0={mean_t0:.2f}±{se_t0:.2f} != ODE {ode_t0:.2f}"
+    assert abs(mean_t1 - ode_t1) <= max(
+        4.0 * se_t1, 4.0
+    ), f"{engine} local func A1t1={mean_t1:.2f}±{se_t1:.2f} != ODE {ode_t1:.2f}"
 
 
 @pytest.mark.parametrize("engine", ["nfnext", "nfcore", "rm"])
@@ -232,7 +232,129 @@ end model
     mean_a1, se_a1 = _run_nf_mean(
         bngl, "A1", t_end=1.5, n_steps=5, n_runs=20, engine=engine, tmp_path=tmp_path
     )
-    assert abs(mean_a1 - ode_a1) <= max(4.0 * se_a1, 5.0), (
-        f"{engine} {modifier} A1={mean_a1:.2f}±{se_a1:.2f} != ODE {ode_a1:.2f}"
-    )
+    assert abs(mean_a1 - ode_a1) <= max(
+        4.0 * se_a1, 5.0
+    ), f"{engine} {modifier} A1={mean_a1:.2f}±{se_a1:.2f} != ODE {ode_a1:.2f}"
 
+
+@pytest.mark.parametrize("engine", ["nfcore", "rm"])
+@pytest.mark.parametrize(
+    "case_name,rule_line,extra_mol,extra_seed,params",
+    [
+        (
+            "sat_unimol_sym_dimer",
+            "A(b!1,s~0).A(b!1,s~0) -> A(b!1,s~1).A(b!1,s~1) Sat(Vmax, Km)",
+            "",
+            "",
+            "Vmax 100.0\n  Km 50.0",
+        ),
+        (
+            "hill_unimol_sym_dimer",
+            "A(b!1,s~0).A(b!1,s~0) -> A(b!1,s~1).A(b!1,s~1) Hill(Vmax, Km, 2)",
+            "",
+            "",
+            "Vmax 100.0\n  Km 50.0",
+        ),
+        (
+            "sat_2react_sym_sub",
+            "A(b!1,s~0).A(b!1,s~0) + E() -> A(b!1,s~1).A(b!1,s~1) + E() Sat(Vmax, Km)",
+            "E()",
+            "E() 20",
+            "Vmax 5.0\n  Km 50.0",
+        ),
+        (
+            "sat_2react_both_sym_dimers_1denom",
+            "A(b!1,s~0).A(b!1,s~0) + A(b!1,s~0).A(b!1,s~0) -> A(b!1,s~1).A(b!1,s~1) + A(b!1,s~1).A(b!1,s~1) Sat(Vmax, Km)",
+            "",
+            "",
+            "Vmax 1.0\n  Km 50.0",
+        ),
+        (
+            "sat_2react_both_sym_dimers_2denom",
+            "A(b!1,s~0).A(b!1,s~0) + A(b!1,s~0).A(b!1,s~0) -> A(b!1,s~1).A(b!1,s~1) + A(b!1,s~1).A(b!1,s~1) Sat(Vmax, Km, Km)",
+            "",
+            "",
+            "Vmax 200.0\n  Km 50.0",
+        ),
+        (
+            "hill_2react_both_sym_dimers",
+            "A(b!1,s~0).A(b!1,s~0) + A(b!1,s~0).A(b!1,s~0) -> A(b!1,s~1).A(b!1,s~1) + A(b!1,s~1).A(b!1,s~1) Hill(Vmax, Km, 2)",
+            "",
+            "",
+            "Vmax 1.0\n  Km 50.0",
+        ),
+    ],
+)
+def test_nfcore_and_rm_sat_and_hill_scale_within_pattern_symmetry_inside_rate_law(
+    tmp_path: Path,
+    engine: str,
+    case_name: str,
+    rule_line: str,
+    extra_mol: str,
+    extra_seed: str,
+    params: str,
+) -> None:
+    """RT-2026-12-27-03: Sat and Hill must apply per-reactant within-pattern symmetry
+    to reactant match counts inside the nonlinear saturation/Hill denominator while
+    keeping only cross-reactant permutation symmetry on the outer propensity."""
+    bngl = f"""begin model
+begin parameters
+  {params}
+end parameters
+begin molecule types
+  A(b,s~0~1)
+  {extra_mol}
+end molecule types
+begin seed species
+  A(b!1,s~0).A(b!1,s~0) 200
+  {extra_seed}
+end seed species
+begin observables
+  Molecules Adim1 A(b!1,s~1).A(b!1,s~1)
+end observables
+begin reaction rules
+  {rule_line}
+end reaction rules
+end model
+"""
+    ode_v = _run_ode_final(bngl, "Adim1", t_end=2.0, n_steps=5)
+    mean_v, se_v = _run_nf_mean(
+        bngl, "Adim1", t_end=2.0, n_steps=5, n_runs=25, engine=engine, tmp_path=tmp_path
+    )
+    assert abs(mean_v - ode_v) <= max(
+        4.0 * se_v, 10.0
+    ), f"{engine} {case_name} Adim1={mean_v:.2f}±{se_v:.2f} != ODE {ode_v:.2f}"
+
+
+@pytest.mark.parametrize("engine", ["nfcore", "rm"])
+def test_nfcore_and_rm_sat_homodimer_keeps_cross_reactant_symmetry_outer(
+    tmp_path: Path, engine: str
+) -> None:
+    """RT-2026-12-27-03 control: pure cross-reactant symmetry (A + A -> A.A Sat)
+    must remain on the outer propensity without scaling substrate count S."""
+    bngl = """begin model
+begin parameters
+  Vmax 2.0
+  Km 50.0
+end parameters
+begin molecule types
+  A(b,s~0~1)
+end molecule types
+begin seed species
+  A(b,s~0) 200
+end seed species
+begin observables
+  Molecules Adim A(b!1).A(b!1)
+end observables
+begin reaction rules
+  A(b,s~0) + A(b,s~0) -> A(b!1,s~1).A(b!1,s~1) Sat(Vmax, Km)
+end reaction rules
+end model
+"""
+    ode_v = _run_ode_final(bngl, "Adim", t_end=1.0, n_steps=5)
+    mean_v, se_v = _run_nf_mean(
+        bngl, "Adim", t_end=1.0, n_steps=5, n_runs=25, engine=engine, tmp_path=tmp_path
+    )
+    assert abs(mean_v - ode_v) <= max(
+        4.0 * se_v, 8.0
+    ), f"{engine} sat homodimer Adim={mean_v:.2f}±{se_v:.2f} != ODE {ode_v:.2f}"
