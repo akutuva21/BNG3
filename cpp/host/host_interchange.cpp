@@ -643,6 +643,7 @@ BNG_HOST_NOINLINE HostResponse handleBnglToExport(const JsonValue& req) {
                 if (getOptionalFiniteNumber(*optsObj, "version", num)) multiOpts.version = static_cast<int>(num);
                 if (getOptionalFiniteNumber(*optsObj, "multi_version", num)) multiOpts.multiVersion = static_cast<int>(num);
             }
+            multiOpts.precompiled = &pm.exec->document().model();
             text = bng::io::SbmlMultiWriter::write(*pm.model, multiOpts);
         } else if (format == "sedml") {
             bng::io::SedmlOptions sedOpts;

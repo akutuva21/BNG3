@@ -380,105 +380,154 @@ struct MultiObservableSpecies {
     std::vector<std::pair<std::string, std::string>> added;   // (text, id)
 };
 
-std::string multiSeedPatternText(const bng::ast::SeedSpecies& seed) {
-    const auto& pat = seed.getPattern();
-    const auto& comp = seed.getCompartment();
-    if (comp.empty()) return pat;
-    try {
-        const auto parsed = MultiPattern::parse(pat);
-        if (!parsed.compartment().empty()) return pat;
-        for (const auto& m : parsed.molecules()) {
-            if (!m.compartment.empty()) return pat;
-        }
-    } catch (const std::exception&) {
-        return pat;
+struct MultiPatternCache {
+    std::vector<std::string> seedPatternTexts;
+    std::unordered_map<std::string, std::string> patternTextToIdentity;
+    std::unordered_map<std::string, std::string> identityToSpeciesId;
+    std::unordered_map<std::string, std::vector<std::size_t>> seedIndicesByIdentity;
+    std::unordered_map<std::string, const bng::ast::MoleculeType*> molTypeByName;
+    mutable std::unordered_map<std::string, MultiPattern> parsedPatterns;
+
+    const MultiPattern& parsePattern(const std::string& text) const {
+        auto it = parsedPatterns.find(text);
+        if (it != parsedPatterns.end()) return it->second;
+        auto [inserted, _] = parsedPatterns.emplace(text, MultiPattern::parse(text));
+        return inserted->second;
     }
-    return "@" + comp + ":" + pat;
+
+    std::string identityKey(const std::string& pattern) const {
+        auto it = patternTextToIdentity.find(pattern);
+        if (it != patternTextToIdentity.end()) return it->second;
+        return "text=" + pattern;
+    }
+
+    std::string speciesId(const std::string& pattern, const std::string& fallback) const {
+        const auto identity = identityKey(pattern);
+        auto it = identityToSpeciesId.find(identity);
+        return it != identityToSpeciesId.end() ? it->second : fallback;
+    }
+
+    const bng::ast::MoleculeType& moleculeType(const std::string& name) const {
+        auto it = molTypeByName.find(name);
+        if (it != molTypeByName.end()) return *it->second;
+        throw std::invalid_argument("SBML-Multi pattern references unknown molecule type " + name);
+    }
+};
+
+struct UniqueMultiPattern {
+    std::string text;
+    std::string id;
+    std::string identity;
+    MultiPattern pattern;
+};
+
+std::string buildSpeciesGraphIdentityKey(const bng::ast::SpeciesGraph& graph,
+                                         const std::string& compartment,
+                                         bool compartmentPrefix) {
+    return graph.canonicalLabel() + "|graph=" +
+           graph.getGraph().get_BNG2_string_with_compartments() +
+           "|compartment=" + compartment +
+           "|prefix=" + (compartmentPrefix ? "1" : "0");
 }
 
-std::string multiPatternIdentityKey(const bng::ast::Model& model,
-                                    const std::string& pattern) {
-    const auto key = [](const bng::ast::SpeciesGraph& graph,
-                        const std::string& compartment,
-                        bool compartmentPrefix) {
-        return graph.canonicalLabel() + "|graph=" +
-               graph.getGraph().get_BNG2_string_with_compartments() +
-               "|compartment=" + compartment +
-               "|prefix=" + (compartmentPrefix ? "1" : "0");
-    };
-    for (const auto& seed : model.getSeedSpecies()) {
-        if (multiSeedPatternText(seed) == pattern) {
-            return key(bng::ast::SpeciesGraph(seed.getGraph()), seed.getCompartment(), false);
+MultiPatternCache buildMultiPatternCache(const bng::ast::Model& model) {
+    MultiPatternCache cache;
+    cache.molTypeByName.reserve(model.getMoleculeTypes().size());
+    for (const auto& type : model.getMoleculeTypes()) {
+        cache.molTypeByName.emplace(type.getName(), &type);
+    }
+
+    const auto& seeds = model.getSeedSpecies();
+    const auto& rules = model.getReactionRules();
+    cache.seedPatternTexts.reserve(seeds.size());
+    cache.patternTextToIdentity.reserve(seeds.size() + rules.size() * 4);
+    cache.identityToSpeciesId.reserve(seeds.size() + rules.size() * 4);
+
+    for (std::size_t index = 0; index < seeds.size(); ++index) {
+        const auto& seed = seeds[index];
+        const auto& pat = seed.getPattern();
+        const auto& comp = seed.getCompartment();
+        std::string seedText;
+        if (comp.empty()) {
+            seedText = pat;
+        } else {
+            bool hasComp = false;
+            try {
+                const auto& parsed = cache.parsePattern(pat);
+                if (!parsed.compartment().empty()) {
+                    hasComp = true;
+                } else {
+                    for (const auto& m : parsed.molecules()) {
+                        if (!m.compartment.empty()) {
+                            hasComp = true;
+                            break;
+                        }
+                    }
+                }
+            } catch (const std::exception&) {
+                hasComp = true;
+            }
+            seedText = hasComp ? pat : ("@" + comp + ":" + pat);
+        }
+        cache.seedPatternTexts.push_back(seedText);
+        if (cache.patternTextToIdentity.find(seedText) == cache.patternTextToIdentity.end()) {
+            cache.patternTextToIdentity.emplace(
+                seedText,
+                buildSpeciesGraphIdentityKey(
+                    bng::ast::SpeciesGraph(seed.getGraph()), seed.getCompartment(), false));
         }
     }
-    for (const auto& rule : model.getReactionRules()) {
-        const auto find = [&](const std::vector<std::string>& texts,
-                              const std::vector<bng::ast::SpeciesGraph>& graphs)
-            -> std::optional<std::string> {
-            for (std::size_t index = 0; index < texts.size() && index < graphs.size(); ++index) {
-                if (texts[index] == pattern) {
-                    return key(graphs[index], graphs[index].getCompartment(),
-                               graphs[index].isCompartmentPrefix());
+
+    for (const auto& rule : rules) {
+        const auto registerSide = [&](const std::vector<std::string>& texts,
+                                      const std::vector<bng::ast::SpeciesGraph>& graphs) {
+            const std::size_t n = std::min(texts.size(), graphs.size());
+            for (std::size_t i = 0; i < n; ++i) {
+                if (cache.patternTextToIdentity.find(texts[i]) == cache.patternTextToIdentity.end()) {
+                    cache.patternTextToIdentity.emplace(
+                        texts[i],
+                        buildSpeciesGraphIdentityKey(
+                            graphs[i], graphs[i].getCompartment(),
+                            graphs[i].isCompartmentPrefix()));
                 }
             }
-            return std::nullopt;
         };
-        if (const auto found = find(rule.getReactants(), rule.getReactantPatterns())) return *found;
-        if (const auto found = find(rule.getProducts(), rule.getProductPatterns())) return *found;
+        registerSide(rule.getReactants(), rule.getReactantPatterns());
+        registerSide(rule.getProducts(), rule.getProductPatterns());
     }
-    return "text=" + pattern;
-}
 
-std::string multiPatternSpeciesId(const bng::ast::Model& model,
-                                  const std::string& pattern,
-                                  const std::string& fallback) {
-    const auto identity = multiPatternIdentityKey(model, pattern);
-    for (std::size_t index = 0; index < model.getSeedSpecies().size(); ++index) {
-        if (multiPatternIdentityKey(model, multiSeedPatternText(model.getSeedSpecies()[index])) == identity) {
-            return "S" + std::to_string(index + 1);
-        }
+    for (std::size_t index = 0; index < seeds.size(); ++index) {
+        const auto identity = cache.identityKey(cache.seedPatternTexts[index]);
+        cache.identityToSpeciesId.emplace(identity, "S" + std::to_string(index + 1));
+        cache.seedIndicesByIdentity[identity].push_back(index);
     }
-    for (std::size_t index = 0; index < model.getReactionRules().size(); ++index) {
-        const auto& rule = model.getReactionRules()[index];
+    for (std::size_t index = 0; index < rules.size(); ++index) {
+        const auto& rule = rules[index];
         const auto prefix = "RR" + std::to_string(index + 1);
         for (std::size_t p = 0; p < rule.getReactants().size(); ++p) {
-            if (multiPatternIdentityKey(model, rule.getReactants()[p]) == identity) {
-                return prefix + "_R" + std::to_string(p + 1);
-            }
+            cache.identityToSpeciesId.emplace(
+                cache.identityKey(rule.getReactants()[p]),
+                prefix + "_R" + std::to_string(p + 1));
         }
         for (std::size_t p = 0; p < rule.getProducts().size(); ++p) {
-            if (multiPatternIdentityKey(model, rule.getProducts()[p]) == identity) {
-                return prefix + "_P" + std::to_string(p + 1);
-            }
+            cache.identityToSpeciesId.emplace(
+                cache.identityKey(rule.getProducts()[p]),
+                prefix + "_P" + std::to_string(p + 1));
         }
     }
-    return fallback;
+
+    return cache;
 }
 
-MultiObservableSpecies multiObservableSpecies(const bng::ast::Model& model) {
-    std::map<std::string, std::string> known;
-    for (std::size_t index = 0; index < model.getSeedSpecies().size(); ++index) {
-        known.emplace(multiPatternIdentityKey(model, multiSeedPatternText(model.getSeedSpecies()[index])),
-                      "S" + std::to_string(index + 1));
-    }
-    for (std::size_t index = 0; index < model.getReactionRules().size(); ++index) {
-        const auto& rule = model.getReactionRules()[index];
-        const auto prefix = "RR" + std::to_string(index + 1);
-        for (std::size_t p = 0; p < rule.getReactants().size(); ++p) {
-            known.emplace(multiPatternIdentityKey(model, rule.getReactants()[p]),
-                          prefix + "_R" + std::to_string(p + 1));
-        }
-        for (std::size_t p = 0; p < rule.getProducts().size(); ++p) {
-            known.emplace(multiPatternIdentityKey(model, rule.getProducts()[p]),
-                          prefix + "_P" + std::to_string(p + 1));
-        }
-    }
+MultiObservableSpecies multiObservableSpecies(const bng::ast::Model& model,
+                                              const MultiPatternCache& cache) {
+    std::unordered_map<std::string, std::string> known = cache.identityToSpeciesId;
     // Collect binding components directly from seeds and rules (avoiding
     // recursion into multiObservableSpecies).
     std::map<std::string, std::set<std::string>> seedRuleBinding;
     auto collectBindingsFromPattern = [&](const std::string& text) {
         try {
-            const auto pat = MultiPattern::parse(text);
+            const auto& pat = cache.parsePattern(text);
             for (const auto& mol : pat.molecules()) {
                 for (const auto& site : mol.sites) {
                     if (site.bondKind == BondKind::Exact ||
@@ -538,7 +587,7 @@ MultiObservableSpecies multiObservableSpecies(const bng::ast::Model& model) {
 
     MultiObservableSpecies result;
     auto registerTerm = [&](const std::string& patText, const std::string& newId) -> std::string {
-        const auto identity = multiPatternIdentityKey(model, patText);
+        const auto identity = cache.identityKey(patText);
         auto found = known.find(identity);
         if (found == known.end()) {
             found = known.emplace(identity, newId).first;
@@ -555,7 +604,7 @@ MultiObservableSpecies multiObservableSpecies(const bng::ast::Model& model) {
         const auto emitPatternForCompartments = [&](const std::string& patText,
                                                      const std::string& baseId,
                                                      std::size_t weight) {
-            const auto parsed = MultiPattern::parse(patText);
+            const auto& parsed = cache.parsePattern(patText);
             if (!model.getCompartments().empty() &&
                 multiPatternCompartment(model, parsed).empty()) {
                 for (std::size_t c = 0; c < model.getCompartments().size(); ++c) {
@@ -579,7 +628,7 @@ MultiObservableSpecies multiObservableSpecies(const bng::ast::Model& model) {
                     observable.getName() + "' pattern '" + patterns[p] +
                     "' with stoichiometry or count quantifiers");
             }
-            const auto pat = MultiPattern::parse(patterns[p]);
+            const auto& pat = cache.parsePattern(patterns[p]);
             if (!isMolecules) {
                 const bool ground = [&]() {
                     for (const auto& mol : pat.molecules()) {
@@ -777,44 +826,49 @@ MultiObservableSpecies multiObservableSpecies(const bng::ast::Model& model) {
     return result;
 }
 
-// Every pattern location has a stable species object. Reverse directions reuse
-// those objects, so component maps can refer to the same structural types.
-template<class Visitor>
-void visitMultiPatterns(const bng::ast::Model& model, Visitor visit) {
-    std::set<std::string> visited;
-    const auto visitUnique = [&](const std::string& text, const std::string& id) {
-        if (visited.insert(multiPatternIdentityKey(model, text)).second) visit(text, id);
+// Collect unique pattern species once in stable seed -> rule -> observable order.
+std::vector<UniqueMultiPattern> collectUniqueMultiPatterns(
+    const bng::ast::Model& model,
+    const MultiPatternCache& cache,
+    const MultiObservableSpecies& obsSpecies) {
+    std::vector<UniqueMultiPattern> out;
+    std::unordered_set<std::string> visited;
+    const auto addUnique = [&](const std::string& text, const std::string& id) {
+        auto identity = cache.identityKey(text);
+        if (visited.insert(identity).second) {
+            const auto& parsed = cache.parsePattern(text);
+            out.push_back(UniqueMultiPattern{text, id, std::move(identity), parsed});
+        }
     };
     for (std::size_t index = 0; index < model.getSeedSpecies().size(); ++index) {
-        visitUnique(multiSeedPatternText(model.getSeedSpecies()[index]), "S" + std::to_string(index + 1));
+        addUnique(cache.seedPatternTexts[index], "S" + std::to_string(index + 1));
     }
     for (std::size_t index = 0; index < model.getReactionRules().size(); ++index) {
         const auto& rule = model.getReactionRules()[index];
         const auto prefix = "RR" + std::to_string(index + 1);
         for (std::size_t p = 0; p < rule.getReactants().size(); ++p) {
-            visitUnique(rule.getReactants()[p], prefix + "_R" + std::to_string(p + 1));
+            addUnique(rule.getReactants()[p], prefix + "_R" + std::to_string(p + 1));
         }
         for (std::size_t p = 0; p < rule.getProducts().size(); ++p) {
-            visitUnique(rule.getProducts()[p], prefix + "_P" + std::to_string(p + 1));
+            addUnique(rule.getProducts()[p], prefix + "_P" + std::to_string(p + 1));
         }
     }
-    // Observable patterns are species too: an SBML-Multi species that leaves
-    // sites unspecified stands for every species it matches, and BNG2 sums
-    // those pattern species in each observable's assignment rule
-    // (BNGOutput.pm writeSBMLMulti, "Assignment rules (for observables)").
-    for (const auto& [text, id] : multiObservableSpecies(model).added) visitUnique(text, id);
+    for (const auto& [text, id] : obsSpecies.added) {
+        addUnique(text, id);
+    }
+    return out;
 }
+
 // The components that take part in a bond somewhere in the model (an exact
 // bond, !+ or !?), by molecule type and component name.  BNG2 calls them the
 // binding components (SBMLMultiAux.pm extractBindingComponents); a binding
 // component that also has states is a binding-site species type carrying its
 // own species feature type (ComponentType.pm toSBMLMultiSpeciesTypeBinding).
 std::map<std::string, std::set<std::string>> multiBindingComponents(
-    const bng::ast::Model& model) {
+    const std::vector<UniqueMultiPattern>& uniquePatterns) {
     std::map<std::string, std::set<std::string>> binding;
-    visitMultiPatterns(model, [&](const std::string& text, const std::string&) {
-        const auto pattern = MultiPattern::parse(text);
-        for (const auto& molecule : pattern.molecules()) {
+    for (const auto& entry : uniquePatterns) {
+        for (const auto& molecule : entry.pattern.molecules()) {
             for (const auto& site : molecule.sites) {
                 if (site.bondKind == BondKind::Exact || site.bondKind == BondKind::Bound ||
                     site.bondKind == BondKind::Any) {
@@ -822,7 +876,7 @@ std::map<std::string, std::set<std::string>> multiBindingComponents(
                 }
             }
         }
-    });
+    }
     return binding;
 }
 
@@ -1296,19 +1350,28 @@ void rejectUnsupportedMultiRuleFeatures(const bng::ast::Model& model) {
 
 } // namespace
 
-SbmlWriter::SymbolIds SbmlMultiWriter::computeMultiSymbolIds(const bng::ast::Model& model) {
+struct SbmlMultiWriter::ExportContext {
+    MultiPatternCache patterns;
+    MultiObservableSpecies observableSpecies;
+    std::vector<UniqueMultiPattern> uniquePatterns;
+    std::map<std::string, std::set<std::string>> binding;
+    SbmlWriter::SymbolIds symbols;
+    std::unordered_map<std::string, std::vector<std::string>> extraGlobals;
+};
+
+SbmlWriter::SymbolIds SbmlMultiWriter::computeMultiSymbolIds(
+    const bng::ast::Model& model, const ExportContext& ctx) {
     SbmlWriter::SymbolIds symbols;
     std::unordered_set<std::string> used;
     used.insert("time");
 
     // Reserve all SBML-Multi species, speciesType, and reaction IDs that share
     // SBML's model-wide SId namespace before allocating compartments/symbols.
-    visitMultiPatterns(model, [&](const std::string& text, const std::string& id) {
-        const auto pattern = MultiPattern::parse(text);
-        if (pattern.moleculeCount() == 0) return;
-        used.insert(id);
-        used.insert(multiTypeId(pattern, id));
-    });
+    for (const auto& entry : ctx.uniquePatterns) {
+        if (entry.pattern.moleculeCount() == 0) continue;
+        used.insert(entry.id);
+        used.insert(multiTypeId(entry.pattern, entry.id));
+    }
     for (const auto& molType : model.getMoleculeTypes()) {
         used.insert("st_" + SbmlMultiWriter::makeValidSBMLId(molType.getName()));
     }
@@ -1428,7 +1491,13 @@ std::string SbmlMultiWriter::write(const ast::Model& model, const Options& optio
     engine::requireNoDelayedRuleSemantics(model, "SBML-Multi export");
     requireNoEnergySemantics(model, "SBML-multi");
     compile::requireNoNativeEvents(model, "SBML-Multi export");
-    const compile::CompiledModel compiled(model);
+    std::optional<compile::CompiledModel> ownedCompiled;
+    const compile::CompiledModel* compiledPtr = options.precompiled;
+    if (!compiledPtr) {
+        ownedCompiled.emplace(model);
+        compiledPtr = &(*ownedCompiled);
+    }
+    const compile::CompiledModel& compiled = *compiledPtr;
     if (sbml_units::enabled(compiled) && !model.getReactionRules().empty()) {
         throw std::invalid_argument(
             "SBML-Multi cannot preserve unit-aware reaction-rule rates because "
@@ -1436,6 +1505,13 @@ std::string SbmlMultiWriter::write(const ast::Model& model, const Options& optio
             "to the exported item/time basis");
     }
     rejectUnsupportedMultiRuleFeatures(model);
+    ExportContext ctx;
+    ctx.patterns = buildMultiPatternCache(model);
+    ctx.observableSpecies = multiObservableSpecies(model, ctx.patterns);
+    ctx.uniquePatterns = collectUniqueMultiPatterns(model, ctx.patterns, ctx.observableSpecies);
+    ctx.binding = multiBindingComponents(ctx.uniquePatterns);
+    ctx.symbols = computeMultiSymbolIds(model, ctx);
+    ctx.extraGlobals = computeParameterizedFunctionExtraGlobals(model);
     SbmlWriter::ScopedSbmlTarget scopedTarget(options.level, options.version);
     std::ostringstream sbml;
 
@@ -1461,9 +1537,9 @@ std::string SbmlMultiWriter::write(const ast::Model& model, const Options& optio
             }
         }
         if (hasParameterizedFunctions) {
-            const auto extraGlobals = computeParameterizedFunctionExtraGlobals(model);
+            const auto& extraGlobals = ctx.extraGlobals;
             const auto knownGlobals = collectKnownMultiGlobals(model);
-            auto symbols = computeMultiSymbolIds(model);
+            const auto& symbols = ctx.symbols;
             sbml << "    <listOfFunctionDefinitions>\n";
             for (const auto& func : model.getFunctions()) {
                 if (func.getArgs().empty()) continue;
@@ -1540,22 +1616,22 @@ std::string SbmlMultiWriter::write(const ast::Model& model, const Options& optio
     sbml << sbml_units::writeUnitDefinitions(compiled);
 
     // Species types (molecule types with components and states)
-    sbml << writeSpeciesTypes(model);
+    sbml << writeSpeciesTypes(model, ctx);
 
     // Compartments
-    sbml << writeCompartments(model, compiled);
+    sbml << writeCompartments(model, compiled, ctx);
 
     // Parameters
-    sbml << writeParameters(model, compiled, options.algebraicRules);
+    sbml << writeParameters(model, compiled, ctx, options.algebraicRules);
 
     // Seed species with multi:speciesType references
-    sbml << writeSeedSpecies(model, compiled);
+    sbml << writeSeedSpecies(model, compiled, ctx);
 
     // Observable projections as Core assignment rules (plus algebraic rules)
-    sbml << writeObservableRules(model, options.algebraicRules);
+    sbml << writeObservableRules(model, ctx, options.algebraicRules);
 
     // Reaction rules with pattern matching
-    sbml << writeReactionRules(model);
+    sbml << writeReactionRules(model, ctx);
 
     sbml << "  </model>\n";
     sbml << "</sbml>\n";
@@ -1564,10 +1640,11 @@ std::string SbmlMultiWriter::write(const ast::Model& model, const Options& optio
 }
 
 std::string SbmlMultiWriter::writeCompartments(
-    const ast::Model& model, const compile::CompiledModel& compiled) {
+    const ast::Model& model, const compile::CompiledModel& compiled,
+    const ExportContext& ctx) {
     std::ostringstream sbml;
     sbml << std::setprecision(17);
-    const auto symbols = computeMultiSymbolIds(model);
+    const auto& symbols = ctx.symbols;
     const auto compartmentId = [&](const std::string& name) -> std::string {
         if (const auto it = symbols.compartments.find(name);
             it != symbols.compartments.end()) {
@@ -1578,15 +1655,14 @@ std::string SbmlMultiWriter::writeCompartments(
 
     bool needsDefault = model.getCompartments().empty();
     if (!needsDefault) {
-        visitMultiPatterns(model, [&](const std::string& text, const std::string&) {
-            if (needsDefault) return;
-            const auto pattern = MultiPattern::parse(text);
-            if (pattern.moleculeCount() == 0) return;
-            std::string compartment = multiPatternCompartment(model, pattern);
+        for (const auto& entry : ctx.uniquePatterns) {
+            if (entry.pattern.moleculeCount() == 0) continue;
+            std::string compartment = multiPatternCompartment(model, entry.pattern);
             if (compartment.empty()) {
                 needsDefault = true;
+                break;
             }
-        });
+        }
     }
 
     bool defaultDeclared = false;
@@ -1629,7 +1705,8 @@ std::string SbmlMultiWriter::writeCompartments(
     return sbml.str();
 }
 
-std::string SbmlMultiWriter::writeSpeciesTypes(const ast::Model& model) {
+std::string SbmlMultiWriter::writeSpeciesTypes(
+    const ast::Model& model, const ExportContext& ctx) {
     std::ostringstream sbml;
 
     if (model.getMoleculeTypes().empty()) {
@@ -1639,7 +1716,7 @@ std::string SbmlMultiWriter::writeSpeciesTypes(const ast::Model& model) {
     // Multi distinguishes a bindingSiteSpeciesType from a state-bearing
     // speciesFeatureType.  Build stable binding-site type ids first so every
     // molecule component can reference the correct package object.
-    const auto binding = multiBindingComponents(model);
+    const auto& binding = ctx.binding;
     std::vector<std::vector<std::string>> bindingSiteIds;
     bindingSiteIds.reserve(model.getMoleculeTypes().size());
     for (const auto& molType : model.getMoleculeTypes()) {
@@ -1758,15 +1835,16 @@ std::string SbmlMultiWriter::writeSpeciesTypes(const ast::Model& model) {
     // the same site type twice, emit a role-specific copy for the second
     // molecular instance.  Its multi:name remains the original molecule name,
     // so import reconstructs the same BNGL molecule type.
-    visitMultiPatterns(model, [&](const std::string& text, const std::string& id) {
-        const auto pattern = MultiPattern::parse(text);
-        if (pattern.moleculeCount() < 2) return;
+    for (const auto& entry : ctx.uniquePatterns) {
+        const auto& pattern = entry.pattern;
+        const auto& id = entry.id;
+        if (pattern.moleculeCount() < 2) continue;
         const auto patternType = multiTypeId(pattern, id);
         const auto cloned = multiRoleClonedMolecules(model, pattern);
         for (std::size_t m = 0; m < cloned.size(); ++m) {
             if (!cloned[m]) continue;
             const auto& molecule = pattern.molecules()[m];
-            const auto& molType = multiMoleculeType(model, molecule.moleculeType);
+            const auto& molType = ctx.patterns.moleculeType(molecule.moleculeType);
             const auto roleType = multiRoleSpeciesTypeId(molecule.moleculeType, patternType, m);
             const auto molIndex = static_cast<std::size_t>(
                 &molType - model.getMoleculeTypes().data());
@@ -1837,11 +1915,12 @@ std::string SbmlMultiWriter::writeSpeciesTypes(const ast::Model& model) {
             }
             sbml << "      </multi:speciesType>\n";
         }
-    });
+    }
 
-    visitMultiPatterns(model, [&](const std::string& text, const std::string& id) {
-        const auto pattern = MultiPattern::parse(text);
-        if (!multiPatternNeedsCompositeType(pattern)) return;
+    for (const auto& entry : ctx.uniquePatterns) {
+        const auto& pattern = entry.pattern;
+        const auto& id = entry.id;
+        if (!multiPatternNeedsCompositeType(pattern)) continue;
         const auto type = multiTypeId(pattern, id);
         const auto cloned = multiRoleClonedMolecules(model, pattern);
         sbml << "      <multi:speciesType multi:id=\"" << type << "\">\n"
@@ -1859,7 +1938,7 @@ std::string SbmlMultiWriter::writeSpeciesTypes(const ast::Model& model) {
         std::map<std::size_t, std::vector<std::string>> bondSiteTypes;
         for (std::size_t m = 0; m < pattern.moleculeCount(); ++m) {
             const auto& molecule = pattern.molecules()[m];
-            const auto& declaration = multiMoleculeType(model, molecule.moleculeType);
+            const auto& declaration = ctx.patterns.moleculeType(molecule.moleculeType);
             for (std::size_t c = 0; c < declaration.getComponents().size(); ++c) {
                 if (!isMultiBindingSite(binding, molecule.moleculeType,
                                         declaration.getComponents()[c])) {
@@ -1903,13 +1982,14 @@ std::string SbmlMultiWriter::writeSpeciesTypes(const ast::Model& model) {
         }
         if (!bonds.empty()) sbml << "        </multi:listOfInSpeciesTypeBonds>\n";
         sbml << "      </multi:speciesType>\n";
-    });
+    }
     sbml << "    </multi:listOfSpeciesTypes>\n";
     return sbml.str();
 }
 
 std::string SbmlMultiWriter::writeParameters(
     const ast::Model& model, const compile::CompiledModel& compiled,
+    const ExportContext& ctx,
     const std::vector<std::pair<std::string, std::string>>& algebraicRules) {
     const auto algebraicResidualFns =
         SbmlWriter::collectAlgebraicResidualFunctionNames(model, algebraicRules);
@@ -1926,7 +2006,7 @@ std::string SbmlMultiWriter::writeParameters(
         !hasZeroArgFunctions) {
         return {};
     }
-    const auto symbols = computeMultiSymbolIds(model);
+    const auto& symbols = ctx.symbols;
     std::ostringstream sbml;
     sbml << std::setprecision(17) << "    <listOfParameters>\n";
 
@@ -1972,11 +2052,12 @@ std::string SbmlMultiWriter::writeParameters(
 }
 
 std::string SbmlMultiWriter::writeSeedSpecies(
-    const ast::Model& model, const compile::CompiledModel& compiled) {
+    const ast::Model& model, const compile::CompiledModel& compiled,
+    const ExportContext& ctx) {
     if (model.getSeedSpecies().empty() && model.getReactionRules().empty()) return {};
     std::ostringstream sbml;
     sbml << std::setprecision(17) << "    <listOfSpecies>\n";
-    const auto symbols = computeMultiSymbolIds(model);
+    const auto& symbols = ctx.symbols;
     const auto compartmentId = [&](const std::string& name) -> std::string {
         if (name.empty()) return "default";
         if (const auto it = symbols.compartments.find(name);
@@ -1985,10 +2066,12 @@ std::string SbmlMultiWriter::writeSeedSpecies(
         }
         return makeValidSBMLId(name);
     };
-    const auto binding = multiBindingComponents(model);
-    visitMultiPatterns(model, [&](const std::string& text, const std::string& id) {
-        const auto pattern = MultiPattern::parse(text);
-        if (pattern.moleculeCount() == 0) return;
+    const auto& binding = ctx.binding;
+    for (const auto& entry : ctx.uniquePatterns) {
+        const auto& text = entry.text;
+        const auto& id = entry.id;
+        const auto& pattern = entry.pattern;
+        if (pattern.moleculeCount() == 0) continue;
         const auto type = multiTypeId(pattern, id);
         const bool isCompositeType = multiPatternNeedsCompositeType(pattern);
         const auto cloned = pattern.moleculeCount() > 1
@@ -1997,19 +2080,20 @@ std::string SbmlMultiWriter::writeSeedSpecies(
         double amount = 0;
         bool constant = false;
         std::string compartment = multiPatternCompartment(model, pattern);
-        const auto identity = multiPatternIdentityKey(model, text);
-        for (std::size_t index = 0; index < model.getSeedSpecies().size(); ++index) {
-            const auto& seed = model.getSeedSpecies()[index];
-            if (multiPatternIdentityKey(model, multiSeedPatternText(seed)) != identity) continue;
-            double seedAmount = seed.getAmount().evaluate([&](const std::string& name) {
-                return model.getParameters().evaluate(name);
-            }, 0.0);
-            if (sbml_units::enabled(compiled)) {
-                seedAmount = engine::NetworkGenerator::normalizeSeedAmount(compiled, compiled.seeds()[index]);
+        if (const auto seedIt = ctx.patterns.seedIndicesByIdentity.find(entry.identity);
+            seedIt != ctx.patterns.seedIndicesByIdentity.end()) {
+            for (const std::size_t index : seedIt->second) {
+                const auto& seed = model.getSeedSpecies()[index];
+                double seedAmount = seed.getAmount().evaluate([&](const std::string& name) {
+                    return model.getParameters().evaluate(name);
+                }, 0.0);
+                if (sbml_units::enabled(compiled)) {
+                    seedAmount = engine::NetworkGenerator::normalizeSeedAmount(compiled, compiled.seeds()[index]);
+                }
+                amount += seedAmount;
+                if (!seed.getCompartment().empty()) compartment = seed.getCompartment();
+                constant = constant || seed.isConstant();
             }
-            amount += seedAmount;
-            if (!seed.getCompartment().empty()) compartment = seed.getCompartment();
-            constant = constant || seed.isConstant();
         }
         sbml << "      <species id=\"" << id << "\" name=\"" << escapeXml(text)
              << "\" compartment=\"" << compartmentId(compartment)
@@ -2023,7 +2107,7 @@ std::string SbmlMultiWriter::writeSeedSpecies(
         std::ostringstream outward;
         for (std::size_t m = 0; m < pattern.moleculeCount(); ++m) {
             const auto& molecule = pattern.molecules()[m];
-            const auto& declaration = multiMoleculeType(model, molecule.moleculeType);
+            const auto& declaration = ctx.patterns.moleculeType(molecule.moleculeType);
             const auto indexes = multiComponentIndexes(model, molecule);
             std::vector<std::string> molBindingFlags(declaration.getComponents().size());
             for (std::size_t c = 0; c < declaration.getComponents().size(); ++c) {
@@ -2124,13 +2208,14 @@ std::string SbmlMultiWriter::writeSeedSpecies(
             sbml << "        </multi:listOfSpeciesFeatures>\n";
         }
         sbml << "      </species>\n";
-    });
+    }
     sbml << "    </listOfSpecies>\n";
     return sbml.str();
 }
 
 std::string SbmlMultiWriter::writeObservableRules(
     const ast::Model& model,
+    const ExportContext& ctx,
     const std::vector<std::pair<std::string, std::string>>& algebraicRules) {
     const auto algebraicResidualFns =
         SbmlWriter::collectAlgebraicResidualFunctionNames(model, algebraicRules);
@@ -2159,7 +2244,7 @@ std::string SbmlMultiWriter::writeObservableRules(
         algebraicRules.empty()) {
         return {};
     }
-    auto symbols = computeMultiSymbolIds(model);
+    const auto& symbols = ctx.symbols;
     const auto compartmentId = [&](const std::string& name) -> std::string {
         if (const auto it = symbols.compartments.find(name);
             it != symbols.compartments.end()) {
@@ -2167,7 +2252,7 @@ std::string SbmlMultiWriter::writeObservableRules(
         }
         return makeValidSBMLId(name);
     };
-    const auto extraGlobals = computeParameterizedFunctionExtraGlobals(model);
+    const auto& extraGlobals = ctx.extraGlobals;
     std::ostringstream sbml;
     sbml << std::setprecision(17);
     sbml << "    <listOfRules>\n";
@@ -2197,7 +2282,7 @@ std::string SbmlMultiWriter::writeObservableRules(
              << "        </math>\n"
              << "      </assignmentRule>\n";
     }
-    const auto species = multiObservableSpecies(model);
+    const auto& species = ctx.observableSpecies;
     for (std::size_t index = 0; index < model.getObservables().size(); ++index) {
         const auto& observable = model.getObservables()[index];
         const auto& terms = species.terms[index];
@@ -2267,11 +2352,12 @@ std::string SbmlMultiWriter::writeObservableRules(
     return sbml.str();
 }
 
-std::string SbmlMultiWriter::writeReactionRules(const ast::Model& model) {
+std::string SbmlMultiWriter::writeReactionRules(
+    const ast::Model& model, const ExportContext& ctx) {
     if (model.getReactionRules().empty()) return {};
     std::ostringstream sbml;
-    auto symbols = computeMultiSymbolIds(model);
-    const auto extraGlobals = computeParameterizedFunctionExtraGlobals(model);
+    const auto& symbols = ctx.symbols;
+    const auto& extraGlobals = ctx.extraGlobals;
     std::unordered_map<std::string, std::size_t> paramIndex;
     for (std::size_t i = 0; i < model.getParameters().all().size(); ++i) {
         paramIndex.emplace(model.getParameters().all()[i].getName(), i);
@@ -2316,7 +2402,7 @@ std::string SbmlMultiWriter::writeReactionRules(const ast::Model& model) {
                     // Both directions reference the same pattern-species objects.
                     const auto patternId = patternPrefix + ((product != reverse) ? "_P" : "_R") +
                                            std::to_string(position + 1);
-                    const auto species = multiPatternSpeciesId(model, patterns[position], patternId);
+                    const auto species = ctx.patterns.speciesId(patterns[position], patternId);
                     const auto reference = "ref_" + id + (product ? "_P" : "_R") +
                                            std::to_string(position + 1);
                     if (!product) reactantIds.push_back(species);
@@ -2330,10 +2416,10 @@ std::string SbmlMultiWriter::writeReactionRules(const ast::Model& model) {
                             if (target.patternIndex != position) continue;
                             const auto sourcePatternId = patternPrefix + (reverse ? "_P" : "_R") +
                                 std::to_string(source.patternIndex + 1);
-                            const auto sourceSpecies = multiPatternSpeciesId(
-                                model, reactants.at(source.patternIndex), sourcePatternId);
-                            const auto sourcePattern = MultiPattern::parse(reactants.at(source.patternIndex));
-                            const auto targetPattern = MultiPattern::parse(products.at(target.patternIndex));
+                            const auto sourceSpecies = ctx.patterns.speciesId(
+                                reactants.at(source.patternIndex), sourcePatternId);
+                            const auto& sourcePattern = ctx.patterns.parsePattern(reactants.at(source.patternIndex));
+                            const auto& targetPattern = ctx.patterns.parsePattern(products.at(target.patternIndex));
                             const auto component = [&](const MultiPattern& pattern,
                                                        const std::string& patternId, std::size_t molecule) {
                                 const auto type = multiTypeId(pattern, patternId);
