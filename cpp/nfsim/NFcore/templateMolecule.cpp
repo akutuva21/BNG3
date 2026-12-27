@@ -181,47 +181,47 @@ bool TemplateMolecule::collectRootMembershipDependencies(
 		return false;
 
 	for (int i = 0; i < n_compStateConstraint; ++i) {
-		MembershipPatternDependency d;
-		d.kind = MembershipPatternDependency::STATE_REQUIRED;
-		d.moleculeType = moleculeType;
-		d.componentIndex = compStateConstraint_Comp[i];
-		d.stateValue = compStateConstraint_Constraint[i];
-		out.push_back(d);
+		MembershipPatternDependency dep;
+		dep.kind = MembershipPatternDependency::STATE_REQUIRED;
+		dep.moleculeType = moleculeType;
+		dep.componentIndex = compStateConstraint_Comp[i];
+		dep.stateValue = compStateConstraint_Constraint[i];
+		out.push_back(dep);
 	}
 	for (int i = 0; i < n_compStateExclusion; ++i) {
-		MembershipPatternDependency d;
-		d.kind = MembershipPatternDependency::STATE_EXCLUDED;
-		d.moleculeType = moleculeType;
-		d.componentIndex = compStateExclusion_Comp[i];
-		d.stateValue = compStateExclusion_Exclusion[i];
-		out.push_back(d);
+		MembershipPatternDependency dep;
+		dep.kind = MembershipPatternDependency::STATE_EXCLUDED;
+		dep.moleculeType = moleculeType;
+		dep.componentIndex = compStateExclusion_Comp[i];
+		dep.stateValue = compStateExclusion_Exclusion[i];
+		out.push_back(dep);
 	}
 	for (int i = 0; i < n_emptyComps; ++i) {
-		MembershipPatternDependency d;
-		d.kind = MembershipPatternDependency::BOND_FREE;
-		d.moleculeType = moleculeType;
-		d.componentIndex = emptyComps[i];
-		out.push_back(d);
+		MembershipPatternDependency dep;
+		dep.kind = MembershipPatternDependency::BOND_FREE;
+		dep.moleculeType = moleculeType;
+		dep.componentIndex = emptyComps[i];
+		out.push_back(dep);
 	}
 	for (int i = 0; i < n_occupiedComps; ++i) {
-		MembershipPatternDependency d;
-		d.kind = MembershipPatternDependency::BOND_BOUND;
-		d.moleculeType = moleculeType;
-		d.componentIndex = occupiedComps[i];
-		out.push_back(d);
+		MembershipPatternDependency dep;
+		dep.kind = MembershipPatternDependency::BOND_BOUND;
+		dep.moleculeType = moleculeType;
+		dep.componentIndex = occupiedComps[i];
+		out.push_back(dep);
 	}
 	for (int i = 0; i < n_bonds; ++i) {
 		TemplateMolecule *partner = bondPartner[i];
 		if (partner == 0) continue;
 		int partnerComponent = bondPartnerCompIndex[i];
 		if (partnerComponent < 0) return false;
-		MembershipPatternDependency d;
-		d.kind = MembershipPatternDependency::TOPOLOGY;
-		d.moleculeType = moleculeType;
-		d.componentIndex = bondComp[i];
-		d.partnerType = partner->moleculeType;
-		d.partnerComponentIndex = partnerComponent;
-		out.push_back(d);
+		MembershipPatternDependency dep;
+		dep.kind = MembershipPatternDependency::TOPOLOGY;
+		dep.moleculeType = moleculeType;
+		dep.componentIndex = bondComp[i];
+		dep.partnerType = partner->moleculeType;
+		dep.partnerComponentIndex = partnerComponent;
+		out.push_back(dep);
 
 		/* The concrete molecule bonded at a root component is known before the
 		 * recursive matcher runs.  State constraints on that directly bonded
@@ -282,34 +282,34 @@ bool TemplateMolecule::collectMembershipDependencies(
 		MoleculeType *mt = tm->moleculeType;
 
 		for (int i = 0; i < tm->n_compStateConstraint; ++i) {
-			MembershipPatternDependency d;
-			d.kind = MembershipPatternDependency::STATE_REQUIRED;
-			d.moleculeType = mt;
-			d.componentIndex = tm->compStateConstraint_Comp[i];
-			d.stateValue = tm->compStateConstraint_Constraint[i];
-			out.push_back(d);
+			MembershipPatternDependency dep;
+			dep.kind = MembershipPatternDependency::STATE_REQUIRED;
+			dep.moleculeType = mt;
+			dep.componentIndex = tm->compStateConstraint_Comp[i];
+			dep.stateValue = tm->compStateConstraint_Constraint[i];
+			out.push_back(dep);
 		}
 		for (int i = 0; i < tm->n_compStateExclusion; ++i) {
-			MembershipPatternDependency d;
-			d.kind = MembershipPatternDependency::STATE_EXCLUDED;
-			d.moleculeType = mt;
-			d.componentIndex = tm->compStateExclusion_Comp[i];
-			d.stateValue = tm->compStateExclusion_Exclusion[i];
-			out.push_back(d);
+			MembershipPatternDependency dep;
+			dep.kind = MembershipPatternDependency::STATE_EXCLUDED;
+			dep.moleculeType = mt;
+			dep.componentIndex = tm->compStateExclusion_Comp[i];
+			dep.stateValue = tm->compStateExclusion_Exclusion[i];
+			out.push_back(dep);
 		}
 		for (int i = 0; i < tm->n_emptyComps; ++i) {
-			MembershipPatternDependency d;
-			d.kind = MembershipPatternDependency::BOND_FREE;
-			d.moleculeType = mt;
-			d.componentIndex = tm->emptyComps[i];
-			out.push_back(d);
+			MembershipPatternDependency dep;
+			dep.kind = MembershipPatternDependency::BOND_FREE;
+			dep.moleculeType = mt;
+			dep.componentIndex = tm->emptyComps[i];
+			out.push_back(dep);
 		}
 		for (int i = 0; i < tm->n_occupiedComps; ++i) {
-			MembershipPatternDependency d;
-			d.kind = MembershipPatternDependency::BOND_BOUND;
-			d.moleculeType = mt;
-			d.componentIndex = tm->occupiedComps[i];
-			out.push_back(d);
+			MembershipPatternDependency dep;
+			dep.kind = MembershipPatternDependency::BOND_BOUND;
+			dep.moleculeType = mt;
+			dep.componentIndex = tm->occupiedComps[i];
+			out.push_back(dep);
 		}
 
 		for (int i = 0; i < tm->n_bonds; ++i) {
@@ -321,13 +321,13 @@ bool TemplateMolecule::collectMembershipDependencies(
 				 * the symmetric guard above should already have rejected it. */
 				return false;
 			}
-			MembershipPatternDependency d;
-			d.kind = MembershipPatternDependency::TOPOLOGY;
-			d.moleculeType = mt;
-			d.componentIndex = tm->bondComp[i];
-			d.partnerType = partner->moleculeType;
-			d.partnerComponentIndex = partnerComponent;
-			out.push_back(d);
+			MembershipPatternDependency dep;
+			dep.kind = MembershipPatternDependency::TOPOLOGY;
+			dep.moleculeType = mt;
+			dep.componentIndex = tm->bondComp[i];
+			dep.partnerType = partner->moleculeType;
+			dep.partnerComponentIndex = partnerComponent;
+			out.push_back(dep);
 		}
 	}
 	return true;
