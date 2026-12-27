@@ -522,3 +522,77 @@ Initial linear memory unchanged (4 MiB); the widened ATN vectors (152 KB) are he
 - `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
 - Byte-for-byte JSON/BNGL/NET/SBML output parity verified against baseline `74b4d083` across all tested Host ABI ops (`session_open`, `session_validate`, `session_export_text(net)`, `bngl_to_export(sbml/net)`, `sbml_to_bngl`).
 - Native Release `cmake --build` + `ctest --output-on-failure`: **1054/1054 tests passed (0 failures)**, including all `host::` and atomizer C++ tests.
+
+---
+
+## 2026-12-27 — Daily WASM Optimization Pass (`perf/daily-wasm-2026-12-27`)
+
+- **Base**: `origin/perf/daily-wasm-2026-12-26` (`65e08483`, PR #40)
+- **Toolchain**: `emcc 6.0.10-git`, `node v26.10.0`, `Ninja`, `Release` + `-Oz -flto -fwasm-exceptions` (`-DBNG3_WASM_ENABLE_CLOSURE=OFF` locally because Closure Compiler requires a JVM/native binary; `.wasm` comparisons are unaffected).
+
+### Profiling Findings
+1. **Cubic `O((S+R)^3)` Pattern Identity & Sixfold Pass Redundancy in `SbmlMultiWriter`**: V8 `--cpu-prof` on `--profiling-funcs` builds showed `SbmlMultiWriter::write` taking **61.9%** of `bngl_to_export(sbml_multi)`:
+   - `multiPatternIdentityKey` linearly scanned every seed species and reaction rule, reconstructing `SpeciesGraph::canonicalLabel()` and `get_BNG2_string_with_compartments()` on every lookup, while `multiPatternSpeciesId` called `multiPatternIdentityKey` across all seeds and rules for every reactant/product.
+   - `SbmlMultiWriter::write` constructed a fresh `CompiledModel` even when `InMemoryActionExecutor` had already compiled it, called `computeMultiSymbolIds` **6 times**, `multiObservableSpecies` / `visitMultiPatterns` (a template instantiated across 6 call sites) repeatedly, `multiBindingComponents` 3 times, and `computeParameterizedFunctionExtraGlobals` 3 times.
+2. **Redundant `CompiledModel` / `Document` Rebuilds in Finite Graph Exports, `XppOdeWriter`, and `session_eval_observable`**:
+   - V8 `--cpu-prof` showed `compile::Document` / `CompiledModel` accounting for **35.2%** of `session_export_text` graph exports (`contactmap` / `regulatory`): both `host_finite.cpp` (`handleSessionExportText`) and `InMemoryActionExecutor::exportGraph` invoked the `ast::Model` overloads of `ContactMapWriter::buildContactMap` and `RegulatoryGraphWriter::build` instead of passing the already-compiled `document().model()`. `RegulatoryGraphWriter::build` also performed double RB-tree lookups per `(reaction, observable)` pair.
+   - `XppOdeWriter::write` constructed a fresh `CompiledModel` (**20.6%** of `bngl_to_export(ode)`) and eagerly built `ObservableProjection` even when no observables were referenced, plus allocated a `std::ostringstream` per formatted number in `fmtNum`.
+   - `handleSessionEvalObservable` copied all model parameters and compartment volume expressions into `tmpModel`, forcing `compile::Document` (**25.0%** of `session_eval_observable`, incl. `CompiledRateLaw::compile` and `printf_core`) to recompile every parameter even though `ObservableProjection` only depends on molecule types, compartment IDs, and the target observable.
+3. **Per-Reaction O(S+P+C) Rebuilds & Seed Substitution Scans in `bng::atomizer`**: V8 `--cpu-prof` on `sbml_to_bngl` showed `_extract_symbolic_mass_action_rate` (**9.4%**), `write_functions` (**8.5%**), and `substitute_seed_symbols` (**8.0%**) dominating remaining atomizer time:
+   - `_extract_symbolic_mass_action_rate` ignored `WriterModelCache`'s cached `amt_collision_names_cache` and rebuilt `state_vars`, `amt_token_to_var`, `conc_call_to_var_comp`, and `eval_context` across all species/parameters/compartments for every reaction.
+   - `reaction_rate_expression` (called per reaction in `write_functions` and `writer_math.cpp`) deep-copied all 8 whole-model containers into `BnglFunctionContext` and recomputed `amt_collision_names` per reaction.
+   - `write_seed_species` called `prepare_seed_expression` without a shared `SeedPrepCache` and ran `convert_math_expression` twice per seed; `substitute_seed_symbols` scanned all `symbols` via `result.find(sym)`, sorted, and built a `by_first` hash map on every pass.
+
+### Optimizations Implemented
+1. **`perf(wasm,io): eliminate O(R^3) pattern-identity recomputation and redundant passes in SbmlMultiWriter`** (`cpp/io/SbmlMultiWriter.{hpp,cpp}`, `cpp/host/host_interchange.cpp`)
+   - Added optional `precompiled` pointer to `SbmlMultiWriter::Options` and passed `&pm.exec->document().model()` from `handleBnglToExport`.
+   - Built a single `SbmlMultiWriter::ExportContext` per `write()` call caching `patternTextToIdentity`, `identityToSpeciesId`, `seedIndicesByIdentity`, `molTypeByName`, `parsedPatterns`, `observableSpecies`, `uniquePatterns` (replacing 6 `visitMultiPatterns` template instantiations), `binding`, `symbols`, and `extraGlobals`.
+2. **`perf(wasm,host): reuse CompiledModel across graph/XPP exports and skip parameter compilation in session_eval_observable`** (`cpp/host/host_finite.cpp`, `cpp/actions/InMemoryActionExecutor.cpp`, `cpp/io/RegulatoryGraphWriter.cpp`, `cpp/io/XppOdeWriter.{hpp,cpp}`, `cpp/host/host_interchange.cpp`)
+   - Switched `handleSessionExportText` and `InMemoryActionExecutor::exportGraph` to call `ContactMapWriter::buildContactMap(doc.model())` and `RegulatoryGraphWriter::build(doc.model(), net)` directly (preserving the `doc.valid()` error check).
+   - Replaced per-observable `std::map` lookups in `RegulatoryGraphWriter::build` with flat per-species non-zero `(obsIdx, weight)` vectors.
+   - Added optional `precompiled` pointer to `XppOdeOptions`, passed `&pm.exec->document().model()` from `host_interchange.cpp`, populated `obsIndex` directly from `compiled.observables()`, deferred `ObservableProjection` construction until `!usedObservables.empty()`, and used stack `std::snprintf("%.15g")` in `fmtNum`.
+   - Omitted unused parameters and compartment volume expressions from `tmpModel` in `handleSessionEvalObservable`.
+3. **`perf(wasm,atomizer): cache symbolic mass-action tables, share reaction_rate_expression context, and O(|expr|) substitute_seed_symbols`** (`cpp/atomizer/writer_math.{hpp,cpp}`, `cpp/atomizer/writer.cpp`)
+   - Cached `sym_ma_state_vars`, `sym_ma_amt_token_to_var`, `sym_ma_conc_call_to_var_comp`, and `sym_ma_eval_context` in `WriterModelCache` (strictly guarded by container sizes and assignment/rate set identity) and reused `cached_amt_collisions` in `_extract_symbolic_mass_action_rate`.
+   - Switched `reaction_rate_expression` in `writer.cpp` and `writer_math.cpp` to non-owning `BnglFunctionContext` `*_ref` pointers and prebuilt `compute_amt_collision_names` / `rxn_species_map_all_std` hoisted outside the `write_functions` reaction loop.
+   - Added a single-pass `O(|result|)` word-token scan fast path in `substitute_seed_symbols` when all keys are ASCII word tokens, shared `SeedPrepCache` in `write_seed_species`, and avoided redundant `convert_math_expression` when `already_converted` is true.
+
+### Measured Results (Baseline `65e08483` vs. Candidate `perf/daily-wasm-2026-12-27`)
+
+#### Binary & JS Glue Sizes
+| Module | Artifact | Baseline Raw | Candidate Raw | Delta Raw | Baseline Gzip-9 | Candidate Gzip-9 | Delta Gzip-9 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bng3_finite` | `.wasm` | 2,406,750 B | 2,406,844 B | +0.00% (+94 B) | 913,866 B | 913,583 B | -0.03% (-283 B) |
+| `bng3_finite` | `.mjs` | 14,661 B | 14,661 B | 0.00% | 5,033 B | 5,033 B | 0.00% |
+| `bng3_nf` | `.wasm` | 1,975,550 B | 1,975,550 B | 0.00% (0 B) | 758,924 B | 758,925 B | +0.00% (+1 B) |
+| `bng3_nf` | `.mjs` | 14,347 B | 14,347 B | 0.00% | 4,955 B | 4,955 B | 0.00% |
+| `bng3_interchange` | `.wasm` | 4,765,135 B | 4,763,951 B | -0.02% (-1,184 B) | 1,825,786 B | 1,825,984 B | +0.01% (+198 B) |
+| `bng3_interchange` | `.mjs` | 14,342 B | 14,342 B | 0.00% | 4,957 B | 4,957 B | 0.00% |
+| **Total WASM** | **3 `.wasm`** | **9,147,435 B** | **9,146,345 B** | **-0.01%** (-1,090 B) | **3,498,576 B** | **3,498,492 B** | **-0.00%** (-84 B) |
+
+#### Interleaved Node.js Cold-Init & First-Op Timings (11 alternating subprocess pairs, median)
+| Module | Cold Init (import + init + open/hello/close) | Cold First Op |
+| --- | ---: | ---: |
+| `bng3_finite` | 5.275 ms → 5.160 ms (-2.2%, 9/11 wins) | 25.392 ms → 25.344 ms (-0.2%, `session_open`) |
+| `bng3_nf` | 4.575 ms → 4.554 ms (-0.5%) | 32.562 ms → 32.534 ms (-0.1%, `nf_run`) |
+| `bng3_interchange` | 7.931 ms → 7.940 ms (+0.1%) | 25.987 ms → 24.791 ms (**-4.6%**, 11/11 wins, `sbml_to_bngl`) |
+
+#### Interleaved Node.js Steady-State Host ABI Timings (11 alternating pairs, median)
+| Workload | Baseline | Candidate | Delta | Pair Wins |
+| --- | ---: | ---: | ---: | ---: |
+| `bng3_finite` `session_export_text(contactmap, gml, 30-rule)` × 20 | 6.026 ms | 1.071 ms | **-82.2%** | 11/11 |
+| `bng3_finite` `session_export_text(contactmap, json, 30-rule)` × 20 | 15.898 ms | 5.689 ms | **-64.2%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(sbml_multi, homodimer)` × 20 | 30.704 ms | 11.695 ms | **-61.9%** | 11/11 |
+| `bng3_finite` `session_export_text(regulatory, json, 30-rule)` × 20 | 9.313 ms | 4.131 ms | **-55.6%** | 11/11 |
+| `bng3_finite` `session_export_text(regulatory, gml, 30-rule)` × 20 | 8.102 ms | 3.814 ms | **-52.9%** | 11/11 |
+| `bng3_finite` `session_eval_observable` (30-rule) × 20 | 3.493 ms | 2.035 ms | **-41.7%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(sbml_multi, 30-rule)` × 10 | 74.760 ms | 54.734 ms | **-26.8%** | 11/11 |
+| `bng3_interchange` `sbml_to_bngl` (15-sp/20-rxn) × 20 | 46.875 ms | 41.660 ms | **-11.1%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(ode, 30-rule)` × 10 | 29.874 ms | 27.382 ms | **-8.3%** | 11/11 |
+| `bng3_interchange` `sbml_to_bngl` (small) × 20 | 7.711 ms | 7.422 ms | **-3.7%** | 10/11 |
+| untouched controls (`bngl_to_export(sbml)` isolated -0.16%, `hello`, `nf_run`) | — | — | within noise | — |
+
+### Verification
+- `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
+- Byte-for-byte output parity verified against baseline `65e08483` across all tested `bng3_interchange` (`sbml_multi`, `ode`, `sbml`, `sbml_to_bngl` incl. `comp`/`multi`/`events`) and `bng3_finite` (`contactmap`/`regulatory`/`net` JSON & GML, `session_eval_observable`) workloads.
+- Native Release `cmake --build` + `ctest --output-on-failure`: **1054/1054 tests passed (0 failures)**, including all `host::`, writer, and atomizer C++ tests.
