@@ -2296,18 +2296,39 @@ std::optional<std::string> reaction_rate_expression(
     const auto& param_amt = cached_parameter_amt_names(model, local_param_amt);
     std::set<std::string> local_reserved_amt;
     const auto& reserved_amt = cached_reserved_model_amt_names(model, local_reserved_amt);
+    std::vector<std::string> local_comp_ids;
+    const auto& comp_ids = cached_compartment_ids(model, local_comp_ids);
+
+    std::vector<std::string> local_param_names;
+    const std::vector<std::string>* param_names_ptr = &local_param_names;
+    std::set<std::string> local_protected_names;
+    const std::set<std::string>* protected_names_ptr = &local_protected_names;
+    if (auto* cache = active_model_cache(model)) {
+        if (!cache->parameter_amt_names_vec.has_value()) {
+            cache->parameter_amt_names_vec =
+                std::vector<std::string>(param_amt.begin(), param_amt.end());
+        }
+        param_names_ptr = &(*cache->parameter_amt_names_vec);
+        if (!cache->protected_math_names.has_value()) {
+            cache->protected_math_names = _protected_math_names(model);
+        }
+        protected_names_ptr = &(*cache->protected_math_names);
+    } else {
+        local_param_names.assign(param_amt.begin(), param_amt.end());
+        local_protected_names = _protected_math_names(model);
+    }
 
     BnglFunctionContext ctx;
     ctx.function_title = std::string(reaction_id);
-    ctx.compartments = get_compartment_ids(model);
-    ctx.parameter_names.assign(param_amt.begin(), param_amt.end());
-    ctx.assignment_rule_variables = assignment_rule_variables;
-    ctx.observable_converted_rules = observable_converted_rules;
-    ctx.species_with_conc_functions = species_with_conc_functions;
-    ctx.sbml_to_bngl_id = sbml_to_bngl_id;
-    ctx.rate_rule_variables = rate_rule_variables;
-    ctx.reserved_amt_names = reserved_amt;
-    ctx.protected_names = _protected_math_names(model);
+    ctx.compartments_ref = &comp_ids;
+    ctx.parameter_names_ref = param_names_ptr;
+    ctx.assignment_rule_variables_ref = &assignment_rule_variables;
+    ctx.observable_converted_rules_ref = &observable_converted_rules;
+    ctx.species_with_conc_functions_ref = &species_with_conc_functions;
+    ctx.sbml_to_bngl_id_ref = &sbml_to_bngl_id;
+    ctx.rate_rule_variables_ref = &rate_rule_variables;
+    ctx.reserved_amt_names_ref = &reserved_amt;
+    ctx.protected_names_ref = protected_names_ptr;
     return bngl_function(prepared_math, ctx);
 }
 
@@ -2466,6 +2487,22 @@ std::string format_15g(double value) {
 }
 
 } // namespace
+
+std::set<std::string> compute_amt_collision_names(
+    const std::set<std::string>* reserved_amt_names,
+    const OrderedMap<std::string, std::string>* sbml_to_bngl_id,
+    const std::vector<std::string>* parameter_names,
+    const std::vector<std::string>* compartments,
+    const std::set<std::string>* assignment_rule_variables,
+    const std::set<std::string>* rate_rule_variables) {
+    return amt_collision_names(
+        reserved_amt_names,
+        sbml_to_bngl_id,
+        parameter_names,
+        compartments,
+        assignment_rule_variables,
+        rate_rule_variables);
+}
 
 // ---------------------------------------------------------------------------
 // WriterModelCacheScope
@@ -4743,7 +4780,8 @@ std::pair<std::optional<std::string>, bool> _extract_symbolic_mass_action_rate(
     const OrderedMap<std::string, Species>* product_structures,
     const std::set<std::string>& assignment_rule_variables,
     const std::set<std::string>& rate_rule_variables,
-    const std::set<std::string>& reserved_amt_names) {
+    const std::set<std::string>& reserved_amt_names,
+    const std::set<std::string>* prebuilt_amt_collisions) {
     if (reactants.empty()) {
         return {std::nullopt, false};
     }
@@ -4768,41 +4806,107 @@ std::pair<std::optional<std::string>, bool> _extract_symbolic_mass_action_rate(
         ? std::string{}
         : ("__compartment_" + standardize_name(rxn_comp_id) + "__");
 
-    std::set<std::string> local_param_amt;
-    const auto& param_amt = cached_parameter_amt_names(model, local_param_amt);
-    std::vector<std::string> param_names(param_amt.begin(), param_amt.end());
-    std::vector<std::string> comp_ids = get_compartment_ids(model);
+    WriterModelCache* cache = active_model_cache(model);
+    const bool can_use_sym_ma_cache =
+        cache != nullptr &&
+        cache->model_assignment_variables.has_value() &&
+        cache->model_rate_rule_variables.has_value() &&
+        &assignment_rule_variables == &(*cache->model_assignment_variables) &&
+        &rate_rule_variables == &(*cache->model_rate_rule_variables);
 
-    auto amt_collisions = amt_collision_names(
-        &reserved_amt_names,
-        &species_map,
-        &param_names,
-        &comp_ids,
-        &assignment_rule_variables,
-        &rate_rule_variables);
+    std::set<std::string> local_state_vars;
+    std::unordered_map<std::string, std::string> local_amt_token_to_var;
+    std::unordered_map<std::string, std::pair<std::string, std::string>>
+        local_conc_call_to_var_comp;
+    const std::set<std::string>* state_vars_ptr = &local_state_vars;
+    const std::unordered_map<std::string, std::string>* amt_token_to_var_ptr =
+        &local_amt_token_to_var;
+    const std::unordered_map<std::string, std::pair<std::string, std::string>>*
+        conc_call_to_var_comp_ptr = &local_conc_call_to_var_comp;
 
-    std::set<std::string> state_vars;
-    std::unordered_map<std::string, std::string> amt_token_to_var;
-    std::unordered_map<std::string, std::pair<std::string, std::string>> conc_call_to_var_comp;
-    for (const auto& [sp_id, sp] : model.species) {
-        std::string std = standardize_name(sp_id);
-        std::string var = "__sp_" + std;
-        state_vars.insert(var);
-        std::string amt_name = std + "_amt";
-        std::string amt_token = amt_collisions.count(amt_name) > 0 ? std : amt_name;
-        amt_token_to_var[amt_token] = var;
-        conc_call_to_var_comp["_c_" + ascii_lower(std)] = {var, sp.compartment};
-        if (assignment_rule_variables.count(sp_id) > 0 ||
-            assignment_rule_variables.count(std) > 0) {
-            state_vars.insert(std);
+    auto populate_sym_ma_species =
+        [&](std::set<std::string>& out_state_vars,
+            std::unordered_map<std::string, std::string>& out_amt_token_to_var,
+            std::unordered_map<std::string, std::pair<std::string, std::string>>&
+                out_conc_call_to_var_comp) {
+            std::set<std::string> local_amt_collisions;
+            const std::set<std::string>* amt_collisions_ptr = prebuilt_amt_collisions;
+            if (amt_collisions_ptr == nullptr) {
+                std::set<std::string> local_param_amt;
+                const auto& param_amt = cached_parameter_amt_names(model, local_param_amt);
+                std::vector<std::string> local_param_names;
+                const std::vector<std::string>* param_names_ptr = &local_param_names;
+                if (cache != nullptr) {
+                    if (!cache->parameter_amt_names_vec.has_value()) {
+                        cache->parameter_amt_names_vec =
+                            std::vector<std::string>(param_amt.begin(), param_amt.end());
+                    }
+                    param_names_ptr = &(*cache->parameter_amt_names_vec);
+                } else {
+                    local_param_names.assign(param_amt.begin(), param_amt.end());
+                }
+                std::vector<std::string> local_comp_ids;
+                const auto& comp_ids = cached_compartment_ids(model, local_comp_ids);
+                local_amt_collisions = amt_collision_names(
+                    &reserved_amt_names,
+                    &species_map,
+                    param_names_ptr,
+                    &comp_ids,
+                    &assignment_rule_variables,
+                    &rate_rule_variables);
+                amt_collisions_ptr = &local_amt_collisions;
+            }
+            const auto& amt_collisions = *amt_collisions_ptr;
+            out_amt_token_to_var.reserve(model.species.size());
+            out_conc_call_to_var_comp.reserve(model.species.size());
+            for (const auto& [sp_id, sp] : model.species) {
+                std::string std_name = standardize_name(sp_id);
+                std::string var = "__sp_" + std_name;
+                out_state_vars.insert(var);
+                std::string amt_name = std_name + "_amt";
+                std::string amt_token = amt_collisions.count(amt_name) > 0 ? std_name : amt_name;
+                out_amt_token_to_var[std::move(amt_token)] = var;
+                out_conc_call_to_var_comp["_c_" + ascii_lower(std_name)] = {var, sp.compartment};
+                if (assignment_rule_variables.count(sp_id) > 0 ||
+                    assignment_rule_variables.count(std_name) > 0) {
+                    out_state_vars.insert(std::move(std_name));
+                }
+            }
+        };
+
+    if (can_use_sym_ma_cache) {
+        const bool dims_match =
+            cache->sym_ma_species_size == model.species.size() &&
+            cache->sym_ma_params_size == model.parameters.size() &&
+            cache->sym_ma_comps_size == model.compartments.size() &&
+            cache->sym_ma_rules_size == model.rules.size();
+        if (!cache->sym_ma_state_vars.has_value() || !dims_match) {
+            std::set<std::string> sv;
+            std::unordered_map<std::string, std::string> atv;
+            std::unordered_map<std::string, std::pair<std::string, std::string>> ccv;
+            populate_sym_ma_species(sv, atv, ccv);
+            cache->sym_ma_state_vars = std::move(sv);
+            cache->sym_ma_amt_token_to_var = std::move(atv);
+            cache->sym_ma_conc_call_to_var_comp = std::move(ccv);
+            cache->sym_ma_eval_context.reset();
+            cache->sym_ma_species_size = model.species.size();
+            cache->sym_ma_params_size = model.parameters.size();
+            cache->sym_ma_comps_size = model.compartments.size();
+            cache->sym_ma_rules_size = model.rules.size();
         }
+        state_vars_ptr = &(*cache->sym_ma_state_vars);
+        amt_token_to_var_ptr = &(*cache->sym_ma_amt_token_to_var);
+        conc_call_to_var_comp_ptr = &(*cache->sym_ma_conc_call_to_var_comp);
+    } else {
+        populate_sym_ma_species(
+            local_state_vars, local_amt_token_to_var, local_conc_call_to_var_comp);
     }
 
     auto poly = _parse_expr_to_poly(
         converted_full,
-        state_vars,
-        amt_token_to_var,
-        conc_call_to_var_comp,
+        *state_vars_ptr,
+        *amt_token_to_var_ptr,
+        *conc_call_to_var_comp_ptr,
         rxn_comp_id,
         rxn_vol_name);
     if (!poly.has_value()) {
@@ -4846,19 +4950,34 @@ std::pair<std::optional<std::string>, bool> _extract_symbolic_mass_action_rate(
         : 0;
 
     std::string coeff_expr = unparse_python_ast(coeff_ast);
-    std::unordered_map<std::string, double> eval_context{{"__Avogadro__", 1.0}};
-    for (const auto& [pid, p] : model.parameters) {
-        if (assignment_rule_variables.count(pid) > 0) continue;
-        eval_context[pid] = p.value;
-        eval_context[standardize_name(pid)] = p.value;
-    }
-    for (const auto& [cid, comp] : model.compartments) {
-        std::string name = standardize_name(cid);
-        eval_context["__compartment_" + name + "__"] = comp.size;
-        eval_context[name] = comp.size;
+    std::unordered_map<std::string, double> local_eval_context;
+    const std::unordered_map<std::string, double>* eval_context_ptr = &local_eval_context;
+    auto populate_eval_context = [&](std::unordered_map<std::string, double>& ctx_out) {
+        ctx_out.reserve(1 + model.parameters.size() * 2 + model.compartments.size() * 2);
+        ctx_out["__Avogadro__"] = 1.0;
+        for (const auto& [pid, p] : model.parameters) {
+            if (assignment_rule_variables.count(pid) > 0) continue;
+            ctx_out[pid] = p.value;
+            ctx_out[standardize_name(pid)] = p.value;
+        }
+        for (const auto& [cid, comp] : model.compartments) {
+            std::string name = standardize_name(cid);
+            ctx_out["__compartment_" + name + "__"] = comp.size;
+            ctx_out[name] = comp.size;
+        }
+    };
+    if (can_use_sym_ma_cache) {
+        if (!cache->sym_ma_eval_context.has_value()) {
+            std::unordered_map<std::string, double> ec;
+            populate_eval_context(ec);
+            cache->sym_ma_eval_context = std::move(ec);
+        }
+        eval_context_ptr = &(*cache->sym_ma_eval_context);
+    } else {
+        populate_eval_context(local_eval_context);
     }
 
-    auto numeric_coeff = _safe_numeric_expression(coeff_expr, eval_context);
+    auto numeric_coeff = _safe_numeric_expression(coeff_expr, *eval_context_ptr);
     if (numeric_coeff.has_value() && *numeric_coeff < 0.0) {
         return {std::nullopt, true};
     }
@@ -5566,6 +5685,8 @@ std::string _rate_for_reaction(
             cache->model_rate_rule_variables = std::move(rate_vars);
             cache->concentration_names = std::move(conc_names);
             cache->amt_collision_names_cache.reset();
+            cache->sym_ma_state_vars.reset();
+            cache->sym_ma_eval_context.reset();
             cache->rate_cache_species_size = model.species.size();
             cache->rate_cache_rules_size = model.rules.size();
         }
@@ -5877,7 +5998,8 @@ std::string _rate_for_reaction(
             prod_structs_ptr,
             assignment_variables,
             rate_rule_variables,
-            reserved_amt);
+            reserved_amt,
+            cached_amt_collisions);
         if (is_negative_ma) {
             return apply_conversion(converted_full);
         }

@@ -40,27 +40,39 @@ public:
         int version = 1;
         int multiVersion = 1;
         std::vector<std::pair<std::string, std::string>> algebraicRules;
+        // Optional precompiled model to avoid rebuilding CompiledModel when the
+        // caller (e.g. Host ABI / ActionExecutor) already compiled `model`.
+        const compile::CompiledModel* precompiled = nullptr;
     };
 
     static std::string write(const ast::Model& model);
     static std::string write(const ast::Model& model, const Options& options);
 
 private:
-    static SbmlWriter::SymbolIds computeMultiSymbolIds(const ast::Model& model);
+    struct ExportContext;
+
+    static SbmlWriter::SymbolIds computeMultiSymbolIds(
+        const ast::Model& model, const ExportContext& ctx);
     static std::string escapeXml(const std::string& text);
     static std::string makeValidSBMLId(const std::string& text);
 
     static std::string writeCompartments(
-        const ast::Model& model, const compile::CompiledModel& compiled);
-    static std::string writeSpeciesTypes(const ast::Model& model);
+        const ast::Model& model, const compile::CompiledModel& compiled,
+        const ExportContext& ctx);
+    static std::string writeSpeciesTypes(
+        const ast::Model& model, const ExportContext& ctx);
     static std::string writeSeedSpecies(
-        const ast::Model& model, const compile::CompiledModel& compiled);
-    static std::string writeReactionRules(const ast::Model& model);
+        const ast::Model& model, const compile::CompiledModel& compiled,
+        const ExportContext& ctx);
+    static std::string writeReactionRules(
+        const ast::Model& model, const ExportContext& ctx);
     static std::string writeObservableRules(
         const ast::Model& model,
+        const ExportContext& ctx,
         const std::vector<std::pair<std::string, std::string>>& algebraicRules = {});
     static std::string writeParameters(
         const ast::Model& model, const compile::CompiledModel& compiled,
+        const ExportContext& ctx,
         const std::vector<std::pair<std::string, std::string>>& algebraicRules = {});
 };
 

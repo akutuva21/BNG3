@@ -54,15 +54,15 @@ RegulatoryGraphWriter::RegulatoryGraph RegulatoryGraphWriter::build(
     for (std::size_t o = 0; o < projection.size(); ++o)
         graph.observableNames.push_back(projection.name(o));
 
-    const std::size_t nObs = projection.size();
     const std::size_t nSpecies = network.species.size();
-    std::vector<std::map<std::size_t, int>> observableWeights(nObs);
+    std::vector<std::vector<std::pair<std::size_t, int>>> speciesObsWeights(nSpecies);
     for (std::size_t s = 0; s < nSpecies; ++s) {
         const auto& species = network.species.get(s);
         const auto weights = projection.weights(
             species.getSpeciesGraph().getGraph(), species.getCompartment());
+        auto& spWeights = speciesObsWeights[s];
         for (std::size_t o = 0; o < weights.size(); ++o) {
-            if (weights[o] != 0) observableWeights[o][s] = weights[o];
+            if (weights[o] != 0) spWeights.emplace_back(o, weights[o]);
         }
     }
 
@@ -85,16 +85,12 @@ RegulatoryGraphWriter::RegulatoryGraph RegulatoryGraphWriter::build(
             speciesDelta[idx] += 1;
         }
 
-        // For each observable, compute the net effect of this reaction
-        for (std::size_t o = 0; o < nObs; ++o) {
-            int netEffect = 0;
-            for (const auto& [specIdx, delta] : speciesDelta) {
-                if (delta != 0 && observableWeights[o].count(specIdx)) {
-                    netEffect += delta * observableWeights[o][specIdx];
-                }
-            }
-            if (netEffect != 0) {
-                ruleObsEffect[ruleIdx][o] += netEffect;
+        // Accumulate net effect per observable directly over non-zero species weights
+        auto& ruleEffects = ruleObsEffect[ruleIdx];
+        for (const auto& [specIdx, delta] : speciesDelta) {
+            if (delta == 0 || specIdx >= nSpecies) continue;
+            for (const auto& [obsIdx, weight] : speciesObsWeights[specIdx]) {
+                ruleEffects[obsIdx] += delta * weight;
             }
         }
     }
