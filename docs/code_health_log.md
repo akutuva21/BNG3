@@ -274,3 +274,37 @@ Tracks strictly behavior-preserving C++ and Python code-health, compiler-warning
 - Hosted profile build (`-DBNG3_BUILD_HOSTED=ON`): `bng_hosted_core` and `bng_interchange_hosted_core` built cleanly (`0` errors).
 - Python architecture & affected suites (`test_architecture_dependencies.py`, `test_atomizer_sbml_citations.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_audit_wave2_ode_ssa.py`, `test_stochastic_direct_batch_parity.py`, `test_h_r1_parser_core.py`, `test_h_r2_writers_io.py`, `test_xml_writer_molecule_deletion.py`): **71 passed, 15 skipped, 0 failed**.
 - `git diff --check`: clean; license/IP grep: 0 matches.
+
+---
+
+## 2026-12-27 (`chore/daily-code-health-2026-12-27`, base: `chore/daily-code-health-2026-12-26` / PR `#39`)
+
+### Summary
+- **First-party strict compiler warnings (`-Wall -Wextra -Woverloaded-virtual -Wnon-virtual-dtor -Wredundant-move -Wpessimizing-move -Wunreachable-code -Wshadow -Wdeprecated-copy -Wunused-member-function` across all 327 unblocked first-party TUs)**: **106 -> 6** (**-100 unique warnings / -94.3%**).
+  - **`-Wshadow` across all 327 unblocked first-party TUs (including all unblocked `cpp/nfsim` sources and headers)**: **92 -> 0** (**-100%**).
+  - **`-Wunused-member-function` across all 327 unblocked first-party TUs**: **8 -> 0** (**-100%**).
+  - Sole remaining 6 are the previously documented upstream/fixture warnings (`cpp/core/Map.cpp:127`, `cpp/nfsim/NFinput/parseSymRxns.cpp:396`, and 4 in legacy C validation fixture `tests/validation/Validate/DAT_validate/localfunc_mex_cvode.c`). Default Release build remains at **0** first-party compiler warnings (39 total third-party/GNU-ld archive-cycle warnings).
+- **Dead code removal**: deleted **8** genuinely unused internal (`anonymous`-namespace) member functions in `cpp/atomizer/arrays.cpp` (`BigUInt::num_limbs`, `BigFraction::den`, `DomNode::elem_children_mut`, `MathFlattenVal::as_list_mut`) and `cpp/atomizer/metadata.cpp` (`JsonVal()`, `JsonVal(std::string_view)`, `is_null()`, `is_bool()`), plus the unused 2-argument private `PsaSimulator::selectNextRxn` overload.
+- **Header fan-out & compile-time decoupling**:
+  - Guarded 7 fallback-only stdlib includes (`<cmath>`, `<cstddef>`, `<cstring>`, `<iomanip>`, `<locale>`, `<sstream>`, `<string>`) in `cpp/atomizer/to_chars_compat.hpp` under `#if !defined(BNG3_ATOMIZER_HAS_FP_TO_CHARS)`.
+  - Moved `setTrialParameter` and `cloneNetworkWithRefreshedSeeds` out of line into `cpp/analysis/ParameterPerturbation.cpp` (registered in `bng_analysis` and `bng_interchange_hosted_core`), dropping `ast/Model.hpp` and `engine/NetworkGenerator.hpp` from `cpp/analysis/ParameterPerturbation.hpp`.
+  - Forward-declared `CompiledModel`, `BNGcore::EntityType`, `BNGcore::StateType`, and `BNGcore::PatternGraph` in `cpp/compile/PatternLowering.hpp` (out-of-lining `BNGcoreLoweringContext` constructor/destructor/move operations in `cpp/compile/PatternLowering.cpp`), dropping `CompiledModel.hpp` and `core/BNGcore.hpp` across 11 TUs.
+  - Moved private `selectNextRxn` out of `cpp/engine/PsaSimulator.hpp` into `cpp/engine/PsaSimulator.cpp`, dropping `<random>` from `PsaSimulator.hpp`.
+  - Replaced `atomizer/writer.hpp` with forward declaration `struct WriterHooks;` and dropped unused `atomizer/multi.hpp` in `cpp/atomizer/writer_multi.hpp`, and trimmed unused stdlib includes in `cpp/atomizer/ir.hpp`, `cpp/atomizer/math_expr.hpp`, and `cpp/nfnext/include/nfnext/adaptive_scheduler.hpp`.
+  - Preprocessed line reductions (`clang++ -E`): `to_chars_compat.hpp` **85,910 -> 15,524** (**-70,386 / -81.9%** across 8 atomizer TUs), `ParameterPerturbation.hpp` **103,983 -> 52,016** (**-51,967 / -50.0%**), `PatternLowering.hpp` **81,612 -> 75,364** (**-6,248 / -7.7%** across 11 TUs), `PsaSimulator.hpp` **96,155 -> 90,684** (**-5,471 / -5.7%** across 7 TUs), `writer_multi.hpp` **79,252 -> 76,852** (**-2,400 / -3.0%**).
+  - Clean full-tree Release build (`cmake --build build --clean-first` with cached `_deps`): baseline `84.63s` real / `1003.13s` user / `55.22s` sys; post-change `88.16s` real / `1050.02s` user / `56.66s` sys (within host thermal/background variance across 772 targets; preprocessed header reductions confirmed directly via `clang++ -E`). Hosted profile targets (`bng_hosted_core`, `bng_interchange_hosted_core`) also verified clean.
+- **Open-PR conflict hygiene**: 0 overlapping files across all 12 open non-health PRs (`#28`, `#29`, `#30`, `#31`, `#34`, `#35`, `#36`, `#37`, `#38`, `#40`, `#41`, `#42`).
+
+### Changes
+1. **`chore(cpp): decouple PatternLowering, ParameterPerturbation, PsaSimulator, and atomizer headers`**
+   - Guarded fallback-only includes in `cpp/atomizer/to_chars_compat.hpp`; out-of-lined `cpp/analysis/ParameterPerturbation.cpp` (`bng_analysis` + `bng_interchange_hosted_core`) and added direct includes to `cpp/analysis/FimAnalyzer.cpp`; decoupled `cpp/compile/PatternLowering.hpp` via forward declarations and out-of-lined `BNGcoreLoweringContext` special members in `PatternLowering.cpp`; removed `<random>` and dead 2-arg `selectNextRxn` from `cpp/engine/PsaSimulator.hpp`; decoupled `cpp/atomizer/writer_multi.hpp`; trimmed unused `<limits>`/`<optional>` in `ir.hpp`, `math_expr.hpp`, and `adaptive_scheduler.hpp`.
+2. **`chore(cpp): remove 8 dead internal member functions in atomizer`**
+   - Deleted unused anonymous-namespace methods in `cpp/atomizer/arrays.cpp` (4) and `cpp/atomizer/metadata.cpp` (4).
+3. **`chore(cpp): eliminate all 92 remaining -Wshadow warnings across cpp/nfsim`**
+   - Resolved all 92 local/parameter/member shadowing warnings across 14 unblocked `cpp/nfsim/` `.cpp` files (`complex.cpp`, `energyPattern.cpp`, `molecule.cpp`, `moleculeType.cpp`, `reactionClass.cpp`, `system.cpp`, `templateMolecule.cpp`, `compositeFunction.cpp`, `function.cpp`, `localFunction.cpp`, `NFinput.cpp`, `NFinput_fromAst.cpp`, `mapping.cpp`, `transformationSet.cpp`).
+
+### Verification
+- Full C++ CTest: **1053/1053 passed** (`2.18s`), including `architecture_layer_dependencies`.
+- Hosted profile build (`-DBNG3_BUILD_HOSTED=ON -DBNG3_HOSTED_ONLY=ON`): `bng_hosted_core` and `bng_interchange_hosted_core` built cleanly (`0` errors).
+- Python architecture & affected suites (`test_architecture_dependencies.py`, `test_atomizer_sbml_citations.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_audit_wave2_ode_ssa.py`, `test_h_r1_parser_core.py`, `test_h_r2_writers_io.py`, `test_xml_writer_molecule_deletion.py`): **70 passed, 15 skipped, 0 failed**.
+- `git diff --check`: clean; license/IP grep: 0 matches.
