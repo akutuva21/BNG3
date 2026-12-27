@@ -4262,7 +4262,7 @@ SymmetricCompiledExpansionResult addSymmetricCompiledDirection(
     // within-pattern automorphisms (L2-07-01, NF-3).
     double orbitSymmetryFactor = 1.0;
     if (!hasModifier(rule, ModifierKind::TotalRate)) {
-        orbitSymmetryFactor *= direction.wholeReactantPermutationFactor();
+        orbitSymmetryFactor *= direction.wholeReactantPermutationFactor(/*reactionCenterOnly=*/true);
         orbitSymmetryFactor *= withinPatternSymmetryFactor(
             model, rule, direction, moleculeMappings, siteMappings,
             reactionCenter, symmetricIntraBond, /*symmetricExpanded=*/true);
@@ -4700,7 +4700,7 @@ bool lowerDirection(const CompiledModel& model,
     if (!hasModifier(rule, ModifierKind::TotalRate)) {
         static const std::set<PatternSiteRef> emptyRc;
         const double totalSymmetryFactor =
-            direction.wholeReactantPermutationFactor() *
+            direction.wholeReactantPermutationFactor(/*reactionCenterOnly=*/true) *
             withinPatternSymmetryFactor(
                 model, rule, direction, moleculeMappings, siteMappings,
                 emptyRc, std::nullopt, /*symmetricExpanded=*/false);

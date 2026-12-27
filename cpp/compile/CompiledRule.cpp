@@ -1167,7 +1167,8 @@ bool filterPatternListsMatch(const std::vector<Pattern>& a,
 
 } // namespace
 
-double CompiledRuleDirection::wholeReactantPermutationFactor() const noexcept {
+double CompiledRuleDirection::wholeReactantPermutationFactor(
+    bool reactionCenterOnly) const noexcept {
     try {
         const std::size_t n = reactantPatterns.size();
         if (n < 2 || n > 8 || !transformationsComplete) return 1.0;
@@ -1256,7 +1257,7 @@ double CompiledRuleDirection::wholeReactantPermutationFactor() const noexcept {
         const bool hasProductFilters = std::any_of(
             filters.begin(), filters.end(), [](const auto& f) { return f.products; });
         if (!allSurvivingMapped) {
-            if (hasProductFilters && productPatterns.size() > 1) return 1.0;
+            if (!reactionCenterOnly && hasProductFilters && productPatterns.size() > 1) return 1.0;
             // Conservative compartment fallback when provenance mappings are absent.
             std::vector<std::pair<std::string, std::string>> survivingReactants;
             std::vector<std::pair<std::string, std::string>> nonAddedProducts;
@@ -1315,11 +1316,15 @@ double CompiledRuleDirection::wholeReactantPermutationFactor() const noexcept {
             }
         }
 
-        // Any reactant pattern bound to a scoped function is pinned.
+        // In legacy XML mode, any reactant pattern bound to a scoped function is pinned.
+        // In canonical BioNetGen reaction-center symmetry (reactionCenterOnly),
+        // %tag scopes and per-pattern {MatchOnce} do not alter reaction-center symmetry.
         std::vector<bool> pinned(n, false);
-        for (const auto& scope : localScopes) {
-            if (scope.side == PatternSide::Reactant && scope.patternIndex < n) {
-                pinned[scope.patternIndex] = true;
+        if (!reactionCenterOnly) {
+            for (const auto& scope : localScopes) {
+                if (scope.side == PatternSide::Reactant && scope.patternIndex < n) {
+                    pinned[scope.patternIndex] = true;
+                }
             }
         }
 
@@ -1333,7 +1338,8 @@ double CompiledRuleDirection::wholeReactantPermutationFactor() const noexcept {
             for (std::size_t j = i + 1; j < n; ++j) {
                 if (!assigned[j] && !pinned[j] &&
                     wholeDeleted[i] == wholeDeleted[j] &&
-                    reactantPatterns[i].isMatchOnce() == reactantPatterns[j].isMatchOnce() &&
+                    (reactionCenterOnly ||
+                     reactantPatterns[i].isMatchOnce() == reactantPatterns[j].isMatchOnce()) &&
                     arePatternsIsomorphic(reactantPatterns[i], reactantPatterns[j])) {
                     group.push_back(j);
                     assigned[j] = true;
@@ -1538,15 +1544,17 @@ double CompiledRuleDirection::wholeReactantPermutationFactor() const noexcept {
                     }
                 }
 
-                for (const auto& scope : localScopes) {
-                    if (scope.side == PatternSide::Product &&
-                        scope.patternIndex < permProd.size() &&
-                        permProd[scope.patternIndex] != scope.patternIndex) {
-                        return false;
+                if (!reactionCenterOnly) {
+                    for (const auto& scope : localScopes) {
+                        if (scope.side == PatternSide::Product &&
+                            scope.patternIndex < permProd.size() &&
+                            permProd[scope.patternIndex] != scope.patternIndex) {
+                            return false;
+                        }
                     }
-                }
 
-                if (!filtersInvariant(perm, permProd)) return false;
+                    if (!filtersInvariant(perm, permProd)) return false;
+                }
                 return canonicalizeMutations(perm, phi) == baseMutations;
             };
 
