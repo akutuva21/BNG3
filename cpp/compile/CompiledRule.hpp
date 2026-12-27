@@ -127,9 +127,13 @@ struct CompiledRuleDirection {
 
     // Reactant-pattern permutation symmetry factor (1 / |Aut|): counts
     // permutations of identical reactant patterns that leave the rule's
-    // transformations, deletions, compartment transport, filters, and local
-    // scopes invariant. Shared by direct NFsim and BNG-XML export.
-    double wholeReactantPermutationFactor() const noexcept;
+    // transformations, deletions, and compartment transport invariant.
+    // When reactionCenterOnly is true (canonical BioNetGen reaction-center
+    // symmetry used by NFcore/RuleMonkey), asymmetric reactant/product filters,
+    // per-pattern {MatchOnce}, and local-function %tag scopes do not break
+    // reaction-center symmetry. When false (default, legacy BNG-XML export
+    // contract), those annotations are also required to be invariant.
+    double wholeReactantPermutationFactor(bool reactionCenterOnly = false) const noexcept;
 
     const CompiledLocalScope* findLocalScope(const std::string& name) const noexcept {
         const auto it = std::find_if(localScopes.begin(), localScopes.end(),

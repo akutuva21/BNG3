@@ -3685,7 +3685,11 @@ double withinPatternSymmetryFactor(
     const SiteMap& siteMappings,
     const std::set<PatternSiteRef>& reactionCenter,
     const std::optional<std::pair<PatternSiteRef, PatternSiteRef>>& symmetricIntraBond,
-    bool symmetricExpanded) {
+    bool symmetricExpanded,
+    std::vector<double>* perReactantWithinSym = nullptr) {
+    if (perReactantWithinSym != nullptr) {
+        perReactantWithinSym->assign(direction.reactantPatterns.size(), 1.0);
+    }
     const bool ruleMatchOnce = hasModifier(rule, ModifierKind::MatchOnce);
 
     // Collect product bonds involving newly created molecules so any existing
@@ -4055,7 +4059,11 @@ double withinPatternSymmetryFactor(
 
         searchMols(0);
         if (distinctSigs.size() > 1) {
-            factor /= static_cast<double>(distinctSigs.size());
+            const double pFactor = 1.0 / static_cast<double>(distinctSigs.size());
+            factor *= pFactor;
+            if (perReactantWithinSym != nullptr && p < perReactantWithinSym->size()) {
+                (*perReactantWithinSym)[p] = pFactor;
+            }
         }
     }
     return factor;
@@ -4261,11 +4269,13 @@ SymmetricCompiledExpansionResult addSymmetricCompiledDirection(
     // Compute exact reaction-center symmetry factor across cross-reactant and
     // within-pattern automorphisms (L2-07-01, NF-3).
     double orbitSymmetryFactor = 1.0;
+    std::vector<double> withinPerReactant;
     if (!hasModifier(rule, ModifierKind::TotalRate)) {
-        orbitSymmetryFactor *= direction.wholeReactantPermutationFactor();
+        orbitSymmetryFactor *= direction.wholeReactantPermutationFactor(/*reactionCenterOnly=*/true);
         orbitSymmetryFactor *= withinPatternSymmetryFactor(
             model, rule, direction, moleculeMappings, siteMappings,
-            reactionCenter, symmetricIntraBond, /*symmetricExpanded=*/true);
+            reactionCenter, symmetricIntraBond, /*symmetricExpanded=*/true,
+            &withinPerReactant);
     }
 
     const std::map<PatternMoleculeRef, std::size_t, MoleculeRefLess> emptyAdded;
@@ -4306,6 +4316,7 @@ SymmetricCompiledExpansionResult addSymmetricCompiledDirection(
             // hasSymBindingTransform()/hasSymUnbindingTransform() heuristic cannot
             // override the compiler's exact symmetry calculation.
             transformations->setSymmetryFactor(orbitSymmetryFactor);
+            transformations->setWithinPatternSymmetryFactors(withinPerReactant);
         }
 
         if (!addFilters(direction, system, *transformations, roots, templates,
@@ -4699,15 +4710,18 @@ bool lowerDirection(const CompiledModel& model,
 
     if (!hasModifier(rule, ModifierKind::TotalRate)) {
         static const std::set<PatternSiteRef> emptyRc;
+        std::vector<double> withinPerReactant;
         const double totalSymmetryFactor =
-            direction.wholeReactantPermutationFactor() *
+            direction.wholeReactantPermutationFactor(/*reactionCenterOnly=*/true) *
             withinPatternSymmetryFactor(
                 model, rule, direction, moleculeMappings, siteMappings,
-                emptyRc, std::nullopt, /*symmetricExpanded=*/false);
+                emptyRc, std::nullopt, /*symmetricExpanded=*/false,
+                &withinPerReactant);
         // Always set explicit symmetry_factor (including 1.0) so NFsim's legacy
         // checkForSymmetry() heuristic cannot override the compiler's calculation
         // on asymmetric-wildcard homodimerization rules (e.g. A(a) + A(a,b!?)).
         transformations->setSymmetryFactor(totalSymmetryFactor);
+        transformations->setWithinPatternSymmetryFactors(std::move(withinPerReactant));
     }
 
     if (!addFilters(direction, system, *transformations, roots, templates,

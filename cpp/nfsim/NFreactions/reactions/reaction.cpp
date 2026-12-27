@@ -813,15 +813,31 @@ void SatRxnClass::resetBaseRateFromSystemParamter() {
 double SatRxnClass::update_a()
 {
     // BNG2's Sat(k0,K1,...,KN) law is a total rate:
-    //   k0 * prod_i S_i / prod_i (K_i + S_i)
-    // where the first N reactants receive saturation denominators and any
-    // remaining reactants remain ordinary multiplicative factors.
+    //   c_cross * k0 * prod_i S_i / prod_i (K_i + S_i)
+    // where each reactant's within-pattern automorphism symmetry scales its own
+    // match count S_i = raw_i * withinSym(i) inside the nonlinear denominator,
+    // while cross-reactant permutation symmetry c_cross = baseRate / prod_i withinSym(i)
+    // scales the outer propensity.
+    auto withinSym = [&](unsigned int idx) -> double {
+        if (transformationSet != nullptr &&
+            transformationSet->hasWithinPatternSymmetryFactors()) {
+            return transformationSet->getWithinPatternSymmetryFactor(idx);
+        }
+        return (n_reactants == 1) ? baseRate : 1.0;
+    };
+    double withinProduct = 1.0;
+    for (unsigned int i = 0; i < n_reactants; ++i) {
+        withinProduct *= withinSym(i);
+    }
+    const double outerSym =
+        (withinProduct > 0.0) ? (baseRate / withinProduct) : baseRate;
+
     double rate = saturationConstants.front();
     const std::size_t denominatorCount = saturationConstants.size() - 1;
     double pairAdjustedSecond = -1.0;
     if (n_reactants == 2 && !isPopulationType[0] && !isPopulationType[1]) {
-        const double s0 = static_cast<double>(getCorrectedReactantCount(0));
-        if (s0 <= 0.0) {
+        const double s0Raw = static_cast<double>(getCorrectedReactantCount(0));
+        if (s0Raw <= 0.0) {
             a = 0.0;
             return a;
         }
@@ -832,12 +848,12 @@ double SatRxnClass::update_a()
             a = 0.0;
             return a;
         }
-        pairAdjustedSecond = validPairs / s0;
+        pairAdjustedSecond = (validPairs / s0Raw) * withinSym(1);
     }
     for (unsigned int i = 0; i < n_reactants; ++i) {
         const double count = (i == 1 && pairAdjustedSecond >= 0.0)
             ? pairAdjustedSecond
-            : static_cast<double>(getCorrectedReactantCount(i));
+            : static_cast<double>(getCorrectedReactantCount(i)) * withinSym(i);
         if (i < denominatorCount) {
             const double denominator = saturationConstants[i + 1] + count;
             if (denominator <= 0.0 || !std::isfinite(denominator)) {
@@ -849,12 +865,7 @@ double SatRxnClass::update_a()
             rate *= count;
         }
     }
-    // The statistical factor of identical reactants is a property of the
-    // rule's reactants, not of the rate law's shape.  The reaction-center
-    // constructor folds it into the base rate for every rate law type, and
-    // canonical BNG2 writes it as a prefix on the rate law for every rate
-    // law type as well, so the saturating builtins have to carry it too.
-    a = rate * volumeConversionFactor * baseRate * siblingComplexScaleFactor();
+    a = rate * volumeConversionFactor * outerSym * siblingComplexScaleFactor();
     if (!std::isfinite(a) || a < 0.0) a = 0.0;
     return a;
 }
@@ -935,8 +946,25 @@ void HillRxnClass::resetBaseRateFromSystemParamter() {
 double HillRxnClass::update_a()
 {
     // BNG2's Hill(Vmax,Kh,n) law saturates the first reactant and leaves
-    // additional reactants as ordinary multiplicative factors.
-    const double substrate = static_cast<double>(getCorrectedReactantCount(0));
+    // additional reactants as ordinary multiplicative factors. Within-pattern
+    // symmetry scales each reactant's match count inside the law, while
+    // cross-reactant permutation symmetry scales the outer propensity.
+    auto withinSym = [&](unsigned int idx) -> double {
+        if (transformationSet != nullptr &&
+            transformationSet->hasWithinPatternSymmetryFactors()) {
+            return transformationSet->getWithinPatternSymmetryFactor(idx);
+        }
+        return (n_reactants == 1) ? baseRate : 1.0;
+    };
+    double withinProduct = 1.0;
+    for (unsigned int i = 0; i < n_reactants; ++i) {
+        withinProduct *= withinSym(i);
+    }
+    const double outerSym =
+        (withinProduct > 0.0) ? (baseRate / withinProduct) : baseRate;
+
+    const double rawSubstrate = static_cast<double>(getCorrectedReactantCount(0));
+    const double substrate = rawSubstrate * withinSym(0);
     if (substrate <= 0.0 || !std::isfinite(substrate)) {
         a = 0.0;
         return a;
@@ -977,7 +1005,7 @@ double HillRxnClass::update_a()
         a = vmax * substratePower / denominator;
     }
     if (n_reactants == 2 && !isPopulationType[0] && !isPopulationType[1]) {
-        if (substrate <= 0.0) {
+        if (rawSubstrate <= 0.0) {
             a = 0.0;
             return a;
         }
@@ -988,18 +1016,13 @@ double HillRxnClass::update_a()
             a = 0.0;
             return a;
         }
-        a *= (validPairs / substrate);
+        a *= (validPairs / rawSubstrate) * withinSym(1);
     } else {
         for (unsigned int i = 1; i < n_reactants; ++i) {
-            a *= static_cast<double>(getCorrectedReactantCount(i));
+            a *= static_cast<double>(getCorrectedReactantCount(i)) * withinSym(i);
         }
     }
-    // The statistical factor of identical reactants is a property of the
-    // rule's reactants, not of the rate law's shape.  The reaction-center
-    // constructor folds it into the base rate for every rate law type, and
-    // canonical BNG2 writes it as a prefix on the rate law for every rate
-    // law type as well, so the saturating builtins have to carry it too.
-    a *= volumeConversionFactor * baseRate * siblingComplexScaleFactor();
+    a *= volumeConversionFactor * outerSym * siblingComplexScaleFactor();
     if (!std::isfinite(a) || a < 0.0) a = 0.0;
     return a;
 }
