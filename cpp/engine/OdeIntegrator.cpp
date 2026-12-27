@@ -4890,7 +4890,7 @@ double OdeIntegrator::reactionFlux(const CompiledReaction& reaction,
 
 namespace {
 
-const SimulationSession::HistoryPoint* resolveHistoryJumpBoundary(
+const SimulationSession::HistoryPoint* resolveHistoryJumpLimit(
     const std::vector<SimulationSession::HistoryPoint>& history,
     double time,
     int limitMode) {
@@ -4949,8 +4949,8 @@ std::vector<double> OdeIntegrator::historyStateAt(
     const auto& history = session->history;
     if (historyJumpLimit_ != HistoryJumpLimit::Default) {
         const int mode = (historyJumpLimit_ == HistoryJumpLimit::Left) ? 1 : 2;
-        if (const auto* boundary = resolveHistoryJumpBoundary(history, time, mode)) {
-            return boundary->state;
+        if (const auto* limitPoint = resolveHistoryJumpLimit(history, time, mode)) {
+            return limitPoint->state;
         }
     }
     if (time <= history.front().time) return history.front().state;
@@ -5065,8 +5065,8 @@ std::unordered_map<std::string, double> OdeIntegrator::historyParametersAt(
     const auto& history = session->history;
     if (historyJumpLimit_ != HistoryJumpLimit::Default) {
         const int mode = (historyJumpLimit_ == HistoryJumpLimit::Left) ? 1 : 2;
-        if (const auto* boundary = resolveHistoryJumpBoundary(history, time, mode)) {
-            return boundary->parameters;
+        if (const auto* limitPoint = resolveHistoryJumpLimit(history, time, mode)) {
+            return limitPoint->parameters;
         }
     }
     if (time <= history.front().time) return history.front().parameters;
