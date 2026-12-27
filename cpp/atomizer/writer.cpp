@@ -719,7 +719,13 @@ std::optional<std::string> reaction_rate_expression(
     const OrderedMap<std::string, std::string>& sbml_to_bngl_id,
     const std::set<std::string>& rate_rule_variables = {},
     bool replace_loc_params = true,
-    const std::optional<std::string>& prepared_math_opt = std::nullopt) {
+    const std::optional<std::string>& prepared_math_opt = std::nullopt,
+    const std::vector<std::string>* prebuilt_compartments = nullptr,
+    const std::vector<std::string>* prebuilt_param_amt_names = nullptr,
+    const std::set<std::string>* prebuilt_reserved_amt = nullptr,
+    const std::set<std::string>* prebuilt_protected_names = nullptr,
+    const std::set<std::string>* prebuilt_amt_collisions = nullptr,
+    bool sbml_keys_all_standardized = false) {
     std::string prepared_math;
     if (prepared_math_opt.has_value()) {
         prepared_math = *prepared_math_opt;
@@ -729,24 +735,48 @@ std::optional<std::string> reaction_rate_expression(
             return missing_kinetic_rate_fallback();
         }
     }
-    std::set<std::string> local_param_amt;
-    const auto& param_amt = cached_parameter_amt_names(model, local_param_amt);
+    std::vector<std::string> local_compartments;
+    const std::vector<std::string>* comp_ptr = prebuilt_compartments;
+    if (comp_ptr == nullptr) {
+        local_compartments.reserve(model.compartments.size());
+        for (const auto& [cid, _] : model.compartments) {
+            local_compartments.push_back(cid);
+        }
+        comp_ptr = &local_compartments;
+    }
+    std::vector<std::string> local_param_names;
+    const std::vector<std::string>* param_names_ptr = prebuilt_param_amt_names;
+    if (param_names_ptr == nullptr) {
+        std::set<std::string> local_param_amt;
+        const auto& param_amt = cached_parameter_amt_names(model, local_param_amt);
+        local_param_names.assign(param_amt.begin(), param_amt.end());
+        param_names_ptr = &local_param_names;
+    }
     std::set<std::string> local_reserved_amt;
-    const auto& reserved_amt = cached_reserved_model_amt_names(model, local_reserved_amt);
+    const std::set<std::string>* reserved_amt_ptr = prebuilt_reserved_amt;
+    if (reserved_amt_ptr == nullptr) {
+        reserved_amt_ptr = &cached_reserved_model_amt_names(model, local_reserved_amt);
+    }
+    std::set<std::string> local_protected_names;
+    const std::set<std::string>* protected_names_ptr = prebuilt_protected_names;
+    if (protected_names_ptr == nullptr) {
+        local_protected_names = _protected_math_names(model);
+        protected_names_ptr = &local_protected_names;
+    }
 
     BnglFunctionContext ctx;
     ctx.function_title = std::string(reaction_id);
-    for (const auto& [cid, _] : model.compartments) {
-        ctx.compartments.push_back(cid);
-    }
-    ctx.parameter_names.assign(param_amt.begin(), param_amt.end());
-    ctx.assignment_rule_variables = assignment_rule_variables;
-    ctx.observable_converted_rules = observable_converted_rules;
-    ctx.species_with_conc_functions = species_with_conc_functions;
-    ctx.sbml_to_bngl_id = sbml_to_bngl_id;
-    ctx.rate_rule_variables = rate_rule_variables;
-    ctx.reserved_amt_names = reserved_amt;
-    ctx.protected_names = _protected_math_names(model);
+    ctx.compartments_ref = comp_ptr;
+    ctx.parameter_names_ref = param_names_ptr;
+    ctx.assignment_rule_variables_ref = &assignment_rule_variables;
+    ctx.observable_converted_rules_ref = &observable_converted_rules;
+    ctx.species_with_conc_functions_ref = &species_with_conc_functions;
+    ctx.sbml_to_bngl_id_ref = &sbml_to_bngl_id;
+    ctx.rate_rule_variables_ref = &rate_rule_variables;
+    ctx.reserved_amt_names_ref = reserved_amt_ptr;
+    ctx.protected_names_ref = protected_names_ptr;
+    ctx.prebuilt_amt_collision_names = prebuilt_amt_collisions;
+    ctx.sbml_keys_all_standardized = sbml_keys_all_standardized;
     return bngl_function(prepared_math, ctx);
 }
 
@@ -1294,92 +1324,170 @@ std::string prepare_seed_expression(std::string_view expression,
 std::optional<double> substitute_seed_symbols(
     std::string_view expression,
     const std::unordered_map<std::string, double>& symbols,
-    const std::set<std::string>& protected_names) {
+    const std::set<std::string>& protected_names,
+    bool already_converted = false) {
     if (is_plain_numeric_literal(expression)) {
         if (auto direct = parse_plain_numeric_literal(expression); direct.has_value()) {
             return direct;
         }
     }
-    std::string result = convert_math_expression(expression, protected_names);
+    std::string result = already_converted
+        ? std::string(expression)
+        : convert_math_expression(expression, protected_names);
     if (is_plain_numeric_literal(result)) {
         if (auto direct = parse_plain_numeric_literal(result); direct.has_value()) {
             return direct;
         }
     }
     if (!symbols.empty() && !result.empty()) {
-        std::unordered_map<std::string, std::string> formatted;
-        for (int pass = 0; pass < 8; ++pass) {
-            std::vector<const std::string*> present;
-            for (const auto& [sym, val] : symbols) {
-                if (!sym.empty() && result.find(sym) != std::string::npos) {
-                    present.push_back(&sym);
-                    if (formatted.find(sym) == formatted.end()) {
-                        formatted.emplace(sym, format_number(val));
-                    }
+        auto is_word_char = [](unsigned char c) noexcept {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                   (c >= '0' && c <= '9') || c == '_';
+        };
+        bool all_word_keys = true;
+        for (const auto& [sym, _] : symbols) {
+            if (sym.empty()) {
+                all_word_keys = false;
+                break;
+            }
+            for (unsigned char c : sym) {
+                if (!is_word_char(c)) {
+                    all_word_keys = false;
+                    break;
                 }
             }
-            if (present.empty()) break;
-            std::sort(present.begin(), present.end(),
-                      [](const std::string* a, const std::string* b) {
-                          if (a->size() != b->size()) return a->size() > b->size();
-                          return *a < *b;
-                      });
-            // Group by first character for fast lookup in O(|result|)
-            std::unordered_map<char, std::vector<const std::string*>> by_first;
-            for (const std::string* sym_ptr : present) {
-                by_first[(*sym_ptr)[0]].push_back(sym_ptr);
-            }
-            std::string next_out;
-            next_out.reserve(result.size());
-            std::size_t i = 0;
-            int count = 0;
-            while (i < result.size()) {
-                auto fit = by_first.find(result[i]);
-                bool matched = false;
-                if (fit != by_first.end()) {
-                    for (const std::string* sym_ptr : fit->second) {
-                        const std::string& sym = *sym_ptr;
-                        if (i + sym.size() > result.size()) continue;
-                        if (result.compare(i, sym.size(), sym) != 0) continue;
-                        std::size_t end = i + sym.size();
-                        if (!has_word_boundaries(result, i, end)) continue;
-                        // Check `(?:\s*\(\s*\)|\b(?!\s*\())`
-                        std::size_t p = end;
-                        while (p < result.size() &&
-                               std::isspace(static_cast<unsigned char>(result[p]))) {
-                            ++p;
+            if (!all_word_keys) break;
+        }
+
+        if (all_word_keys) {
+            std::string tok;
+            for (int pass = 0; pass < 8; ++pass) {
+                std::string next_out;
+                std::size_t i = 0;
+                std::size_t last_emit = 0;
+                int count = 0;
+                const std::size_t n = result.size();
+                while (i < n) {
+                    if (!is_word_char(static_cast<unsigned char>(result[i]))) {
+                        ++i;
+                        continue;
+                    }
+                    const std::size_t start = i;
+                    while (i < n && is_word_char(static_cast<unsigned char>(result[i]))) {
+                        ++i;
+                    }
+                    const std::size_t end = i;
+                    tok.assign(result.data() + start, end - start);
+                    auto sit = symbols.find(tok);
+                    if (sit == symbols.end()) continue;
+                    std::size_t p = end;
+                    while (p < n && std::isspace(static_cast<unsigned char>(result[p]))) {
+                        ++p;
+                    }
+                    std::size_t replace_end = end;
+                    bool ok = false;
+                    if (p < n && result[p] == '(') {
+                        std::size_t q = p + 1;
+                        while (q < n && std::isspace(static_cast<unsigned char>(result[q]))) {
+                            ++q;
                         }
-                        std::size_t replace_end = end;
-                        bool ok = false;
-                        if (p < result.size() && result[p] == '(') {
-                            std::size_t q = p + 1;
-                            while (q < result.size() &&
-                                   std::isspace(static_cast<unsigned char>(result[q]))) {
-                                ++q;
-                            }
-                            if (q < result.size() && result[q] == ')') {
-                                replace_end = q + 1;
-                                ok = true;
-                            }
-                        } else {
+                        if (q < n && result[q] == ')') {
+                            replace_end = q + 1;
                             ok = true;
                         }
-                        if (ok) {
-                            next_out.append(formatted.at(sym));
-                            i = replace_end;
-                            ++count;
-                            matched = true;
-                            break;
+                    } else {
+                        ok = true;
+                    }
+                    if (ok) {
+                        if (next_out.empty()) next_out.reserve(n + 16);
+                        if (start > last_emit) {
+                            next_out.append(result.data() + last_emit, start - last_emit);
+                        }
+                        next_out.append(format_number(sit->second));
+                        last_emit = replace_end;
+                        i = replace_end;
+                        ++count;
+                    }
+                }
+                if (count == 0) break;
+                if (last_emit < n) {
+                    next_out.append(result.data() + last_emit, n - last_emit);
+                }
+                result = std::move(next_out);
+            }
+        } else {
+            std::unordered_map<std::string, std::string> formatted;
+            for (int pass = 0; pass < 8; ++pass) {
+                std::vector<const std::string*> present;
+                for (const auto& [sym, val] : symbols) {
+                    if (!sym.empty() && result.find(sym) != std::string::npos) {
+                        present.push_back(&sym);
+                        if (formatted.find(sym) == formatted.end()) {
+                            formatted.emplace(sym, format_number(val));
                         }
                     }
                 }
-                if (!matched) {
-                    next_out.push_back(result[i]);
-                    ++i;
+                if (present.empty()) break;
+                std::sort(present.begin(), present.end(),
+                          [](const std::string* a, const std::string* b) {
+                              if (a->size() != b->size()) return a->size() > b->size();
+                              return *a < *b;
+                          });
+                std::unordered_map<char, std::vector<const std::string*>> by_first;
+                for (const std::string* sym_ptr : present) {
+                    by_first[(*sym_ptr)[0]].push_back(sym_ptr);
                 }
+                std::string next_out;
+                next_out.reserve(result.size());
+                std::size_t i = 0;
+                int count = 0;
+                while (i < result.size()) {
+                    auto fit = by_first.find(result[i]);
+                    bool matched = false;
+                    if (fit != by_first.end()) {
+                        for (const std::string* sym_ptr : fit->second) {
+                            const std::string& sym = *sym_ptr;
+                            if (i + sym.size() > result.size()) continue;
+                            if (result.compare(i, sym.size(), sym) != 0) continue;
+                            std::size_t end = i + sym.size();
+                            if (!has_word_boundaries(result, i, end)) continue;
+                            std::size_t p = end;
+                            while (p < result.size() &&
+                                   std::isspace(static_cast<unsigned char>(result[p]))) {
+                                ++p;
+                            }
+                            std::size_t replace_end = end;
+                            bool ok = false;
+                            if (p < result.size() && result[p] == '(') {
+                                std::size_t q = p + 1;
+                                while (q < result.size() &&
+                                       std::isspace(static_cast<unsigned char>(result[q]))) {
+                                    ++q;
+                                }
+                                if (q < result.size() && result[q] == ')') {
+                                    replace_end = q + 1;
+                                    ok = true;
+                                }
+                            } else {
+                                ok = true;
+                            }
+                            if (ok) {
+                                next_out.append(formatted.at(sym));
+                                i = replace_end;
+                                ++count;
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!matched) {
+                        next_out.push_back(result[i]);
+                        ++i;
+                    }
+                }
+                result = std::move(next_out);
+                if (count == 0) break;
             }
-            result = std::move(next_out);
-            if (count == 0) break;
         }
     }
     if (auto v = _evaluate_arithmetic(result); v.has_value()) {
@@ -3157,6 +3265,7 @@ WriteSeedSpeciesResult write_seed_species(
     }
     auto species_assignment_targets = _lowerable_species_assignment_rules(model);
     std::set<std::string> protected_names = _protected_math_names(model);
+    std::optional<SeedPrepCache> prep_cache;
 
     for (const auto& seed : seed_species) {
         if (species_assignment_targets.contains(seed.sbml_id)) {
@@ -3177,9 +3286,18 @@ WriteSeedSpeciesResult write_seed_species(
                      algebraic_targets.count(seed.sbml_id) == 0 &&
                      (source_species->constant || source_species->boundary_condition);
 
-        std::string prepared_seed = prepare_seed_expression(seed.concentration, model);
+        std::string prepared_seed;
+        if (is_plain_numeric_literal(seed.concentration)) {
+            prepared_seed = seed.concentration;
+        } else {
+            if (!prep_cache.has_value() && !model.reactions.empty()) {
+                prep_cache.emplace(build_seed_prep_cache(model));
+            }
+            prepared_seed = prepare_seed_expression(
+                seed.concentration, model, prep_cache ? &(*prep_cache) : nullptr);
+        }
         std::string converted = convert_math_expression(prepared_seed, protected_names);
-        auto folded = substitute_seed_symbols(converted, seed_symbols, protected_names);
+        auto folded = substitute_seed_symbols(converted, seed_symbols, protected_names, true);
         std::string concentration = folded.has_value()
             ? format_number(*folded)
             : map_seed_identifiers(converted, model);
@@ -3978,6 +4096,21 @@ std::vector<std::string> write_functions(
         for (const auto& b : bngl_builtin_functions()) resolvable.insert(b);
         std::set<std::string> taken = declared;
 
+        const auto rxn_amt_collisions = compute_amt_collision_names(
+            &reserved_amt,
+            &species_map,
+            &all_parameter_amt_names,
+            &all_compartment_ids,
+            &assignment_rule_variables,
+            &rate_rule_variables);
+        bool rxn_species_map_all_std = true;
+        for (const auto& [k, _] : species_map) {
+            if (standardize_name(k) != k) {
+                rxn_species_map_all_std = false;
+                break;
+            }
+        }
+
         for (const auto& [rxn_id, rxn] : model.reactions) {
             if (trim_copy(get_kinetic_math(rxn.kinetic_law)).empty()) {
                 continue;
@@ -3992,7 +4125,9 @@ std::vector<std::string> write_functions(
             try {
                 flux = reaction_rate_expression(
                     rxn_id, rxn, model, assignment_rule_variables, skip_assignment_rules,
-                    concentration_names, species_map, rate_rule_variables, true, prepared_math);
+                    concentration_names, species_map, rate_rule_variables, true, prepared_math,
+                    &all_compartment_ids, &all_parameter_amt_names, &reserved_amt,
+                    &protected_names, &rxn_amt_collisions, rxn_species_map_all_std);
             } catch (const std::exception&) {
                 continue;
             }

@@ -129,6 +129,17 @@ struct WriterModelCache {
     std::optional<std::set<std::string>> concentration_names;
     std::optional<std::set<std::string>> amt_collision_names_cache;
 
+    // Symbolic mass-action extraction caches (guarded by counts + set identity).
+    std::size_t sym_ma_species_size = 0;
+    std::size_t sym_ma_params_size = 0;
+    std::size_t sym_ma_comps_size = 0;
+    std::size_t sym_ma_rules_size = 0;
+    std::optional<std::set<std::string>> sym_ma_state_vars;
+    std::optional<std::unordered_map<std::string, std::string>> sym_ma_amt_token_to_var;
+    std::optional<std::unordered_map<std::string, std::pair<std::string, std::string>>>
+        sym_ma_conc_call_to_var_comp;
+    std::optional<std::unordered_map<std::string, double>> sym_ma_eval_context;
+
     // Species reference classification index (std_to_std, amt_to_std, conc_to_std)
     std::optional<std::unordered_map<std::string, std::string>> std_to_std;
     std::optional<std::unordered_map<std::string, std::string>> amt_to_std;
@@ -289,7 +300,8 @@ std::pair<std::optional<std::string>, bool> _extract_symbolic_mass_action_rate(
     const OrderedMap<std::string, Species>* product_structures,
     const std::set<std::string>& assignment_rule_variables,
     const std::set<std::string>& rate_rule_variables = {},
-    const std::set<std::string>& reserved_amt_names = {});
+    const std::set<std::string>& reserved_amt_names = {},
+    const std::set<std::string>* prebuilt_amt_collisions = nullptr);
 std::optional<double> check_mass_action(
     std::string_view rate_expression,
     std::string_view divisor_expression,
@@ -317,6 +329,14 @@ std::optional<double> check_mass_action(
     const OrderedMap<std::string, std::string>& species_to_compartment,
     const std::set<std::string>& assignment_rule_variables = {},
     std::optional<int> reaction_order = std::nullopt);
+
+std::set<std::string> compute_amt_collision_names(
+    const std::set<std::string>* reserved_amt_names,
+    const OrderedMap<std::string, std::string>* sbml_to_bngl_id,
+    const std::vector<std::string>* parameter_names,
+    const std::vector<std::string>* compartments,
+    const std::set<std::string>* assignment_rule_variables,
+    const std::set<std::string>* rate_rule_variables);
 
 // Reaction rate preparation, compartment scaling & processing
 std::string _prepared_kinetic_math(
