@@ -1615,11 +1615,9 @@ BNG_HOST_NOINLINE HostResponse handleSessionEvalObservable(HostContext& ctx, con
         const auto& net = *sess->executor->state().network;
 
         bng::ast::Model tmpModel;
-        for (const auto& p : sess->model->getParameters().all()) {
-            tmpModel.addParameter(p);
-        }
         for (const auto& c : sess->model->getCompartments()) {
-            tmpModel.addCompartment(c);
+            tmpModel.addCompartment(bng::ast::Compartment(
+                c.getName(), c.getVolume(), c.getDimension(), c.getParent()));
         }
         for (const auto& mt : sess->model->getMoleculeTypes()) {
             tmpModel.addMoleculeType(mt);
@@ -2071,8 +2069,13 @@ BNG_HOST_NOINLINE HostResponse handleSessionExportText(HostContext& ctx, const J
                    format == "process") {
             if (graphFormat == "json") {
                 if (format == "contactmap") {
+                    const auto& doc = sess->executor->document();
+                    if (!doc.valid()) {
+                        throw std::runtime_error(
+                            "cannot build contact map from invalid compiled model");
+                    }
                     const auto cm = bng::io::ContactMapWriter::buildContactMap(
-                        sess->executor->model());
+                        doc.model());
                     text = bng::io::ContactMapWriter::toJSON(cm);
                 } else {
                     sess->executor->ensureNetwork(execOpts);
@@ -2081,8 +2084,13 @@ BNG_HOST_NOINLINE HostResponse handleSessionExportText(HostContext& ctx, const J
                     }
                     const auto& net = *sess->executor->state().network;
                     if (format == "regulatory") {
+                        const auto& doc = sess->executor->document();
+                        if (!doc.valid()) {
+                            throw std::runtime_error(
+                                "cannot build regulatory graph from invalid compiled model");
+                        }
                         const auto rg = bng::io::RegulatoryGraphWriter::build(
-                            sess->executor->model(), net);
+                            doc.model(), net);
                         text = bng::io::RegulatoryGraphWriter::toJSON(rg);
                     } else if (format == "rinf") {
                         const auto ri = bng::io::RuleInfluenceGraphWriter::build(net);

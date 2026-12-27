@@ -2573,13 +2573,21 @@ std::string InMemoryActionExecutor::exportGraph(const std::string& type,
     const auto vizType = lowercase(type);
     const auto outFmt = lowercase(format);
     if (vizType == "contactmap" || vizType == "contact_map") {
-        auto cm = io::ContactMapWriter::buildContactMap(model_);
+        const auto& doc = generator_.document();
+        if (!doc.valid()) {
+            throw std::runtime_error("cannot build contact map from invalid compiled model");
+        }
+        auto cm = io::ContactMapWriter::buildContactMap(doc.model());
         if (outFmt == "dot") return io::ContactMapWriter::toDOT(cm);
         return io::ContactMapWriter::toGML(cm);
     }
     if (vizType == "regulatory") {
         ensureNetwork(opts);
-        auto rg = io::RegulatoryGraphWriter::build(model_, *state_->network);
+        const auto& doc = generator_.document();
+        if (!doc.valid()) {
+            throw std::runtime_error("cannot build regulatory graph from invalid compiled model");
+        }
+        auto rg = io::RegulatoryGraphWriter::build(doc.model(), *state_->network);
         return io::RegulatoryGraphWriter::toGML(rg);
     }
     if (vizType == "reaction_network") {

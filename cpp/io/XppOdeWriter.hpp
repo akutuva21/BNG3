@@ -4,12 +4,16 @@
 
 #include "ast/Model.hpp"
 
+namespace bng::compile { class CompiledModel; }
 namespace bng::engine { struct GeneratedNetwork; }
 
 namespace bng::io {
 
 struct XppOdeOptions {
     std::string modelName;
+    // Optional precompiled model to avoid rebuilding CompiledModel when the
+    // caller (e.g. Host ABI / ActionExecutor) already compiled `model`.
+    const compile::CompiledModel* precompiled = nullptr;
 };
 
 /**

@@ -616,6 +616,7 @@ BNG_HOST_NOINLINE HostResponse handleBnglToExport(const JsonValue& req) {
                 xppOpts.modelName = !pm.model->getModelName().empty()
                     ? pm.model->getModelName() : sourceName;
             }
+            xppOpts.precompiled = &pm.exec->document().model();
             text = bng::io::XppOdeWriter::write(
                 *pm.model, *pm.exec->state().network, xppOpts);
         } else if (format == "sbml") {

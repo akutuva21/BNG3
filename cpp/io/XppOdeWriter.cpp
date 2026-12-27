@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <iomanip>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -30,6 +32,11 @@ namespace {
 
 std::string fmtNum(double v) {
     if (!std::isfinite(v)) return "0";
+    char buf[32];
+    const int n = std::snprintf(buf, sizeof(buf), "%.15g", v);
+    if (n > 0 && static_cast<std::size_t>(n) < sizeof(buf)) {
+        return std::string(buf, static_cast<std::size_t>(n));
+    }
     std::ostringstream oss;
     oss << std::setprecision(15) << v;
     return oss.str();
@@ -316,8 +323,13 @@ std::string XppOdeWriter::write(
     const XppOdeOptions& options) {
     requireNoEnergySemantics(model, "XPP ODE export");
     compile::requireNoNativeEvents(model, "XPP ODE export");
-    const compile::CompiledModel compiled(model);
-    const engine::ObservableProjection projection(compiled);
+    std::optional<compile::CompiledModel> ownedCompiled;
+    const compile::CompiledModel* compiledPtr = options.precompiled;
+    if (!compiledPtr) {
+        ownedCompiled.emplace(model);
+        compiledPtr = &(*ownedCompiled);
+    }
+    const compile::CompiledModel& compiled = *compiledPtr;
 
     const std::string modelName = !options.modelName.empty()
         ? options.modelName
@@ -326,13 +338,16 @@ std::string XppOdeWriter::write(
     const std::size_t nSpecies = network.species.size();
     std::unordered_map<std::string, std::size_t> paramIndex;
     const auto& params = model.getParameters().all();
+    paramIndex.reserve(params.size());
     for (std::size_t i = 0; i < params.size(); ++i) {
         paramIndex[params[i].getName()] = i;
     }
 
+    const auto& compiledObs = compiled.observables();
     std::unordered_map<std::string, std::size_t> obsIndex;
-    for (std::size_t i = 0; i < projection.size(); ++i) {
-        obsIndex[projection.name(i)] = i;
+    obsIndex.reserve(compiledObs.size());
+    for (std::size_t i = 0; i < compiledObs.size(); ++i) {
+        obsIndex[compiledObs[i].name] = i;
     }
 
     std::unordered_map<std::string, const ast::Function*> funcMap;
@@ -515,6 +530,7 @@ std::string XppOdeWriter::write(
     // Build observable definitions for any referenced observable
     std::vector<std::string> obsDefs;
     if (!usedObservables.empty()) {
+        const engine::ObservableProjection projection(compiled);
         std::vector<std::map<std::size_t, int>> obsWeights(projection.size());
         for (std::size_t s = 0; s < nSpecies; ++s) {
             const auto& sp = network.species.get(s);
