@@ -166,7 +166,6 @@ public:
 
     bool is_zero() const noexcept { return limbs_.empty(); }
     bool is_one() const noexcept { return limbs_.size() == 1 && limbs_[0] == 1; }
-    std::size_t num_limbs() const noexcept { return limbs_.size(); }
 
     std::optional<uint64_t> to_uint64() const noexcept {
         if (limbs_.empty()) return 0ULL;
@@ -554,7 +553,6 @@ public:
     bool is_zero() const noexcept { return num_.is_zero(); }
     bool is_integer() const noexcept { return den_.is_one(); }
     const BigInt& num() const noexcept { return num_; }
-    const BigUInt& den() const noexcept { return den_; }
 
     std::optional<int64_t> to_int64() const noexcept {
         if (!is_integer()) return std::nullopt;
@@ -744,14 +742,6 @@ struct DomNode {
     std::vector<const DomNode*> elem_children() const {
         std::vector<const DomNode*> out;
         for (const auto& ch : children) {
-            if (ch.is_element()) out.push_back(&ch);
-        }
-        return out;
-    }
-
-    std::vector<DomNode*> elem_children_mut() {
-        std::vector<DomNode*> out;
-        for (auto& ch : children) {
             if (ch.is_element()) out.push_back(&ch);
         }
         return out;
@@ -1009,7 +999,6 @@ struct MathFlattenVal {
     const DomNode& as_elem() const { return std::get<DomNode>(data); }
     DomNode& as_elem_mut() { return std::get<DomNode>(data); }
     const MathFlattenList& as_list() const { return std::get<MathFlattenList>(data); }
-    MathFlattenList& as_list_mut() { return std::get<MathFlattenList>(data); }
 };
 
 const std::unordered_set<std::string>& dimensionable_elements() {
