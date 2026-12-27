@@ -297,6 +297,7 @@ if(BNG3_BUILD_HOSTED)
         analysis/LnaAnalyzer.cpp
         analysis/NcaAnalyzer.cpp
         analysis/ParameterEstimation.cpp
+        analysis/ParameterPerturbation.cpp
         analysis/QssaReducer.cpp
         analysis/FirstPassageTime.cpp
         analysis/RuleBlocker.cpp
@@ -700,6 +701,7 @@ add_library(bng_analysis STATIC
     analysis/LnaAnalyzer.cpp
     analysis/NcaAnalyzer.cpp
     analysis/ParameterEstimation.cpp
+    analysis/ParameterPerturbation.cpp
     analysis/QssaReducer.cpp
     analysis/FirstPassageTime.cpp
     analysis/RuleBlocker.cpp

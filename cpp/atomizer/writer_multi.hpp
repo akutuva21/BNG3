@@ -10,11 +10,11 @@
 
 #include "atomizer/core.hpp"
 #include "atomizer/ir.hpp"
-#include "atomizer/multi.hpp"
 #include "atomizer/structures.hpp"
-#include "atomizer/writer.hpp"
 
 namespace bng::atomizer {
+
+struct WriterHooks;
 
 struct MultiComponentMapOutcome {
     enum class Kind { None, Dropped, Expanded };

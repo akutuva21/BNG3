@@ -1,25 +1,32 @@
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <unordered_map>
 
-#include "CompiledModel.hpp"
 #include "Pattern.hpp"
-#include "core/BNGcore.hpp"
+
+namespace BNGcore {
+class EntityType;
+class PatternGraph;
+class StateType;
+} // namespace BNGcore
 
 namespace bng::ast { class Model; }
 
 namespace bng::compile {
+
+class CompiledModel;
 
 // Backend-owned type storage for lowering semantic patterns into legacy
 // BNGcore graphs. This removes the historical requirement that an ast::Model
 // stay alive merely to own BNGcore EntityType/StateType pointers.
 class BNGcoreLoweringContext {
 public:
-    explicit BNGcoreLoweringContext(const CompiledModel& model) : model_(&model) {}
-    ~BNGcoreLoweringContext() = default;
-    BNGcoreLoweringContext(BNGcoreLoweringContext&&) noexcept = default;
-    BNGcoreLoweringContext& operator=(BNGcoreLoweringContext&&) noexcept = default;
+    explicit BNGcoreLoweringContext(const CompiledModel& model);
+    ~BNGcoreLoweringContext();
+    BNGcoreLoweringContext(BNGcoreLoweringContext&&) noexcept;
+    BNGcoreLoweringContext& operator=(BNGcoreLoweringContext&&) noexcept;
     BNGcoreLoweringContext(const BNGcoreLoweringContext&) = delete;
     BNGcoreLoweringContext& operator=(const BNGcoreLoweringContext&) = delete;
 

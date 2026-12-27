@@ -7,6 +7,8 @@
 #include <stdexcept>
 
 #include "analysis/ParameterPerturbation.hpp"
+#include "ast/Model.hpp"
+#include "engine/NetworkGenerator.hpp"
 #include "io/JsonUtils.hpp"
 
 // SUNDIALS CVODE v7 headers (native + WASM compatible)
