@@ -4888,6 +4888,49 @@ double OdeIntegrator::reactionFlux(const CompiledReaction& reaction,
     return flux;
 }
 
+namespace {
+
+const SimulationSession::HistoryPoint* resolveHistoryJumpBoundary(
+    const std::vector<SimulationSession::HistoryPoint>& history,
+    double time,
+    int limitMode) {
+    // limitMode: 0 = Default, 1 = Left, 2 = Right
+    if (limitMode == 0 || history.size() < 2) {
+        return nullptr;
+    }
+    const double jumpTol =
+        256.0 * std::numeric_limits<double>::epsilon() *
+        std::max(1.0, std::abs(time));
+    auto right = std::upper_bound(
+        history.begin(), history.end(), time,
+        [](double query, const SimulationSession::HistoryPoint& point) {
+            return query < point.time;
+        });
+    auto checkRun = [&](auto it) -> const SimulationSession::HistoryPoint* {
+        if (std::abs(it->time - time) > jumpTol) return nullptr;
+        auto first = it;
+        while (first != history.begin() && std::prev(first)->time == it->time) {
+            --first;
+        }
+        auto last = it;
+        while (std::next(last) != history.end() &&
+               std::next(last)->time == it->time) {
+            ++last;
+        }
+        if (first == last) return nullptr;
+        return (limitMode == 1) ? &(*first) : &(*last);
+    };
+    if (right != history.begin()) {
+        if (const auto* hit = checkRun(std::prev(right))) return hit;
+    }
+    if (right != history.end()) {
+        if (const auto* hit = checkRun(right)) return hit;
+    }
+    return nullptr;
+}
+
+} // namespace
+
 std::vector<double> OdeIntegrator::historyStateAt(
     double time, const SimulationSession* sessionOverride) const {
     std::optional<SimulationSession> fallbackSession;
@@ -4904,6 +4947,12 @@ std::vector<double> OdeIntegrator::historyStateAt(
         return initial;
     }
     const auto& history = session->history;
+    if (historyJumpLimit_ != HistoryJumpLimit::Default) {
+        const int mode = (historyJumpLimit_ == HistoryJumpLimit::Left) ? 1 : 2;
+        if (const auto* boundary = resolveHistoryJumpBoundary(history, time, mode)) {
+            return boundary->state;
+        }
+    }
     if (time <= history.front().time) return history.front().state;
     if (time >= history.back().time) return history.back().state;
 
@@ -5014,6 +5063,12 @@ std::unordered_map<std::string, double> OdeIntegrator::historyParametersAt(
     }
     if (!session || session->history.empty()) return {};
     const auto& history = session->history;
+    if (historyJumpLimit_ != HistoryJumpLimit::Default) {
+        const int mode = (historyJumpLimit_ == HistoryJumpLimit::Left) ? 1 : 2;
+        if (const auto* boundary = resolveHistoryJumpBoundary(history, time, mode)) {
+            return boundary->parameters;
+        }
+    }
     if (time <= history.front().time) return history.front().parameters;
     const double backTol =
         64.0 * std::numeric_limits<double>::epsilon() *
@@ -5341,6 +5396,27 @@ void OdeIntegrator::recordHistoryJump(double time,
 }
 
 void OdeIntegrator::cvodeDerivs(double t, const double* y, double* dydt) const {
+    struct HistoryJumpLimitGuard {
+        HistoryJumpLimit& slot;
+        HistoryJumpLimit saved;
+        ~HistoryJumpLimitGuard() { slot = saved; }
+    } jumpLimitGuard{historyJumpLimit_, historyJumpLimit_};
+    if (historyLimitAtSegStart_ || historyLimitAtSegEnd_) {
+        const double segScale = std::max({
+            1.0,
+            std::abs(t),
+            historyLimitAtSegStart_ ? std::abs(historyLimitSegStart_) : 0.0,
+            historyLimitAtSegEnd_ ? std::abs(historyLimitSegEnd_) : 0.0
+        });
+        const double segTol = 256.0 * std::numeric_limits<double>::epsilon() * segScale;
+        if (historyLimitAtSegStart_ && t <= historyLimitSegStart_ + segTol) {
+            historyJumpLimit_ = HistoryJumpLimit::Right;
+        } else if (historyLimitAtSegEnd_ && t >= historyLimitSegEnd_ - segTol) {
+            historyJumpLimit_ = HistoryJumpLimit::Left;
+        } else {
+            historyJumpLimit_ = HistoryJumpLimit::Default;
+        }
+    }
     if (cvodeStateScale_.size() != nSpecies_) {
         derivs(t, y, dydt);
         return;
@@ -12161,6 +12237,24 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
     double lastHillExhaustionReinitTime = -std::numeric_limits<double>::infinity();
     bool hasMutedClockSurface = false;
     double clockSurfaceMuteReleaseTime = -std::numeric_limits<double>::infinity();
+    bool atDelayKnotStart = false;
+    double delayKnotStartTime = -std::numeric_limits<double>::infinity();
+    struct HistorySegResetGuard {
+        HistoryJumpLimit& limit;
+        bool& atStart;
+        bool& atEnd;
+        double& segStart;
+        double& segEnd;
+        ~HistorySegResetGuard() {
+            limit = HistoryJumpLimit::Default;
+            atStart = false;
+            atEnd = false;
+            segStart = -std::numeric_limits<double>::infinity();
+            segEnd = std::numeric_limits<double>::infinity();
+        }
+    } historySegResetGuard{
+        historyJumpLimit_, historyLimitAtSegStart_, historyLimitAtSegEnd_,
+        historyLimitSegStart_, historyLimitSegEnd_};
     constexpr double kZeroRootProbeTime = 1e-30;
     for (std::size_t step = 0; step < times.size(); ++step) {
         const double tOut = times[step];
@@ -12193,33 +12287,50 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                 for (const auto& pending : pendingEvents_) {
                     if (pending.executionTime < target) target = pending.executionTime;
                 }
+                bool targetIsDelayKnot = false;
                 for (const double delay : historyDelays_) {
                     const double historyStart = activeSimulationSession_
                         ? activeSimulationSession_->startTime : opts.tStart;
                     const double elapsed = std::max(0.0, t - historyStart);
-                    const double interval = std::floor(elapsed / delay) + 1.0;
-                    const double breakpoint = historyStart + interval * delay;
-                    const double delayTol =
+                    double interval = std::floor(elapsed / delay) + 1.0;
+                    double breakpoint = historyStart + interval * delay;
+                    double delayTol =
                         256.0 * std::numeric_limits<double>::epsilon() *
-                        std::max({std::abs(t), std::abs(breakpoint), delay});
-                    if (breakpoint > t + delayTol && breakpoint < target) {
-                        target = breakpoint;
+                        std::max({1.0, std::abs(t), std::abs(breakpoint), delay});
+                    if (breakpoint <= t + delayTol) {
+                        interval += 1.0;
+                        breakpoint = historyStart + interval * delay;
+                        delayTol =
+                            256.0 * std::numeric_limits<double>::epsilon() *
+                            std::max({1.0, std::abs(t), std::abs(breakpoint), delay});
+                    }
+                    if (breakpoint > t + delayTol && breakpoint <= target + delayTol) {
+                        if (breakpoint < target) target = breakpoint;
+                        targetIsDelayKnot = true;
                     }
                     if (activeSimulationSession_) {
                         for (const double discontinuity :
                              activeSimulationSession_->discontinuities) {
                             const double discSpanTol =
                                 256.0 * std::numeric_limits<double>::epsilon() *
-                                std::max({std::abs(t), std::abs(discontinuity), delay});
+                                std::max({1.0, std::abs(t), std::abs(discontinuity), delay});
                             if (discontinuity > t + discSpanTol) continue;
-                            const double lagged =
+                            double lagged =
                                 std::floor((t - discontinuity) / delay) + 1.0;
-                            const double propagated = discontinuity + lagged * delay;
-                            const double propTol =
+                            double propagated = discontinuity + lagged * delay;
+                            double propTol =
                                 256.0 * std::numeric_limits<double>::epsilon() *
-                                std::max({std::abs(t), std::abs(propagated), delay});
-                            if (propagated > t + propTol && propagated < target) {
-                                target = propagated;
+                                std::max({1.0, std::abs(t), std::abs(propagated), delay});
+                            if (propagated <= t + propTol) {
+                                lagged += 1.0;
+                                propagated = discontinuity + lagged * delay;
+                                propTol =
+                                    256.0 * std::numeric_limits<double>::epsilon() *
+                                    std::max({1.0, std::abs(t), std::abs(propagated), delay});
+                            }
+                            if (propagated > t + propTol && propagated <= target + propTol) {
+                                if (propagated < target) target = propagated;
+                                targetIsDelayKnot = true;
                             }
                         }
                     }
@@ -12401,10 +12512,25 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                     t = target;
                     flag = CV_SUCCESS;
                 } else {
+                    if (atDelayKnotStart) {
+                        const double startTol =
+                            256.0 * std::numeric_limits<double>::epsilon() *
+                            std::max({1.0, std::abs(t), std::abs(delayKnotStartTime)});
+                        if (t > delayKnotStartTime + startTol) {
+                            atDelayKnotStart = false;
+                        }
+                    }
+                    historyLimitAtSegStart_ = atDelayKnotStart;
+                    historyLimitSegStart_ = delayKnotStartTime;
+                    historyLimitAtSegEnd_ = targetIsDelayKnot;
+                    historyLimitSegEnd_ = target;
                     flag = CVode(
                         cvode_mem, target, y, &t,
                         (recordsHistory() && target > internalTime) ? CV_ONE_STEP
                                                                     : CV_NORMAL);
+                    historyLimitAtSegStart_ = false;
+                    historyLimitAtSegEnd_ = false;
+                    historyJumpLimit_ = HistoryJumpLimit::Default;
                     rethrowSolverCallbackException();
                     if ((flag == CV_TSTOP_RETURN ||
                          (flag == CV_SUCCESS && !recordsHistory())) &&
@@ -12915,16 +13041,29 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                     const bool atScheduledStepKnot =
                         nextStepKnotIdx < stepKnots.size() &&
                         stepKnots[nextStepKnotIdx] <= t + stepKnotTol;
-                    if (atScheduledStepKnot && recordsHistory()) {
+                    const double delayHitTol = std::max(
+                        closeTol,
+                        256.0 * std::numeric_limits<double>::epsilon() *
+                            std::max({1.0, std::abs(t), std::abs(target)}));
+                    const bool reachedDelayKnot =
+                        targetIsDelayKnot && std::abs(t - target) <= delayHitTol;
+                    if ((atScheduledStepKnot || reachedDelayKnot) && recordsHistory()) {
                         const double prevHistTime =
                             (activeSimulationSession_ &&
                              !activeSimulationSession_->history.empty())
                                 ? activeSimulationSession_->history.back().time
                                 : opts.tStart;
+                        const auto savedLimit = historyJumpLimit_;
+                        if (reachedDelayKnot) {
+                            historyJumpLimit_ = HistoryJumpLimit::Left;
+                        }
                         recordHistoryPointAtDerivTime(
                             t,
-                            t > prevHistTime ? std::nextafter(t, prevHistTime) : t,
+                            atScheduledStepKnot && t > prevHistTime
+                                ? std::nextafter(t, prevHistTime)
+                                : t,
                             dueState, false);
+                        historyJumpLimit_ = savedLimit;
                     } else {
                         recordHistoryPoint(t, dueState);
                     }
@@ -12974,6 +13113,22 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                         }
                         recordCvodeDiscontinuity(t);
                     }
+                    if (reachedDelayKnot) {
+                        recordCvodeDiscontinuity(t);
+                        if (t < opts.tEnd) {
+                            if (!reachedStepKnot && CVodeReInit(cvode_mem, t, y) != CV_SUCCESS) {
+                                throw std::runtime_error("delay discontinuity CVodeReInit failed");
+                            }
+                            if (recordsHistory()) {
+                                const auto savedLimit = historyJumpLimit_;
+                                historyJumpLimit_ = HistoryJumpLimit::Right;
+                                recordHistoryPointAtDerivTime(t, t, dueState, true);
+                                historyJumpLimit_ = savedLimit;
+                            }
+                            atDelayKnotStart = true;
+                            delayKnotStartTime = t;
+                        }
+                    }
                     const double targetTol = periodicEventClocks_.empty() ? closeTol : 0.0;
                     if (t < target - targetTol) continue;
                     const double outTol = periodicEventClocks_.empty()
@@ -12984,7 +13139,9 @@ OdeResult OdeIntegrator::integrateCvode(const OdeOptions& opts,
                         // A method-of-steps kink (including a sum-generated
                         // breakpoint) becomes a source discontinuity for each
                         // other delay in the model.
-                        recordCvodeDiscontinuity(t);
+                        if (!reachedDelayKnot) {
+                            recordCvodeDiscontinuity(t);
+                        }
                         continue;
                     }
                     break;
