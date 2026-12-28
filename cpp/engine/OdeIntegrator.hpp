@@ -769,10 +769,17 @@ private:
         double time, const std::vector<double>& state,
         const std::unordered_map<std::string, double>& eventValues,
         std::unordered_map<std::string, double>& parameters) const;
+    enum class HistoryJumpLimit { Default, Left, Right };
+
     std::vector<double> historyStateAt(
         double time, const SimulationSession* sessionOverride = nullptr) const;
     std::unordered_map<std::string, double> historyParametersAt(
         double time, const SimulationSession* sessionOverride = nullptr) const;
+    mutable HistoryJumpLimit historyJumpLimit_ = HistoryJumpLimit::Default;
+    mutable double historyLimitSegStart_ = -std::numeric_limits<double>::infinity();
+    mutable double historyLimitSegEnd_ = std::numeric_limits<double>::infinity();
+    mutable bool historyLimitAtSegStart_ = false;
+    mutable bool historyLimitAtSegEnd_ = false;
     double evaluateExpressionWithHistory(
         const ast::Expression& expression, double time,
         const double* state,

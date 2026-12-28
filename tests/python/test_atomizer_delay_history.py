@@ -566,3 +566,166 @@ def test_delay_concentration_species_in_event_compartment_not_folded(tmp_path):
     )
     expected = [3.0 * t if t <= 2.5 else 7.5 + 6.0 * (t - 2.5) for t in times]
     np.testing.assert_allclose(result.observables["Y"], expected, rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize("tau", [0.4, 0.5, 0.9])
+def test_delay_across_event_jump_propagated_discontinuity_rounding(tmp_path, tau):
+    """Propagated delay discontinuity at t = t_event + tau survives IEEE-754 rounding.
+
+    When (t_event + tau) - tau rounds one ULP below t_event (e.g. t_event = 1.0,
+    tau = 0.4 or 0.9), CVODE must reinitialize at t = t_event + tau with left-limit
+    history on arrival and right-limit history on departure instead of failing with
+    CV_ERR_FAILURE (-3).
+    """
+    import math
+
+    import bionetgen
+
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="delay_event_jump_rounding">
+    <listOfCompartments>
+      <compartment id="c" spatialDimensions="3" size="1" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="c" initialAmount="2.0" hasOnlySubstanceUnits="true"
+               boundaryCondition="false" constant="false"/>
+      <species id="B" compartment="c" initialAmount="1.0" hasOnlySubstanceUnits="true"
+               boundaryCondition="false" constant="false"/>
+      <species id="W" compartment="c" initialAmount="0.0" hasOnlySubstanceUnits="true"
+               boundaryCondition="true" constant="false"/>
+      <species id="Y" compartment="c" initialAmount="0.0" hasOnlySubstanceUnits="true"
+               boundaryCondition="true" constant="false"/>
+    </listOfSpecies>
+    <listOfRules>
+      <assignmentRule variable="W">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><plus/><ci>A</ci><apply><times/><cn>2.0</cn><ci>B</ci></apply></apply>
+        </math>
+      </assignmentRule>
+      <rateRule variable="Y">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply>
+            <csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/delay">delay</csymbol>
+            <ci>W</ci>
+            <cn>{tau}</cn>
+          </apply>
+        </math>
+      </rateRule>
+    </listOfRules>
+    <listOfReactions>
+      <reaction id="r1" reversible="false">
+        <listOfReactants><speciesReference species="A" stoichiometry="1" constant="true"/></listOfReactants>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><times/><cn>0.5</cn><ci>A</ci></apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+    </listOfReactions>
+    <listOfEvents>
+      <event id="e1" useValuesFromTriggerTime="true">
+        <trigger initialValue="true" persistent="true">
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><geq/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">time</csymbol><cn>1.0</cn></apply>
+          </math>
+        </trigger>
+        <listOfEventAssignments>
+          <eventAssignment variable="B">
+            <math xmlns="http://www.w3.org/1998/Math/MathML"><cn>4.0</cn></math>
+          </eventAssignment>
+        </listOfEventAssignments>
+      </event>
+    </listOfEvents>
+  </model>
+</sbml>"""
+
+    sbml_path = tmp_path / f"delay_event_jump_{tau}.xml"
+    sbml_path.write_text(xml, encoding="utf-8")
+    model = bionetgen.from_sbml(str(sbml_path), atomize=False)
+    times = [0.0, tau, 1.0, 1.0 + tau, 2.0, 3.0]
+    result = model.simulate(
+        method="ode",
+        t_start=0.0,
+        t_end=3.0,
+        n_steps=0,
+        sample_times=times,
+        rtol=1e-10,
+        atol=1e-13,
+    )
+
+    def analytical_y(t: float) -> float:
+        if t <= tau:
+            return 4.0 * t
+        if t <= 1.0 + tau:
+            u = t - tau
+            return 4.0 * tau + 4.0 * (1.0 - math.exp(-0.5 * u)) + 2.0 * u
+        u = t - tau
+        return (
+            4.0 * tau + 4.0 * (1.0 - math.exp(-0.5 * u)) + 2.0 * 1.0 + 8.0 * (u - 1.0)
+        )
+
+    expected = [analytical_y(t) for t in times]
+    np.testing.assert_allclose(result.observables["Y"], expected, rtol=1e-6, atol=1e-8)
+
+
+def test_delay_across_event_parameter_jump_propagated_discontinuity(tmp_path):
+    """Parameter jump at t=1.0 delayed by tau=0.4 uses one-sided parameter history limits."""
+    import bionetgen
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="delay_param_jump_rounding">
+    <listOfCompartments>
+      <compartment id="c" spatialDimensions="3" size="1" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="Y" compartment="c" initialAmount="0.0" hasOnlySubstanceUnits="true"
+               boundaryCondition="true" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="k" value="1.0" constant="false"/>
+    </listOfParameters>
+    <listOfRules>
+      <rateRule variable="Y">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply>
+            <csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/delay">delay</csymbol>
+            <ci>k</ci>
+            <cn>0.4</cn>
+          </apply>
+        </math>
+      </rateRule>
+    </listOfRules>
+    <listOfEvents>
+      <event id="e1" useValuesFromTriggerTime="true">
+        <trigger initialValue="true" persistent="true">
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><geq/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">time</csymbol><cn>1.0</cn></apply>
+          </math>
+        </trigger>
+        <listOfEventAssignments>
+          <eventAssignment variable="k">
+            <math xmlns="http://www.w3.org/1998/Math/MathML"><cn>5.0</cn></math>
+          </eventAssignment>
+        </listOfEventAssignments>
+      </event>
+    </listOfEvents>
+  </model>
+</sbml>"""
+
+    sbml_path = tmp_path / "delay_param_jump.xml"
+    sbml_path.write_text(xml, encoding="utf-8")
+    model = bionetgen.from_sbml(str(sbml_path), atomize=False)
+    times = [0.0, 0.4, 1.0, 1.4, 2.0, 3.0]
+    result = model.simulate(
+        method="ode",
+        t_start=0.0,
+        t_end=3.0,
+        n_steps=0,
+        sample_times=times,
+        rtol=1e-10,
+        atol=1e-13,
+    )
+    expected = [t if t <= 1.4 else 1.4 + 5.0 * (t - 1.4) for t in times]
+    np.testing.assert_allclose(result.observables["Y"], expected, rtol=1e-6, atol=1e-8)
