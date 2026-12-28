@@ -4,7 +4,9 @@
 #include <string>
 #include <unordered_map>
 
+#include "CompiledModel.hpp"
 #include "ast/Model.hpp"
+#include "core/BNGcore.hpp"
 
 namespace bng::compile {
 namespace {
@@ -79,6 +81,11 @@ BNGcore::PatternGraph lowerPattern(const Pattern& pattern,
 }
 
 } // namespace
+
+BNGcoreLoweringContext::BNGcoreLoweringContext(const CompiledModel& model) : model_(&model) {}
+BNGcoreLoweringContext::~BNGcoreLoweringContext() = default;
+BNGcoreLoweringContext::BNGcoreLoweringContext(BNGcoreLoweringContext&&) noexcept = default;
+BNGcoreLoweringContext& BNGcoreLoweringContext::operator=(BNGcoreLoweringContext&&) noexcept = default;
 
 const BNGcore::EntityType& BNGcoreLoweringContext::ensureMoleculeType(MoleculeTypeId id) {
     if (!id.valid()) throw std::invalid_argument("invalid molecule type ID");

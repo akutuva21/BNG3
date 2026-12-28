@@ -155,7 +155,7 @@ ReactionClass::ReactionClass(string name, double baseRate, string baseRateParame
 
 		//count the number of map generators (rxn centers) in each set
 		vector <int> numMapGenerators;
-		for(int s=0; s<setCount; s++) { numMapGenerators.push_back(0); }
+		for(int setIdx=0; setIdx<setCount; setIdx++) { numMapGenerators.push_back(0); }
 
 		int curTemplateSetId = -1;
 		for(unsigned int t=0;t<tmList.size();t++) {
@@ -573,13 +573,13 @@ ReactionClass::~ReactionClass()
  * @author Arvind Rasi Subramaniam
  */
 void ReactionClass::setAllReactantAndProductTemplates(map <string,TemplateMolecule *> reactants,
-					map <string,TemplateMolecule *> products) {
+					map <string,TemplateMolecule *> productTemplates) {
 	map <string, TemplateMolecule *>::iterator it;
 	// Fill the reactant template pattern
 	for (it = reactants.begin(); it != reactants.end(); ++it)
 		this->allReactantTemplates.push_back(it->second);
 	// Fill the product template pattern
-	for (it = products.begin(); it != products.end(); ++it)
+	for (it = productTemplates.begin(); it != productTemplates.end(); ++it)
 		this->allProductTemplates.push_back(it->second);
 }
 
@@ -1671,20 +1671,20 @@ void ReactionClass::completeDelayed(System::PendingDelayedReaction& entry) {
 			this->mappingSet, products, traversalLimit, productNodePool);
 		if (system->isUsingComplex()) {
 			std::unordered_set<Complex*> productComplexSet;
-			for (auto molIter = products.begin(); molIter != products.end(); ++molIter) {
-				if (!(*molIter)->isAlive()) continue;
-				Complex* c = (*molIter)->getComplex();
+			for (auto prodIt = products.begin(); prodIt != products.end(); ++prodIt) {
+				if (!(*prodIt)->isAlive()) continue;
+				Complex* c = (*prodIt)->getComplex();
 				if (productComplexSet.insert(c).second) productComplexes.push_back(c);
 			}
 		}
 		if (this->onTheFlyObservables) {
-			for (auto molIter = products.begin(); molIter != products.end(); ++molIter) {
-				if (!(*molIter)->isAlive()) continue;
-				(*molIter)->addToObservables();
+			for (auto prodIt = products.begin(); prodIt != products.end(); ++prodIt) {
+				if (!(*prodIt)->isAlive()) continue;
+				(*prodIt)->addToObservables();
 			}
 			if (system->getNumOfSpeciesObs() > 0) {
-				for (auto complexIter = productComplexes.begin(); complexIter != productComplexes.end(); ++complexIter) {
-					Complex* c = *complexIter;
+				for (auto prodComplexIt = productComplexes.begin(); prodComplexIt != productComplexes.end(); ++prodComplexIt) {
+					Complex* c = *prodComplexIt;
 					for (int i = 0; i < system->getNumOfSpeciesObs(); ++i) {
 						int matches = system->getSpeciesObs(i)->isObservable(c);
 						if (matches > 0) system->getSpeciesObs(i)->add(matches);
@@ -1694,8 +1694,8 @@ void ReactionClass::completeDelayed(System::PendingDelayedReaction& entry) {
 		}
 		typeII_products.clear();
 		std::unordered_set<MoleculeType*> typeIIProductSet;
-		for (auto molIter = products.begin(); molIter != products.end(); ++molIter) {
-			Molecule* mol = *molIter;
+		for (auto prodIt = products.begin(); prodIt != products.end(); ++prodIt) {
+			Molecule* mol = *prodIt;
 			MoleculeType* mt = mol->getMoleculeType();
 			if (mt->getNumOfTypeIIFunctions() > 0 && typeIIProductSet.insert(mt).second) {
 				typeII_products.push_back(mt);
@@ -1744,20 +1744,20 @@ void ReactionClass::completeDelayed(System::PendingDelayedReaction& entry) {
 
 	if (system->isUsingComplex()) {
 		std::unordered_set<Complex*> productComplexSet;
-		for (auto molIter = products.begin(); molIter != products.end(); ++molIter) {
-			if (!(*molIter)->isAlive()) continue;
-			Complex* c = (*molIter)->getComplex();
+		for (auto prodIt = products.begin(); prodIt != products.end(); ++prodIt) {
+			if (!(*prodIt)->isAlive()) continue;
+			Complex* c = (*prodIt)->getComplex();
 			if (productComplexSet.insert(c).second) productComplexes.push_back(c);
 		}
 	}
 	if (this->onTheFlyObservables) {
-		for (auto molIter = products.begin(); molIter != products.end(); ++molIter) {
-			if (!(*molIter)->isAlive()) continue;
-			(*molIter)->addToObservables();
+		for (auto prodIt = products.begin(); prodIt != products.end(); ++prodIt) {
+			if (!(*prodIt)->isAlive()) continue;
+			(*prodIt)->addToObservables();
 		}
 		if (system->getNumOfSpeciesObs() > 0) {
-			for (auto complexIter = productComplexes.begin(); complexIter != productComplexes.end(); ++complexIter) {
-				Complex* c = *complexIter;
+			for (auto prodComplexIt = productComplexes.begin(); prodComplexIt != productComplexes.end(); ++prodComplexIt) {
+				Complex* c = *prodComplexIt;
 				for (int i = 0; i < system->getNumOfSpeciesObs(); ++i) {
 					int matches = system->getSpeciesObs(i)->isObservable(c);
 					if (matches > 0) system->getSpeciesObs(i)->add(matches);
@@ -1767,8 +1767,8 @@ void ReactionClass::completeDelayed(System::PendingDelayedReaction& entry) {
 	}
 	typeII_products.clear();
 	std::unordered_set<MoleculeType*> typeIIProductSet;
-	for (auto molIter = products.begin(); molIter != products.end(); ++molIter) {
-		Molecule* mol = *molIter;
+	for (auto prodIt = products.begin(); prodIt != products.end(); ++prodIt) {
+		Molecule* mol = *prodIt;
 		MoleculeType* mt = mol->getMoleculeType();
 		if (mt->getNumOfTypeIIFunctions() > 0 && typeIIProductSet.insert(mt).second) {
 			typeII_products.push_back(mt);

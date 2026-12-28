@@ -2148,12 +2148,15 @@ void PsaSimulator::updateRxnRatesPsa(std::size_t irxn,
     }
 }
 
-std::size_t PsaSimulator::selectNextRxn(const PropensityTree& propensityTree,
-                                       std::mt19937_64& rng,
-                                       std::uniform_real_distribution<double>& dist) const noexcept {
+namespace {
+
+std::size_t selectNextRxn(const SsaPropensityTree& propensityTree,
+                          std::size_t nReactions,
+                          std::mt19937_64& rng,
+                          std::uniform_real_distribution<double>& dist) noexcept {
     const double total = propensityTree.total();
     if (total <= 0.0) {
-        return nReactions_;
+        return nReactions;
     }
 
     double fraction = dist(rng);
@@ -2163,11 +2166,7 @@ std::size_t PsaSimulator::selectNextRxn(const PropensityTree& propensityTree,
     return propensityTree.select(fraction * total);
 }
 
-std::size_t PsaSimulator::selectNextRxn(const PropensityTree& propensityTree,
-                                       std::mt19937_64& rng) const {
-    std::uniform_real_distribution<double> dist(0.0, 1.0);
-    return selectNextRxn(propensityTree, rng, dist);
-}
+} // namespace
 
 void PsaSimulator::updateObservables(const std::vector<double>& state,
                                       std::vector<double>& obsValues) const {
@@ -3170,12 +3169,12 @@ OdeResult PsaSimulator::simulate(const OdeOptions& opts, double poplevel,
             }
 
             // Select next reaction to fire
-            std::size_t irxn = selectNextRxn(propensityTree, rng, uniform);
+            std::size_t irxn = selectNextRxn(propensityTree, nReactions_, rng, uniform);
             if (irxn >= nReactions_ || a[irxn] <= 0.0) {
                 // Guard against floating-point drift in prefix sums
                 rebuildPropensityTotals();
                 if (aTot <= 0.0) break;
-                irxn = selectNextRxn(propensityTree, rng, uniform);
+                irxn = selectNextRxn(propensityTree, nReactions_, rng, uniform);
                 if (irxn >= nReactions_ || a[irxn] <= 0.0) {
                     // Fallback: linear scan for the last positive propensity
                     irxn = nReactions_;

@@ -1,13 +1,6 @@
 #pragma once
 
 #include <charconv>
-#include <cmath>
-#include <cstddef>
-#include <cstring>
-#include <iomanip>
-#include <locale>
-#include <sstream>
-#include <string>
 
 #if defined(_LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT)
 #if _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
@@ -15,6 +8,16 @@
 #endif
 #elif defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
 #define BNG3_ATOMIZER_HAS_FP_TO_CHARS 1
+#endif
+
+#if !defined(BNG3_ATOMIZER_HAS_FP_TO_CHARS)
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <iomanip>
+#include <locale>
+#include <sstream>
+#include <string>
 #endif
 
 namespace bng::atomizer {

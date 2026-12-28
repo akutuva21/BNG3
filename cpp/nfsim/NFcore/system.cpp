@@ -612,8 +612,8 @@ void System::dumpOutputters() {
 }
 
 
-void System::setDumpOutputter(DumpSystem *ds) {
-	this->ds=ds;
+void System::setDumpOutputter(DumpSystem *dumpSys) {
+	this->ds=dumpSys;
 }
 void System::tryToDump() {
 	if(ds!=0)
@@ -1382,9 +1382,9 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 
 
 	//////////////////////////////
-	clock_t start,finish;
+	clock_t simStart,simFinish;
 	double time;
-	start = clock();
+	simStart = clock();
 	//////////////////////////////
 
 
@@ -1622,7 +1622,7 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 			restoreEventTime(eventTime);
 			if(verbose) {
 			cout << "Sim time: " << lastSampleTime;
-			current_cpu_time = ((double) (clock() - start) / (double) CLOCKS_PER_SEC);
+			current_cpu_time = ((double) (clock() - simStart) / (double) CLOCKS_PER_SEC);
 			cout << "\tCPU time (total): "
 					<< current_cpu_time
 					<< "s";
@@ -1781,8 +1781,8 @@ nextReaction->fire(randElement);
 		outputAllRxnFiringCounts();
 	}
 
-	finish = clock();
-    time = (double(finish)-double(start))/CLOCKS_PER_SEC;
+	simFinish = clock();
+    time = (double(simFinish)-double(simStart))/CLOCKS_PER_SEC;
     if(verbose) cout<<"\n";
     cout<<"   You just simulated "<< iteration <<" reactions in "<< time << "s\n";
     cout<<"   ( "<<((double)iteration)/time<<" reactions/sec, ";
@@ -2913,12 +2913,12 @@ void System::addConcentration(const string& speciesPattern, int count) {
 }
 
 void System::recalculateAllObservables() {
-	for (auto obsIter = obsToOutput.begin(); obsIter != obsToOutput.end(); ++obsIter) {
-		(*obsIter)->clear();
+	for (auto outObsIt = obsToOutput.begin(); outObsIt != obsToOutput.end(); ++outObsIt) {
+		(*outObsIt)->clear();
 	}
 
-	for (auto molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); ++molTypeIter) {
-		(*molTypeIter)->addAllToObservables();
+	for (auto mtIt = allMoleculeTypes.begin(); mtIt != allMoleculeTypes.end(); ++mtIt) {
+		(*mtIt)->addAllToObservables();
 	}
 
 	int match = 0;
@@ -2926,9 +2926,9 @@ void System::recalculateAllObservables() {
 	allComplexes.resetComplexIter();
 	while ((complex = allComplexes.nextComplex())) {
 		if (complex->isAlive() && !complex->isSequestered()) {
-			for (auto obsIter = speciesObservables.begin(); obsIter != speciesObservables.end(); ++obsIter) {
-				match = (*obsIter)->isObservable(complex);
-				for (int k = 0; k < match; k++) (*obsIter)->straightAdd();
+			for (auto spObsIt = speciesObservables.begin(); spObsIt != speciesObservables.end(); ++spObsIt) {
+				match = (*spObsIt)->isObservable(complex);
+				for (int k = 0; k < match; k++) (*spObsIt)->straightAdd();
 			}
 		}
 	}
@@ -2942,20 +2942,20 @@ void System::updateAllReactionPropensities() {
 void System::destroyAllMolecules() {
 	invalidatePendingEvent();
 	// For each MoleculeType, remove all molecules
-	for (auto molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); ++molTypeIter) {
-		(*molTypeIter)->removeAllMolecules();
+	for (auto mtIt = allMoleculeTypes.begin(); mtIt != allMoleculeTypes.end(); ++mtIt) {
+		(*mtIt)->removeAllMolecules();
 	}
 
 	// Clear all complexes from the list
 	allComplexes.clearAllComplexes();
 
 	// Reset all observable counts
-	for (auto obsIter = obsToOutput.begin(); obsIter != obsToOutput.end(); ++obsIter) {
-		(*obsIter)->clear();
+	for (auto outObsIt = obsToOutput.begin(); outObsIt != obsToOutput.end(); ++outObsIt) {
+		(*outObsIt)->clear();
 	}
 
-	for (auto obsIter = speciesObservables.begin(); obsIter != speciesObservables.end(); ++obsIter) {
-		(*obsIter)->clear();
+	for (auto spObsIt = speciesObservables.begin(); spObsIt != speciesObservables.end(); ++spObsIt) {
+		(*spObsIt)->clear();
 	}
 }
 
@@ -3674,37 +3674,37 @@ Observable * System::getObservableByName(const string& obsName)
 
 
 
-void System::addParameter(const string& name,double value) {
-	this->paramMap[name]=value;
+void System::addParameter(const string& paramName,double value) {
+	this->paramMap[paramName]=value;
 }
-void System::addDerivedParameter(const string& name, ParameterExpression expr) {
+void System::addDerivedParameter(const string& paramName, ParameterExpression expr) {
 	if (!expr) return;
 	for (auto &entry : derivedParameters) {
-		if (entry.first == name) {
+		if (entry.first == paramName) {
 			entry.second = std::move(expr);
 			return;
 		}
 	}
-	derivedParameters.emplace_back(name, std::move(expr));
+	derivedParameters.emplace_back(paramName, std::move(expr));
 }
-double System::getParameter(const string& name) {
-	return this->paramMap.find(name)->second;
+double System::getParameter(const string& paramName) {
+	return this->paramMap.find(paramName)->second;
 }
-double* System::getParameterPtr(const string& name) {
-	map<string, double>::iterator it = this->paramMap.find(name);
+double* System::getParameterPtr(const string& paramName) {
+	map<string, double>::iterator it = this->paramMap.find(paramName);
 	if(it == paramMap.end()) {
-		cout<<"Warning! System parameter: '"<<name<<"' does not exist."<<endl;
+		cout<<"Warning! System parameter: '"<<paramName<<"' does not exist."<<endl;
 		return NULL;
 	}
 	return &(it->second);
 }
-void System::setParameter(const string& name, double value) {
-	if(paramMap.find(name)==paramMap.end()) {
-		cout<<"Warning! System parameter: '"<<name<<"' does not exist and will not be updated."<<endl;
+void System::setParameter(const string& paramName, double value) {
+	if(paramMap.find(paramName)==paramMap.end()) {
+		cout<<"Warning! System parameter: '"<<paramName<<"' does not exist and will not be updated."<<endl;
 		return;
 	}
-	this->paramMap[name]=value;
-	this->explicitlySetParameters.insert(name);
+	this->paramMap[paramName]=value;
+	this->explicitlySetParameters.insert(paramName);
 }
 bool System::setCompartmentSizeParameter(const string& compartmentId, const string& parameterName) {
 	Compartment *comp = getCompartment(compartmentId);
@@ -3726,9 +3726,9 @@ bool System::setCompartmentSize(const string& compartmentId, double size) {
 	return true;
 }
 
-set<string> System::functionsReachedFrom(const string& name) const {
+set<string> System::functionsReachedFrom(const string& funcName) const {
 	set<string> visited;
-	vector<string> pending(1, name);
+	vector<string> pending(1, funcName);
 	while (!pending.empty()) {
 		string current = pending.back();
 		pending.pop_back();
@@ -3741,16 +3741,16 @@ set<string> System::functionsReachedFrom(const string& name) const {
 	return visited;
 }
 
-void System::addTimeTable(const string& name, const vector<double>& xs, bool linear) {
+void System::addTimeTable(const string& tableName, const vector<double>& xs, bool linear) {
 	TimeTable table;
 	table.xs = xs;
 	table.linear = linear;
 	table.read = false;
-	timeTables[name] = table;
+	timeTables[tableName] = table;
 }
 
-bool System::functionReadsTimeTable(const string& name) const {
-	set<string> reached = functionsReachedFrom(name);
+bool System::functionReadsTimeTable(const string& funcName) const {
+	set<string> reached = functionsReachedFrom(funcName);
 	for (set<string>::const_iterator it = reached.begin(); it != reached.end(); ++it) {
 		if (timeTables.count(*it)) return true;
 	}

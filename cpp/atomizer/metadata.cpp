@@ -29,7 +29,6 @@ struct JsonVal {
     using Variant = std::variant<std::nullptr_t, bool, int64_t, double, std::string, JsonArray, JsonObject>;
     Variant v = nullptr;
 
-    JsonVal() = default;
     JsonVal(std::nullptr_t) : v(nullptr) {}
     JsonVal(bool b) : v(b) {}
     JsonVal(int i) : v(static_cast<int64_t>(i)) {}
@@ -38,12 +37,9 @@ struct JsonVal {
     JsonVal(double d) : v(d) {}
     JsonVal(const char* s) : v(std::string(s ? s : "")) {}
     JsonVal(std::string s) : v(std::move(s)) {}
-    JsonVal(std::string_view s) : v(std::string(s)) {}
     JsonVal(JsonArray arr) : v(std::move(arr)) {}
     JsonVal(JsonObject obj) : v(std::move(obj)) {}
 
-    bool is_null() const noexcept { return std::holds_alternative<std::nullptr_t>(v); }
-    bool is_bool() const noexcept { return std::holds_alternative<bool>(v); }
     bool is_string() const noexcept { return std::holds_alternative<std::string>(v); }
     bool is_array() const noexcept { return std::holds_alternative<JsonArray>(v); }
     bool is_object() const noexcept { return std::holds_alternative<JsonObject>(v); }

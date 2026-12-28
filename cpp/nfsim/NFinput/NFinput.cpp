@@ -1825,7 +1825,7 @@ bool NFinput::initMoleculeTypes(
 							string stateString="";
 							for(int sv = 0; sv<=maxStateValue; sv++) {
 								stringstream out; out << sv;
-								string stateString = out.str();
+								stateString = out.str();
 								allowedStates[typeName+"_"+compName+"_"+stateString] = sv;
 								possibleStateNames.push_back(stateString);
 							}
@@ -3391,12 +3391,12 @@ static bool initReactionRulesBody(
 						cerr << "Error:: ListOfExcludeReactants in " << rxnName << " has no id attribute!" << endl;
 						return false;
 					}
-					string reactantId = pExcludeReactants->Attribute("id");
-					if (reactantIndexMap.find(reactantId) == reactantIndexMap.end()) {
-						cerr << "Error:: ListOfExcludeReactants references unknown reactant id " << reactantId << " in reaction " << rxnName << endl;
+					string excludeReactantId = pExcludeReactants->Attribute("id");
+					if (reactantIndexMap.find(excludeReactantId) == reactantIndexMap.end()) {
+						cerr << "Error:: ListOfExcludeReactants references unknown reactant id " << excludeReactantId << " in reaction " << rxnName << endl;
 						return false;
 					}
-					int reactantIndex = reactantIndexMap[reactantId];
+					int reactantIndex = reactantIndexMap[excludeReactantId];
 
 					for (Element *pPat = pExcludeReactants->FirstChildElement("Pattern"); pPat != 0; pPat = pPat->NextSiblingElement("Pattern")) {
 						string patternId = pPat->Attribute("id");
@@ -3431,12 +3431,12 @@ static bool initReactionRulesBody(
 						cerr << "Error:: ListOfIncludeReactants in " << rxnName << " has no id attribute!" << endl;
 						return false;
 					}
-					string reactantId = pIncludeReactants->Attribute("id");
-					if (reactantIndexMap.find(reactantId) == reactantIndexMap.end()) {
-						cerr << "Error:: ListOfIncludeReactants references unknown reactant id " << reactantId << " in reaction " << rxnName << endl;
+					string includeReactantId = pIncludeReactants->Attribute("id");
+					if (reactantIndexMap.find(includeReactantId) == reactantIndexMap.end()) {
+						cerr << "Error:: ListOfIncludeReactants references unknown reactant id " << includeReactantId << " in reaction " << rxnName << endl;
 						return false;
 					}
-					int reactantIndex = reactantIndexMap[reactantId];
+					int reactantIndex = reactantIndexMap[includeReactantId];
 
 					for (Element *pPat = pIncludeReactants->FirstChildElement("Pattern"); pPat != 0; pPat = pPat->NextSiblingElement("Pattern")) {
 						string patternId = pPat->Attribute("id");
@@ -3860,14 +3860,14 @@ static bool initReactionRulesBody(
 								if(delMolKeyword.compare("0")==0) {
 									//Pointing to the whole complex, no DeleteMolecules keyword, so delete it all!
 									//cout<<"Pointing to the whole complex, without DeleteMolecules keyword, so delete it and all connected..."<<endl;
-									component c = comps.find(id)->second;
-									if ( c.t->getMoleculeType()->isPopulationType() )
+									component delComp = comps.find(id)->second;
+									if ( delComp.t->getMoleculeType()->isPopulationType() )
 									{   // we're dealing with a population here, create a decrement population transform
-										if(!ts->addDecrementPopulation(c.t)) return false;
+										if(!ts->addDecrementPopulation(delComp.t)) return false;
 									}
 									else
 									{	// we're dealing with a particle here, create regular delete transform
-										if(!ts->addDeleteMolecule(c.t,TransformationFactory::COMPLETE_SPECIES_REMOVAL)) return false;
+										if(!ts->addDeleteMolecule(delComp.t,TransformationFactory::COMPLETE_SPECIES_REMOVAL)) return false;
 									}
 								}
 								else
@@ -4360,9 +4360,9 @@ static bool initReactionRulesBody(
 						for (std::size_t index = firstNewReaction; index < reactions.size(); ++index) {
 							auto *reaction = reactions[index];
 							reaction->setTotalRateFlag(totalRateFlag);
-							for (int r = 0; r < reaction->getNumOfReactants() &&
-									static_cast<size_t>(r) < matchOnceList.size(); ++r)
-								reaction->setMatchOnce(static_cast<unsigned int>(r), matchOnceList[r]);
+							for (int rxnIdx = 0; rxnIdx < reaction->getNumOfReactants() &&
+									static_cast<size_t>(rxnIdx) < matchOnceList.size(); ++rxnIdx)
+								reaction->setMatchOnce(static_cast<unsigned int>(rxnIdx), matchOnceList[rxnIdx]);
 							if (hadReactantFilters && reaction->getNumOfReactants() == static_cast<int>(origReactants)) {
 								TransformationSet *expTs = reaction->getTransformationSet();
 								for (Element *pExcl = pRxnRule->FirstChildElement("ListOfExcludeReactants");
@@ -5732,9 +5732,9 @@ bool NFinput::readObservableForTemplateMolecules(TiXmlElement *pObs,
 				unsigned int n_permutations = permutations.size();
 				for( unsigned int p=0; p<n_permutations; p++)
 				{
-					map <string,component> symMap = permutations.at(p);
+					map <string,component> permSymMap = permutations.at(p);
 					map <string,TemplateMolecule *> allTemplatesMap;
-					TemplateMolecule *tm = readPattern(pListOfMols, s, parameter, allowedStates, patternName, allTemplatesMap, comps, symMap, verbose, suggestedTraversalLimit, observableDefaultMolCompartment);
+					TemplateMolecule *tm = readPattern(pListOfMols, s, parameter, allowedStates, patternName, allTemplatesMap, comps, permSymMap, verbose, suggestedTraversalLimit, observableDefaultMolCompartment);
 					if(tm==NULL) return false;
 					tmList.push_back(tm);
 
@@ -6076,8 +6076,8 @@ TemplateMolecule *readPatternT(
 					}
 
 					//Set up basic component info so we can go back to it if need be...
-					component c(tempmol,compName);
-					comps.insert(pair <string, component> (compId,c));
+					component compInfo(tempmol,compName);
+					comps.insert(pair <string, component> (compId,compInfo));
 
 
 					//////////////////////////////////////////////////////
@@ -7158,8 +7158,8 @@ int readTemplatePatternT(
 					}
 
 					//Set up basic component info so we can go back to it if need be...
-					component c(tempmol,compName);
-					comps.insert(pair <string, component> (compId,c));
+					component compInfo(tempmol,compName);
+					comps.insert(pair <string, component> (compId,compInfo));
 
 					//////////////////////////////////////////////////////
 					//////////////////////////////////////////////////////

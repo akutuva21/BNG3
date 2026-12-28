@@ -4,7 +4,6 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -146,15 +145,6 @@ private:
                            const std::vector<double>& state,
                            double poplevel, bool pScaleChecker,
                            PropensityTree& propensityTree) const;
-
-    /**
-     * Select a reaction from cumulative propensity in logarithmic time.
-     */
-    std::size_t selectNextRxn(const PropensityTree& propensityTree,
-                              std::mt19937_64& rng) const;
-    std::size_t selectNextRxn(const PropensityTree& propensityTree,
-                              std::mt19937_64& rng,
-                              std::uniform_real_distribution<double>& dist) const noexcept;
 
     /**
      * Build dependency lists: for each reaction, which other reactions

@@ -534,8 +534,8 @@ bool TransformationSet::addUnbindingTransform(TemplateMolecule *t, string bSiteN
 		unsigned int cIndex2 = t2->getMoleculeType()->getCompIndexFromName(bSiteName2);
 		Transformation *transformation2 = TransformationFactory::genUnbindingTransform2(cIndex2, t2);
 		transformations[reactantIndex].push_back(transformation2);
-		MapGenerator *mg = new MapGenerator(transformations[reactantIndex].size()-1);
-		t2->addMapGenerator(mg);
+		MapGenerator *mg2 = new MapGenerator(transformations[reactantIndex].size()-1);
+		t2->addMapGenerator(mg2);
 	}
 	topologyChanging = true;
 	// Unless the rule requires the two molecules to stay in one complex, the
@@ -849,8 +849,8 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
 	}
 
 	// Clear the hasVisitedMolecule values before returning
-	for (list<Molecule *>::iterator it = visited.begin(); it != visited.end(); ++it) {
-		(*it)->setVisitedMolecule(false);
+	for (list<Molecule *>::iterator visitedIt = visited.begin(); visitedIt != visited.end(); ++visitedIt) {
+		(*visitedIt)->setVisitedMolecule(false);
 	}
 
 	// Return whether mol1 is reachable from mol2 when excluding the bond
@@ -1588,14 +1588,14 @@ bool TransformationSet::getListOfProducts(
 				// share a complex under -no-bscb, and a finite UTL kept the second
 				// reactant's root out of the first walk while the two walks overlap).
 				unsigned int kept = 0;
-				auto it = was_empty ? products.begin() : std::next(last);
+				auto prodIt = was_empty ? products.begin() : std::next(last);
 				if (trackProductMembership) {
-					while (it != products.end()) {
-						if (!product_set.insert(*it).second) {
-							it = products.erase(it);
+					while (prodIt != products.end()) {
+						if (!product_set.insert(*prodIt).second) {
+							prodIt = products.erase(prodIt);
 						} else {
 							++kept;
-							++it;
+							++prodIt;
 						}
 					}
 				} else {
@@ -1616,11 +1616,11 @@ bool TransformationSet::getListOfProducts(
 			addmol_iter != addMoleculeTransformations.end();  ++addmol_iter )
 	{
 		// get molecule creator
-		AddMoleculeTransform * addmol = *addmol_iter;
-		if ( !(addmol->isPopulationType()) ) continue;
+		AddMoleculeTransform * addmolTransform = *addmol_iter;
+		if ( !(addmolTransform->isPopulationType()) ) continue;
 
 		// Get the population molecule pointer
-		Molecule * molecule = addmol->get_population_pointer();
+		Molecule * molecule = addmolTransform->get_population_pointer();
 
 		// is this molecule already on the product list?
 		if ( product_set.find( molecule ) == product_set.end() )
@@ -2069,8 +2069,8 @@ bool TransformationSet::checkReactantFilters(int reactantIndex, Molecule *mol) c
 		if (rf.reactantIndex != reactantIndex) continue;
 
 		if (!rf.isExclude) {
-			auto it = includeClauseMatched.find(rf.clauseId);
-			if (it != includeClauseMatched.end() && it->second) continue;
+			auto clauseIt = includeClauseMatched.find(rf.clauseId);
+			if (clauseIt != includeClauseMatched.end() && clauseIt->second) continue;
 		}
 
 		bool patternMatches = false;
@@ -2178,11 +2178,11 @@ bool TransformationSet::checkProductFilters(MappingSet **mappingSets) const
 			if (!orig->isBindingSiteBonded(c)) continue;
 			Molecule *partner = orig->getBondedMolecule(c);
 			const int partnerComp = orig->getBondedMoleculeBindingSiteIndex(c);
-			auto it = origToIdx.find(partner);
-			if (it == origToIdx.end()) continue;
-			if (idx < it->second || (idx == it->second && c < partnerComp)) {
+			auto partnerIt = origToIdx.find(partner);
+			if (partnerIt == origToIdx.end()) continue;
+			if (idx < partnerIt->second || (idx == partnerIt->second && c < partnerComp)) {
 				Molecule::bindShadow(shadowMols[idx].get(), c,
-				                     shadowMols[it->second].get(), partnerComp);
+				                     shadowMols[partnerIt->second].get(), partnerComp);
 			}
 		}
 	}
@@ -2290,9 +2290,9 @@ bool TransformationSet::checkProductFilters(MappingSet **mappingSets) const
 				    static_cast<unsigned int>(exIdx) < mappingSets[rIdx]->getNumOfMappings()) {
 					Mapping *exMp = mappingSets[rIdx]->get(static_cast<unsigned int>(exIdx));
 					if (exMp != nullptr && exMp->getMolecule() != nullptr) {
-						auto it = origToIdx.find(exMp->getMolecule());
-						if (it != origToIdx.end()) {
-							excludedShadows.insert(shadowMols[it->second].get());
+						auto exIt = origToIdx.find(exMp->getMolecule());
+						if (exIt != origToIdx.end()) {
+							excludedShadows.insert(shadowMols[exIt->second].get());
 						}
 					}
 				}
@@ -2466,8 +2466,8 @@ bool TransformationSet::checkProductFilters(MappingSet **mappingSets) const
 	std::unordered_map<int, bool> includeClauseMatched;
 	for (const auto &pf : productFilters) {
 		if (!pf.isExclude) {
-			auto it = includeClauseMatched.find(pf.clauseId);
-			if (it != includeClauseMatched.end() && it->second) continue;
+			auto clauseIt = includeClauseMatched.find(pf.clauseId);
+			if (clauseIt != includeClauseMatched.end() && clauseIt->second) continue;
 		}
 
 		Molecule *anchorShadow = nullptr;
@@ -2494,9 +2494,9 @@ bool TransformationSet::checkProductFilters(MappingSet **mappingSets) const
 				orig = orig->getBondedMolecule(hopComp);
 			}
 			if (orig != nullptr) {
-				auto it = origToIdx.find(orig);
-				if (it != origToIdx.end()) {
-					anchorShadow = shadowMols[it->second].get();
+				auto anchorIt = origToIdx.find(orig);
+				if (anchorIt != origToIdx.end()) {
+					anchorShadow = shadowMols[anchorIt->second].get();
 				}
 			}
 		}

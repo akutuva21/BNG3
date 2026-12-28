@@ -70,16 +70,16 @@ MoleculeType::MoleculeType(
 	System *s)
  : population_type( false ), isFixed_(false), fixedCount_(0), fixedCompartment_(nullptr)
 {
-	vector <string> defaultCompState;
-	vector < vector <string> > possibleCompStates;
+	vector <string> initDefaultCompState;
+	vector < vector <string> > initPossibleCompStates;
 	vector <bool> isIntegerComponent;
 	for(unsigned int i=0; i<compName.size(); i++) {
 		vector <string> v;
-		possibleCompStates.push_back(v);
-		defaultCompState.push_back("NO_STATE");
+		initPossibleCompStates.push_back(v);
+		initDefaultCompState.push_back("NO_STATE");
 		isIntegerComponent.push_back(false);
 	}
-	init(name, compName, defaultCompState, possibleCompStates, isIntegerComponent, s);
+	init(name, compName, initDefaultCompState, initPossibleCompStates, isIntegerComponent, s);
 
 }
 
@@ -90,14 +90,14 @@ MoleculeType::MoleculeType(
 	System *s)
  : population_type( false ), isFixed_(false), fixedCount_(0), fixedCompartment_(nullptr)
 {
-	vector < vector <string> > possibleCompStates;
+	vector < vector <string> > initPossibleCompStates;
 	vector <bool> isIntegerComponent;
 	for(unsigned int i=0; i<compName.size(); i++) {
 		vector <string> v;
-		possibleCompStates.push_back(v);
+		initPossibleCompStates.push_back(v);
 		isIntegerComponent.push_back(false);
 	}
-	init(name, compName, defaultCompState, possibleCompStates, isIntegerComponent, s);
+	init(name, compName, defaultCompState, initPossibleCompStates, isIntegerComponent, s);
 }
 
 
@@ -159,23 +159,23 @@ const string& MoleculeType::getComponentName(int cIndex) const {
 }
 
 void MoleculeType::init(
-	string name,
-	vector <string> &compName,
-	vector <string> &defaultCompState,
-	vector < vector<string> > &possibleCompStates,
+	string typeName,
+	vector <string> &compNames,
+	vector <string> &defaultCompStates,
+	vector < vector<string> > &possibleCompStateList,
 	vector <bool> isIntegerComponent,
-	System *system)
+	System *sys)
 {
 	//Basics...
-	this->name=name;
-	this->numOfComponents=compName.size();
+	this->name=typeName;
+	this->numOfComponents=compNames.size();
 
 	//First, some quick error checks
-	if((int)defaultCompState.size()!=numOfComponents || (int)possibleCompStates.size()!=numOfComponents ||
+	if((int)defaultCompStates.size()!=numOfComponents || (int)possibleCompStateList.size()!=numOfComponents ||
 			(int)isIntegerComponent.size()!=numOfComponents) {
-		cout<<"Error creating MoleculeType: '"<<name<<"': The length of the input vectors\n";
+		cout<<"Error creating MoleculeType: '"<<typeName<<"': The length of the input vectors\n";
 		cout<<"do not match, so I can't initialize this object.\n";
-		throw std::runtime_error("MoleculeType::init vector length mismatch for '" + name + "'");
+		throw std::runtime_error("MoleculeType::init vector length mismatch for '" + typeName + "'");
 	}
 
 	//Now we can get on with initializing the MoleculeType information
@@ -184,15 +184,15 @@ void MoleculeType::init(
 	this->isIntegerCompState = new bool [numOfComponents];
 
 	for(int c=0; c<numOfComponents; c++) {
-		this->compName[c]=compName.at(c);
-		this->compNameMap[compName.at(c)] = c;
+		this->compName[c]=compNames.at(c);
+		this->compNameMap[compNames.at(c)] = c;
 		this->isIntegerCompState[c]=isIntegerComponent.at(c);
 
 		bool foundDefaultState=false;
 		vector <string> p;
-		for(unsigned int i=0; i<possibleCompStates.at(c).size(); i++) {
-			p.push_back(possibleCompStates.at(c).at(i));
-			if(possibleCompStates.at(c).at(i) == defaultCompState.at(c)) {
+		for(unsigned int i=0; i<possibleCompStateList.at(c).size(); i++) {
+			p.push_back(possibleCompStateList.at(c).at(i));
+			if(possibleCompStateList.at(c).at(i) == defaultCompStates.at(c)) {
 				this->defaultCompState[c]=i; foundDefaultState=true;
 			}
 		}
@@ -202,7 +202,7 @@ void MoleculeType::init(
 
 
 	//Register myself with the system, and get an ID number
-	this->system = system;
+	this->system = sys;
 	this->type_id = this->system->addMoleculeType(this);
 	reactionMappingIndices.clear();
 	reactionMappingCount = 0;
@@ -2528,27 +2528,27 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 		static_cast<unsigned int>(membershipChange.componentIndex1) <
 			compactEnergyContextCandidateBits.size() &&
 		hasCompactEnergyMembershipIndex;
-	auto refreshReactionMembership = [&](ReactionClass *rxn,
+	auto refreshReactionMembership = [&](ReactionClass *targetRxn,
 			unsigned int reactionIndex) {
 		bool defer = this->system->isDeferringMembershipPropensityUpdates() &&
-			rxn->supportsDeferredMembershipUpdate();
+			targetRxn->supportsDeferredMembershipUpdate();
 		if (defer) {
-			double oldA = rxn->get_a();
-			bool changed = rxn->tryToAddAndReportChangeWithIndex(
+			double oldA = targetRxn->get_a();
+			bool changed = targetRxn->tryToAddAndReportChangeWithIndex(
 					m, reactionPositions.at(reactionIndex), reactionIndex);
 			if (changed)
-				this->system->deferMembershipPropensityUpdate(rxn, oldA);
+				this->system->deferMembershipPropensityUpdate(targetRxn, oldA);
 			return;
 		}
-		double oldA = rxn->get_a();
-		if (rxn->usesIncrementalMembership())
-			rxn->tryToAddWithIndex(
+		double oldA = targetRxn->get_a();
+		if (targetRxn->usesIncrementalMembership())
+			targetRxn->tryToAddWithIndex(
 					m, reactionPositions.at(reactionIndex), reactionIndex);
 		else
-			rxn->tryToAdd(m, reactionPositions.at(reactionIndex));
-		if (!this->system->holdFiringPropensityUpdate(rxn)) {
-			double newA = rxn->update_a();
-			this->system->update_A_tot(rxn, oldA, newA);
+			targetRxn->tryToAdd(m, reactionPositions.at(reactionIndex));
+		if (!this->system->holdFiringPropensityUpdate(targetRxn)) {
+			double newA = targetRxn->update_a();
+			this->system->update_A_tot(targetRxn, oldA, newA);
 		}
 	};
 	bool useCompactPartnerPoolIndex = hasMembershipChange && directProduct &&
@@ -2651,15 +2651,15 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 					compactPartnerReactionIndices[membershipChange.componentIndex2];
 			for (vector<unsigned int>::const_iterator it =
 					partnerReactions.begin(); it != partnerReactions.end(); ++it) {
-				ReactionClass *rxn = reactions[*it];
+				ReactionClass *partnerRxn = reactions[*it];
 				if (defer) {
-					double oldA = rxn->get_a();
-					this->system->deferMembershipPropensityUpdate(rxn, oldA);
+					double oldA = partnerRxn->get_a();
+					this->system->deferMembershipPropensityUpdate(partnerRxn, oldA);
 				} else {
-					double oldA = rxn->get_a();
-					if (!this->system->holdFiringPropensityUpdate(rxn)) {
-						double newA = rxn->update_a();
-						this->system->update_A_tot(rxn, oldA, newA);
+					double oldA = partnerRxn->get_a();
+					if (!this->system->holdFiringPropensityUpdate(partnerRxn)) {
+						double newA = partnerRxn->update_a();
+						this->system->update_A_tot(partnerRxn, oldA, newA);
 					}
 				}
 			}
@@ -2676,8 +2676,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 			compactPoolScaleList.begin();
 			scaleIt != compactPoolScaleList.end(); ++scaleIt) {
 		unsigned int r = *scaleIt;
-		ReactionClass *rxn = reactions.at(r);
-		CompactPartnerPool *pool = rxn->getCompactPartnerPool();
+		ReactionClass *scaleRxn = reactions.at(r);
+		CompactPartnerPool *pool = scaleRxn->getCompactPartnerPool();
 		if (pool == 0 || !pool->supportsBatchUpdate())
 			continue;
 		bool allReactionsSupportScale = true;
@@ -2704,7 +2704,7 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 		compactPools.push_back(pool);
 		compactPoolOldSizes.push_back(pool->size());
 		compactPoolChanged.push_back(
-				rxn->refreshCompactPartnerPool(m,
+				scaleRxn->refreshCompactPartnerPool(m,
 					reactionPositions.at(r)));
 	}
 	for (unsigned int p=0; p<compactPools.size(); p++) {
@@ -2728,7 +2728,7 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 				cachedDecisionEntry->reactionIndices.begin();
 				it != cachedDecisionEntry->reactionIndices.end(); ++it) {
 			unsigned int r = *it;
-			ReactionClass *rxn = reactions.at(r);
+			ReactionClass *cachedRxn = reactions.at(r);
 			if (useCompactPartnerPoolIndex &&
 					compactMembershipBitIsSet(*partnerCandidates, r)) {
 				if (!compactPartnerPoolChanged)
@@ -2737,28 +2737,28 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 				if (defer) {
 					if (compactPartnerPoolBatchScheduled)
 						continue;
-					double oldA = rxn->get_a();
-					this->system->deferMembershipPropensityUpdate(rxn, oldA);
+					double oldA = cachedRxn->get_a();
+					this->system->deferMembershipPropensityUpdate(cachedRxn, oldA);
 				} else {
-					double oldA = rxn->get_a();
-					if (!this->system->holdFiringPropensityUpdate(rxn)) {
-						double newA = rxn->update_a();
-						this->system->update_A_tot(rxn, oldA, newA);
+					double oldA = cachedRxn->get_a();
+					if (!this->system->holdFiringPropensityUpdate(cachedRxn)) {
+						double newA = cachedRxn->update_a();
+						this->system->update_A_tot(cachedRxn, oldA, newA);
 					}
 				}
 				continue;
 			}
 			if (refineMembershipChange &&
-					!rxn->shouldUpdateMembershipForChange(
+					!cachedRxn->shouldUpdateMembershipForChange(
 							m, membershipChange))
 				continue;
 			bool handledByCompactPool = false;
 			int partnerComponent = -1;
 			if (!compactPools.empty() &&
-					rxn->supportsCompactPartnerPoolUpdate() &&
-					rxn->getCompactPartnerPoolInfo(
+					cachedRxn->supportsCompactPartnerPoolUpdate() &&
+					cachedRxn->getCompactPartnerPoolInfo(
 						reactionPositions.at(r), partnerComponent)) {
-				CompactPartnerPool *pool = rxn->getCompactPartnerPool();
+				CompactPartnerPool *pool = cachedRxn->getCompactPartnerPool();
 				for (unsigned int p = 0; p < compactPools.size(); ++p) {
 					if (compactPools.at(p) == pool) {
 						handledByCompactPool = true;
@@ -2768,7 +2768,7 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 			}
 			if (handledByCompactPool)
 				continue;
-			refreshReactionMembership(rxn, r);
+			refreshReactionMembership(cachedRxn, r);
 		}
 		return;
 	}
@@ -2807,7 +2807,7 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 				unsigned int bit = compactMembershipTrailingZeroCount(candidates);
 				unsigned int r = static_cast<unsigned int>((wordIndex << 6) + bit);
 				candidates &= candidates - 1;
-				ReactionClass *rxn = reactions[r];
+				ReactionClass *candRxn = reactions[r];
 				std::uint64_t reactionBit = std::uint64_t(1) << bit;
 				bool contextCandidate =
 						(contextCandidateBits & reactionBit) != 0;
@@ -2823,21 +2823,21 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 					if (cachedDecisions != 0) {
 						if (!(*cachedDecisions)[r])
 							continue;
-					} else if (!rxn->shouldUpdateMembership(
+					} else if (!candRxn->shouldUpdateMembership(
 								m, firedReaction, directProduct))
 						continue;
 				}
 				if (refineMembershipChange &&
-						!rxn->shouldUpdateMembershipForChange(
+						!candRxn->shouldUpdateMembershipForChange(
 								m, membershipChange))
 					continue;
 				bool handledByCompactPool = false;
 				int partnerComponent = -1;
 				if (!compactPools.empty() &&
-						rxn->supportsCompactPartnerPoolUpdate() &&
-						rxn->getCompactPartnerPoolInfo(
+						candRxn->supportsCompactPartnerPoolUpdate() &&
+						candRxn->getCompactPartnerPoolInfo(
 							reactionPositions.at(r), partnerComponent)) {
-					CompactPartnerPool *pool = rxn->getCompactPartnerPool();
+					CompactPartnerPool *pool = candRxn->getCompactPartnerPool();
 					for (unsigned int p = 0; p < compactPools.size(); ++p) {
 						if (compactPools.at(p) == pool) {
 							handledByCompactPool = true;
@@ -2847,7 +2847,7 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 				}
 				if (handledByCompactPool)
 					continue;
-				refreshReactionMembership(rxn, r);
+				refreshReactionMembership(candRxn, r);
 			}
 		}
 		return;
@@ -2948,32 +2948,32 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 			if (r >= reactions.size()) continue;
 			if (memprof) { NFcore::memprofVisited++; mpVisits++; }
 
-			ReactionClass *rxn = reactions[r];
+			ReactionClass *candRxn = reactions[r];
 			if (isCandidate && candidateTraceEnabled())
 				cout << "#CAND " << name << " "
 				     << (firedReaction ? firedReaction->getName() : string("?"))
-				     << " " << rxn->getName() << endl;
+				     << " " << candRxn->getName() << endl;
 			/* Preserve any reaction-class-specific rejection semantics even though
 			 * BasicRxnClass returns true here. */
-			if (!rxn->shouldUpdateMembership(m, firedReaction, directProduct))
+			if (!candRxn->shouldUpdateMembership(m, firedReaction, directProduct))
 				continue;
-			bool useIndexedMembership = rxn->supportsDeferredMembershipUpdate();
+			bool useIndexedMembership = candRxn->supportsDeferredMembershipUpdate();
 			bool defer = this->system->isDeferringMembershipPropensityUpdates() &&
 					useIndexedMembership;
 			if (defer) {
-				double deferredOldA = rxn->get_a();
+				double deferredOldA = candRxn->get_a();
 				if (!isCandidate) {
 					/* This entry is present only because its rate can change without a
 					 * membership change.  Batch the rate refresh exactly as the full
 					 * loop does. */
-					this->system->deferMembershipPropensityUpdate(rxn, deferredOldA);
+					this->system->deferMembershipPropensityUpdate(candRxn, deferredOldA);
 					continue;
 				}
 				double tryT0 = memprof ? memprofNow() : 0.0;
 				bool changed = useIndexedMembership
-					? rxn->tryToAddAndReportChangeWithIndex(
+					? candRxn->tryToAddAndReportChangeWithIndex(
 						m, reactionPositions[r], r)
-					: rxn->tryToAddAndReportChange(
+					: candRxn->tryToAddAndReportChange(
 						m, reactionPositions[r]);
 				if (memprof) {
 					double dt = memprofNow() - tryT0;
@@ -2981,27 +2981,27 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 					NFcore::memprofTryCalls++; mpTries++;
 				}
 				if (changed)
-					this->system->deferMembershipPropensityUpdate(rxn, deferredOldA);
+					this->system->deferMembershipPropensityUpdate(candRxn, deferredOldA);
 				continue;
 			}
 
-			double oldA = rxn->get_a();
+			double oldA = candRxn->get_a();
 			if (isCandidate) {
 				double tryT0 = memprof ? memprofNow() : 0.0;
 				/* The MoleculeType-local registration index is already known here.
 				 * BasicRxnClass consumes it directly; other reaction classes inherit
 				 * the virtual fallback to their existing tryToAdd implementation. */
-				rxn->tryToAddWithIndex(m, reactionPositions[r], r);
+				candRxn->tryToAddWithIndex(m, reactionPositions[r], r);
 				if (memprof) {
 					double dt = memprofNow() - tryT0;
 					NFcore::memprofTryTime += dt; mpTryTime += dt;
 					NFcore::memprofTryCalls++; mpTries++;
 				}
 			}
-			if (this->system->holdFiringPropensityUpdate(rxn)) continue;
-			double newA = rxn->update_a();
+			if (this->system->holdFiringPropensityUpdate(candRxn)) continue;
+			double newA = candRxn->update_a();
 			if (memprof && newA != oldA) { NFcore::memprofChanged++; mpChanged++; }
-			this->system->update_A_tot(rxn, oldA, newA);
+			this->system->update_A_tot(candRxn, oldA, newA);
 		}
 		if (memprof) {
 			double dt = memprofNow() - memprofT0;
@@ -3015,7 +3015,7 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 	for( unsigned int r=0; r<reactions.size(); r++ )
 	{
 		if (memprof) { NFcore::memprofVisited++; mpVisits++; }
-		ReactionClass * rxn=reactions.at(r);
+		ReactionClass * curRxn=reactions.at(r);
 		if (useCompactPartnerPoolIndex &&
 				compactMembershipBitIsSet(*partnerCandidates, r)) {
 			if (!compactPartnerPoolChanged)
@@ -3024,13 +3024,13 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 			if (defer) {
 				if (compactPartnerPoolBatchScheduled)
 					continue;
-				double oldA = rxn->get_a();
-				this->system->deferMembershipPropensityUpdate(rxn, oldA);
+				double oldA = curRxn->get_a();
+				this->system->deferMembershipPropensityUpdate(curRxn, oldA);
 			} else {
-				double oldA = rxn->get_a();
-				if (!this->system->holdFiringPropensityUpdate(rxn)) {
-					double newA = rxn->update_a();
-					this->system->update_A_tot(rxn, oldA, newA);
+				double oldA = curRxn->get_a();
+				if (!this->system->holdFiringPropensityUpdate(curRxn)) {
+					double newA = curRxn->update_a();
+					this->system->update_A_tot(curRxn, oldA, newA);
 				}
 			}
 			continue;
@@ -3040,21 +3040,21 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 				if (!(*cachedDecisions)[r])
 					continue;
 				} else if (firedReaction != 0 &&
-						!rxn->shouldUpdateMembership(
+						!curRxn->shouldUpdateMembership(
 								m, firedReaction, directProduct))
 					continue;
 			}
 			if (refineMembershipChange &&
-					!rxn->shouldUpdateMembershipForChange(
+					!curRxn->shouldUpdateMembershipForChange(
 							m, membershipChange))
 				continue;
 			bool handledByCompactPool = false;
 		int partnerComponent = -1;
 		if (!compactPools.empty() &&
-				rxn->supportsCompactPartnerPoolUpdate() &&
-				rxn->getCompactPartnerPoolInfo(
+				curRxn->supportsCompactPartnerPoolUpdate() &&
+				curRxn->getCompactPartnerPoolInfo(
 					reactionPositions.at(r), partnerComponent)) {
-			CompactPartnerPool *pool = rxn->getCompactPartnerPool();
+			CompactPartnerPool *pool = curRxn->getCompactPartnerPool();
 			for (unsigned int p=0; p<compactPools.size(); p++) {
 				if (compactPools.at(p) == pool) {
 					handledByCompactPool = true;
@@ -3066,29 +3066,29 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 			continue;
 		if (!membershipCandidateMode && !NFcore::shadowOn() && !memprof) {
 			/* Filter off: unchanged BNG3 refresh path. */
-			refreshReactionMembership(rxn, r);
+			refreshReactionMembership(curRxn, r);
 			continue;
 		}
 		const bool isCandidate = !membershipCandidateMode ||
 			isPreparedMembershipCandidate(r);
 		if (membershipFilter && !isCandidate &&
-				rxn->propensityDependsOnlyOnMembership())
+				curRxn->propensityDependsOnlyOnMembership())
 			continue;
 		bool defer = this->system->isDeferringMembershipPropensityUpdates() &&
-			rxn->supportsDeferredMembershipUpdate();
+			curRxn->supportsDeferredMembershipUpdate();
 		if (defer) {
-			double oldA = rxn->get_a();
+			double oldA = curRxn->get_a();
 			if (membershipFilter && !isCandidate) {
 				/* A non-candidate cannot change this molecule's role-local
 				 * membership, but a functional propensity may still depend on
 				 * observables/functions changed elsewhere in the event.  Only
 				 * suppress the deferred rate refresh when its semantics are
 				 * membership-only. */
-				if (!rxn->propensityDependsOnlyOnMembership())
-					this->system->deferMembershipPropensityUpdate(rxn, oldA);
+				if (!curRxn->propensityDependsOnlyOnMembership())
+					this->system->deferMembershipPropensityUpdate(curRxn, oldA);
 				continue;
 			}
-			bool changed = rxn->tryToAddAndReportChangeWithIndex(
+			bool changed = curRxn->tryToAddAndReportChangeWithIndex(
 					m, reactionPositions.at(r), r);
 			if (membershipDiff && !isCandidate && changed) {
 				cerr << "MEMFILTER DIFFERENTIAL MISS: event="
@@ -3097,14 +3097,14 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 				     << " molecule=" << m->getUniqueID()
 				     << " type=" << name << " local=" << r
 				     << " role=" << reactionPositions.at(r)
-				     << " target=" << rxn->getName() << endl;
+				     << " target=" << curRxn->getName() << endl;
 				abort();
 			}
 			if (changed)
-				this->system->deferMembershipPropensityUpdate(rxn, oldA);
+				this->system->deferMembershipPropensityUpdate(curRxn, oldA);
 			continue;
 		}
-		double oldA = rxn->get_a();
+		double oldA = curRxn->get_a();
 		/* Role-local exact membership comparison.  listMatchIds() only
 		 * inspects reactant list 0 and therefore misses changes in another
 		 * role of a multi-reactant rule (e.g. the second ribosome in a
@@ -3118,11 +3118,11 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 			diffBefore = m->getRxnListMappingSet(r);
 		if (!membershipFilter || isCandidate) {
 			double tryT0 = memprof ? memprofNow() : 0.0;
-			if (rxn->usesIncrementalMembership())
-				rxn->tryToAddWithIndex(
+			if (curRxn->usesIncrementalMembership())
+				curRxn->tryToAddWithIndex(
 						m, reactionPositions.at(r), r);
 			else
-				rxn->tryToAdd(m, reactionPositions.at(r));
+				curRxn->tryToAdd(m, reactionPositions.at(r));
 			if (memprof) {
 				double dt = memprofNow() - tryT0;
 				NFcore::memprofTryTime += dt; mpTryTime += dt;
@@ -3138,21 +3138,21 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 				     << " molecule=" << m->getUniqueID()
 				     << " type=" << name << " local=" << r
 				     << " role=" << reactionPositions.at(r)
-				     << " target=" << rxn->getName() << endl;
+				     << " target=" << curRxn->getName() << endl;
 				abort();
 			}
 		}
-		if (this->system->holdFiringPropensityUpdate(rxn)) continue;
-		double newA = rxn->update_a();
+		if (this->system->holdFiringPropensityUpdate(curRxn)) continue;
+		double newA = curRxn->update_a();
 		if (membershipDiff && !isCandidate &&
-				rxn->propensityDependsOnlyOnMembership() && newA != oldA) {
+				curRxn->propensityDependsOnlyOnMembership() && newA != oldA) {
 			cerr << "MEMFILTER PROPENSITY PREDICATE MISS: event="
 			     << NFcore::shadowEvent << " fired="
 			     << (firedReaction ? firedReaction->getName() : string("?"))
 			     << " molecule=" << m->getUniqueID()
 			     << " type=" << name << " local=" << r
 			     << " role=" << reactionPositions.at(r)
-			     << " target=" << rxn->getName()
+			     << " target=" << curRxn->getName()
 			     << " oldA=" << oldA << " newA=" << newA << endl;
 			abort();
 		}
@@ -3164,11 +3164,11 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 				     << " " << this->name
 				     << " " << r
 				     << " " << reactionPositions.at(r)
-				     << " " << rxn->getRxnId()
-				     << " " << rxn->getName() << endl;
+				     << " " << curRxn->getRxnId()
+				     << " " << curRxn->getName() << endl;
 		}
 		if (memprof && newA != oldA) { NFcore::memprofChanged++; mpChanged++; }
-		this->system->update_A_tot(rxn,oldA,newA);
+		this->system->update_A_tot(curRxn,oldA,newA);
   	}
 	if (memprof) {
 		double dt = memprofNow() - memprofT0;
@@ -3252,9 +3252,9 @@ void MoleculeType::updateConnectedRxnMembership(
 }
 
 
-int MoleculeType::getRxnIndex(ReactionClass * rxn, int rxnPosition)
+int MoleculeType::getRxnIndex(ReactionClass * targetRxn, int rxnPosition)
 {
-	return system->getRxnIndex(rxn->getRxnId(),rxnPosition);
+	return system->getRxnIndex(targetRxn->getRxnId(),rxnPosition);
 }
 
 
@@ -3297,8 +3297,8 @@ void MoleculeType::removeFromRxns(Molecule * m)
 			compactPoolScaleList.begin();
 			scaleIt != compactPoolScaleList.end(); ++scaleIt) {
 		unsigned int r = *scaleIt;
-		ReactionClass *rxn = reactions.at(r);
-		CompactPartnerPool *pool = rxn->getCompactPartnerPool();
+		ReactionClass *scaleRxn = reactions.at(r);
+		CompactPartnerPool *pool = scaleRxn->getCompactPartnerPool();
 		if (pool == 0 || !pool->supportsBatchUpdate())
 			continue;
 		bool allReactionsSupportScale = true;
@@ -3324,7 +3324,7 @@ void MoleculeType::removeFromRxns(Molecule * m)
 			continue;
 		compactPools.push_back(pool);
 		compactPoolOldSizes.push_back(pool->size());
-		rxn->remove(m, reactionPositions.at(r));
+		scaleRxn->remove(m, reactionPositions.at(r));
 		compactPoolChanged.push_back(pool->size() != compactPoolOldSizes.back());
 	}
 	for (unsigned int p=0; p<compactPools.size(); p++) {
@@ -3337,14 +3337,14 @@ void MoleculeType::removeFromRxns(Molecule * m)
 	int r=0;
 	for(rxnIter = reactions.begin(); rxnIter != reactions.end(); rxnIter++, r++ )
 	{
-		ReactionClass *rxn = *rxnIter;
+		ReactionClass *curRxn = *rxnIter;
 		bool handledByCompactPool = false;
 		int partnerComponent = -1;
 		if (!compactPools.empty() &&
-			rxn->supportsCompactPartnerPoolUpdate() &&
-			rxn->getCompactPartnerPoolInfo(
+			curRxn->supportsCompactPartnerPoolUpdate() &&
+			curRxn->getCompactPartnerPoolInfo(
 				reactionPositions.at(r), partnerComponent)) {
-			CompactPartnerPool *pool = rxn->getCompactPartnerPool();
+			CompactPartnerPool *pool = curRxn->getCompactPartnerPool();
 			for (unsigned int p=0; p<compactPools.size(); p++) {
 				if (compactPools.at(p) == pool) {
 					handledByCompactPool = true;
