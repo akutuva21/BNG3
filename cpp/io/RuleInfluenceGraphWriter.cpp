@@ -2,86 +2,93 @@
 #include "engine/NetworkGenerator.hpp"
 #include "io/JsonUtils.hpp"
 
-#include <sstream>
+#include <algorithm>
+#include <limits>
+#include <unordered_map>
 
 namespace bng::io {
-
-namespace {
-std::string escapeGmlString(const std::string& text) {
-    std::string out;
-    out.reserve(text.size());
-    for (unsigned char c : text) {
-        if (c == '"') {
-            out += "&quot;";
-        } else if (c == '&') {
-            out += "&amp;";
-        } else if (c == '\r' || c == '\n' || c == '\0') {
-            out.push_back(' ');
-        } else {
-            out.push_back(static_cast<char>(c));
-        }
-    }
-    return out;
-}
-} // namespace
 
 RuleInfluenceGraphWriter::RuleInfluenceGraph RuleInfluenceGraphWriter::build(
     const engine::GeneratedNetwork& network) {
 
     RuleInfluenceGraph graph;
+    const auto& rxns = network.reactions.all();
+    const std::size_t nSpecies = network.species.size();
 
-    // Collect unique rule names, mapping rule name -> index
-    std::map<std::string, std::size_t> ruleNameToIndex;
-    for (const auto& rxn : network.reactions.all()) {
+    // Single pass: map unique rule names -> index and collect produced/consumed species.
+    std::unordered_map<std::string, std::size_t> ruleNameToIndex;
+    ruleNameToIndex.reserve(rxns.size());
+    std::vector<std::vector<std::size_t>> ruleProduces;
+    std::vector<std::vector<std::size_t>> speciesConsumers(nSpecies);
+
+    for (const auto& rxn : rxns) {
         const std::string& ruleName = rxn.getOriginRuleName();
-        std::string name = ruleName.empty() ? rxn.getLabel() : ruleName;
-        if (ruleNameToIndex.find(name) == ruleNameToIndex.end()) {
-            ruleNameToIndex[name] = graph.ruleNames.size();
+        const std::string& name = ruleName.empty() ? rxn.getLabel() : ruleName;
+        auto [it, inserted] = ruleNameToIndex.try_emplace(name, graph.ruleNames.size());
+        if (inserted) {
             graph.ruleNames.push_back(name);
+            ruleProduces.emplace_back();
         }
-    }
-
-    // For each rule, compute which species it produces and which it consumes.
-    // A rule "consumes" a species if that species appears as a reactant.
-    // A rule "produces" a species if that species appears as a product.
-    std::map<std::size_t, std::set<std::size_t>> ruleProduces;  // ruleIdx -> set of species indices
-    std::map<std::size_t, std::set<std::size_t>> ruleConsumes;  // ruleIdx -> set of species indices
-
-    for (const auto& rxn : network.reactions.all()) {
-        const std::string& ruleName = rxn.getOriginRuleName();
-        std::string name = ruleName.empty() ? rxn.getLabel() : ruleName;
-        std::size_t ruleIdx = ruleNameToIndex[name];
+        const std::size_t ruleIdx = it->second;
 
         for (const auto idx : rxn.getReactants()) {
-            ruleConsumes[ruleIdx].insert(idx);
+            if (idx < nSpecies) {
+                speciesConsumers[idx].push_back(ruleIdx);
+            }
         }
+        auto& prod = ruleProduces[ruleIdx];
         for (const auto idx : rxn.getProducts()) {
-            ruleProduces[ruleIdx].insert(idx);
+            if (idx < nSpecies) {
+                prod.push_back(idx);
+            }
         }
     }
 
-    // Build influence edges: rule A -> rule B if A produces a species that B consumes.
-    // Track which species mediates the influence (pick the first one for labeling).
-    std::set<std::pair<std::size_t, std::size_t>> seenEdges;
+    const std::size_t numRules = graph.ruleNames.size();
+    for (auto& prod : ruleProduces) {
+        std::sort(prod.begin(), prod.end());
+        prod.erase(std::unique(prod.begin(), prod.end()), prod.end());
+    }
+    for (auto& cons : speciesConsumers) {
+        std::sort(cons.begin(), cons.end());
+        cons.erase(std::unique(cons.begin(), cons.end()), cons.end());
+    }
 
-    for (const auto& [ruleA, producedSpecies] : ruleProduces) {
-        for (const auto& [ruleB, consumedSpecies] : ruleConsumes) {
-            if (ruleA == ruleB) continue;
+    // Build influence edges in exact (ruleA asc, ruleB asc) order with the lowest
+    // mediating species index, matching the prior std::set iteration order.
+    constexpr std::size_t kNoSpec = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> mediatingSpec(numRules, kNoSpec);
+    std::vector<std::size_t> touchedB;
+    touchedB.reserve(numRules);
+    std::vector<std::string> speciesStrCache(nSpecies);
 
-            for (const auto specIdx : producedSpecies) {
-                if (consumedSpecies.count(specIdx)) {
-                    auto key = std::make_pair(ruleA, ruleB);
-                    if (seenEdges.insert(key).second) {
-                        RuleInfluenceGraph::InfluenceEdge edge;
-                        edge.sourceRule = ruleA;
-                        edge.targetRule = ruleB;
-                        edge.mediatingSpecies =
-                            network.species.get(specIdx).getSpeciesGraph().toString();
-                        graph.edges.push_back(std::move(edge));
-                    }
-                    break;  // one mediating species is enough for the edge
+    for (std::size_t ruleA = 0; ruleA < numRules; ++ruleA) {
+        const auto& produced = ruleProduces[ruleA];
+        if (produced.empty()) continue;
+        touchedB.clear();
+        for (const std::size_t specIdx : produced) {
+            for (const std::size_t ruleB : speciesConsumers[specIdx]) {
+                if (ruleB == ruleA) continue;
+                if (mediatingSpec[ruleB] == kNoSpec) {
+                    mediatingSpec[ruleB] = specIdx;
+                    touchedB.push_back(ruleB);
                 }
             }
+        }
+        if (touchedB.empty()) continue;
+        std::sort(touchedB.begin(), touchedB.end());
+        for (const std::size_t ruleB : touchedB) {
+            const std::size_t specIdx = mediatingSpec[ruleB];
+            mediatingSpec[ruleB] = kNoSpec;
+            if (speciesStrCache[specIdx].empty()) {
+                speciesStrCache[specIdx] =
+                    network.species.get(specIdx).getSpeciesGraph().toString();
+            }
+            RuleInfluenceGraph::InfluenceEdge edge;
+            edge.sourceRule = ruleA;
+            edge.targetRule = ruleB;
+            edge.mediatingSpecies = speciesStrCache[specIdx];
+            graph.edges.push_back(std::move(edge));
         }
     }
 
@@ -89,75 +96,71 @@ RuleInfluenceGraphWriter::RuleInfluenceGraph RuleInfluenceGraphWriter::build(
 }
 
 std::string RuleInfluenceGraphWriter::toGML(const RuleInfluenceGraph& graph) {
-    std::ostringstream gml;
-
-    gml << "graph [\n";
-    gml << "  directed 1\n";
+    std::string gml;
+    gml.reserve(64 + graph.ruleNames.size() * 140 + graph.edges.size() * 150);
+    gml.append("graph [\n  directed 1\n");
 
     // Rule nodes
     for (std::size_t i = 0; i < graph.ruleNames.size(); ++i) {
-        gml << "  node [\n";
-        gml << "    id " << i << "\n";
-        gml << "    label \"" << escapeGmlString(graph.ruleNames[i]) << "\"\n";
-        gml << "    type \"rule\"\n";
-        gml << "    graphics [\n";
-        gml << "      type \"roundrectangle\"\n";
-        gml << "      fill \"#FFCC00\"\n";
-        gml << "    ]\n";
-        gml << "  ]\n";
+        gml.append("  node [\n    id ");
+        detail::appendInt(gml, i);
+        gml.append("\n    label \"");
+        detail::appendGmlEscaped(gml, graph.ruleNames[i]);
+        gml.append("\"\n    type \"rule\"\n    graphics [\n      type \"roundrectangle\"\n      fill \"#FFCC00\"\n    ]\n  ]\n");
     }
 
     // Influence edges
     for (const auto& edge : graph.edges) {
-        gml << "  edge [\n";
-        gml << "    source " << edge.sourceRule << "\n";
-        gml << "    target " << edge.targetRule << "\n";
-        gml << "    label \"" << escapeGmlString(edge.mediatingSpecies) << "\"\n";
-        gml << "    graphics [\n";
-        gml << "      fill \"#6666CC\"\n";
-        gml << "      targetArrow \"standard\"\n";
-        gml << "    ]\n";
-        gml << "  ]\n";
+        gml.append("  edge [\n    source ");
+        detail::appendInt(gml, edge.sourceRule);
+        gml.append("\n    target ");
+        detail::appendInt(gml, edge.targetRule);
+        gml.append("\n    label \"");
+        detail::appendGmlEscaped(gml, edge.mediatingSpecies);
+        gml.append("\"\n    graphics [\n      fill \"#6666CC\"\n      targetArrow \"standard\"\n    ]\n  ]\n");
     }
 
-    gml << "]\n";
-    return gml.str();
+    gml.append("]\n");
+    return gml;
 }
 
 std::string RuleInfluenceGraphWriter::toJSON(const RuleInfluenceGraph& graph) {
-    using detail::escapeJsonString;
-    std::ostringstream json;
-    json << "{\n";
-    json << "  \"directed\": true,\n";
-
-    json << "  \"ruleNames\": [";
+    std::string json;
+    json.reserve(128 + graph.ruleNames.size() * 72 + graph.edges.size() * 112);
+    json.append("{\n  \"directed\": true,\n  \"ruleNames\": [");
     for (std::size_t i = 0; i < graph.ruleNames.size(); ++i) {
-        if (i > 0) json << ", ";
-        json << "\"" << escapeJsonString(graph.ruleNames[i]) << "\"";
+        if (i > 0) json.append(", ", 2);
+        json.push_back('"');
+        detail::appendJsonEscaped(json, graph.ruleNames[i]);
+        json.push_back('"');
     }
-    json << "],\n";
-
-    json << "  \"nodes\": [\n";
+    json.append("],\n  \"nodes\": [\n");
     for (std::size_t i = 0; i < graph.ruleNames.size(); ++i) {
-        if (i > 0) json << ",\n";
-        json << "    {\"id\": " << i << ", \"label\": \""
-             << escapeJsonString(graph.ruleNames[i]) << "\", \"type\": \"rule\"}";
+        if (i > 0) json.append(",\n", 2);
+        json.append("    {\"id\": ");
+        detail::appendInt(json, i);
+        json.append(", \"label\": \"");
+        detail::appendJsonEscaped(json, graph.ruleNames[i]);
+        json.append("\", \"type\": \"rule\"}");
     }
-    json << "\n  ],\n";
-
-    json << "  \"edges\": [\n";
+    json.append("\n  ],\n  \"edges\": [\n");
     for (std::size_t i = 0; i < graph.edges.size(); ++i) {
         const auto& edge = graph.edges[i];
-        if (i > 0) json << ",\n";
-        json << "    {\"source\": " << edge.sourceRule
-             << ", \"target\": " << edge.targetRule
-             << ", \"sourceRule\": " << edge.sourceRule
-             << ", \"targetRule\": " << edge.targetRule
-             << ", \"mediatingSpecies\": \"" << escapeJsonString(edge.mediatingSpecies) << "\"}";
+        if (i > 0) json.append(",\n", 2);
+        json.append("    {\"source\": ");
+        detail::appendInt(json, edge.sourceRule);
+        json.append(", \"target\": ");
+        detail::appendInt(json, edge.targetRule);
+        json.append(", \"sourceRule\": ");
+        detail::appendInt(json, edge.sourceRule);
+        json.append(", \"targetRule\": ");
+        detail::appendInt(json, edge.targetRule);
+        json.append(", \"mediatingSpecies\": \"");
+        detail::appendJsonEscaped(json, edge.mediatingSpecies);
+        json.append("\"}");
     }
-    json << "\n  ]\n";
-    json << "}\n";
-    return json.str();
+    json.append("\n  ]\n}\n");
+    return json;
 }
 
 } // namespace bng::io

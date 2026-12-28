@@ -79,23 +79,6 @@ void collectMutationContacts(const compile::CompiledRuleDirection& direction,
     }
 }
 
-std::string escapeGmlString(const std::string& text) {
-    std::string out;
-    out.reserve(text.size());
-    for (unsigned char c : text) {
-        if (c == '"') {
-            out += "&quot;";
-        } else if (c == '&') {
-            out += "&amp;";
-        } else if (c == '\r' || c == '\n' || c == '\0') {
-            out.push_back(' ');
-        } else {
-            out.push_back(static_cast<char>(c));
-        }
-    }
-    return out;
-}
-
 std::string escapeDotString(const std::string& text) {
     std::string out;
     out.reserve(text.size());
@@ -217,62 +200,88 @@ ContactMapWriter::ContactMap ContactMapWriter::buildContactMap(const ast::Model&
 }
 
 std::string ContactMapWriter::toGML(const ContactMap& contactMap) {
-    std::ostringstream gml;
-
-    gml << "graph [\n";
-    gml << "  directed 0\n";
+    std::string gml;
+    gml.reserve(64 + contactMap.moleculeTypes.size() * 64 + contactMap.edges.size() * 80);
+    gml.append("graph [\n  directed 0\n");
 
     // Write nodes
     int nodeId = 0;
     std::map<std::string, int> nodeIds;
     for (const auto& molType : contactMap.moleculeTypes) {
-        gml << "  node [\n";
-        gml << "    id " << nodeId << "\n";
-        gml << "    label \"" << escapeGmlString(molType) << "\"\n";
-        gml << "  ]\n";
+        gml.append("  node [\n    id ");
+        detail::appendInt(gml, nodeId);
+        gml.append("\n    label \"");
+        detail::appendGmlEscaped(gml, molType);
+        gml.append("\"\n  ]\n");
         nodeIds[molType] = nodeId++;
     }
 
     // Write edges
     for (const auto& edge : contactMap.edges) {
-        gml << "  edge [\n";
-        gml << "    source " << nodeIds[edge.mol1] << "\n";
-        gml << "    target " << nodeIds[edge.mol2] << "\n";
-        gml << "    label \"" << escapeGmlString(edge.comp1) << "--" << escapeGmlString(edge.comp2) << "\"\n";
-        gml << "  ]\n";
+        gml.append("  edge [\n    source ");
+        detail::appendInt(gml, nodeIds[edge.mol1]);
+        gml.append("\n    target ");
+        detail::appendInt(gml, nodeIds[edge.mol2]);
+        gml.append("\n    label \"");
+        detail::appendGmlEscaped(gml, edge.comp1);
+        gml.append("--", 2);
+        detail::appendGmlEscaped(gml, edge.comp2);
+        gml.append("\"\n  ]\n");
     }
 
-    gml << "]\n";
-    return gml.str();
+    gml.append("]\n");
+    return gml;
 }
 
 std::string ContactMapWriter::toDOT(const ContactMap& contactMap) {
-    std::ostringstream dot;
-
-    dot << "graph ContactMap {\n";
-    dot << "  node [shape=box];\n\n";
+    std::string dot;
+    dot.reserve(64 + contactMap.moleculeTypes.size() * 32 + contactMap.edges.size() * 64);
+    dot.append("graph ContactMap {\n  node [shape=box];\n\n");
 
     // Write nodes
     for (const auto& molType : contactMap.moleculeTypes) {
-        dot << "  \"" << escapeDotString(molType) << "\";\n";
+        dot.append("  \"");
+        dot.append(escapeDotString(molType));
+        dot.append("\";\n");
     }
 
-    dot << "\n";
+    dot.push_back('\n');
 
     // Write edges
     for (const auto& edge : contactMap.edges) {
-        dot << "  \"" << escapeDotString(edge.mol1) << "\" -- \"" << escapeDotString(edge.mol2)
-            << "\" [label=\"" << escapeDotString(edge.comp1) << "--" << escapeDotString(edge.comp2) << "\"];\n";
+        dot.append("  \"");
+        dot.append(escapeDotString(edge.mol1));
+        dot.append("\" -- \"");
+        dot.append(escapeDotString(edge.mol2));
+        dot.append("\" [label=\"");
+        dot.append(escapeDotString(edge.comp1));
+        dot.append("--", 2);
+        dot.append(escapeDotString(edge.comp2));
+        dot.append("\"];\n");
     }
 
-    dot << "}\n";
-    return dot.str();
+    dot.append("}\n");
+    return dot;
 }
 
 std::string ContactMapWriter::toJSON(const ContactMap& contactMap) {
-    using detail::escapeJsonString;
-    std::ostringstream json;
-    json << "{\n";
+    // Fallback if moleculeDetails wasn't populated manually
+    std::vector<MoleculeTypeInfo> fallbackDetails;
+    const std::vector<MoleculeTypeInfo>& details =
+        (!contactMap.moleculeDetails.empty() || contactMap.moleculeTypes.empty())
+            ? contactMap.moleculeDetails
+            : [&]() -> const std::vector<MoleculeTypeInfo>& {
+                  fallbackDetails.reserve(contactMap.moleculeTypes.size());
+                  for (const auto& name : contactMap.moleculeTypes) {
+                      fallbackDetails.push_back(MoleculeTypeInfo{name, {}, {}});
+                  }
+                  return fallbackDetails;
+              }();
+
+    std::string json;
+    json.reserve(256 + details.size() * 256 + contactMap.edges.size() * 200 +
+                 contactMap.ruleNames.size() * 24);
+    json.append("{\n");
 
     // Collect compartments
     std::set<std::string> compartments;
@@ -286,24 +295,18 @@ std::string ContactMapWriter::toJSON(const ContactMap& contactMap) {
     std::map<std::string, std::string> molNodeIds;
     bool firstNode = true;
     auto emitComma = [&](bool& first) {
-        if (!first) json << ",\n";
+        if (!first) json.append(",\n", 2);
         first = false;
     };
 
-    json << "  \"nodes\": [\n";
+    json.append("  \"nodes\": [\n");
     for (const auto& compName : compartments) {
         emitComma(firstNode);
-        json << "    {\"id\": \"compartment_" << escapeJsonString(compName)
-             << "\", \"label\": \"" << escapeJsonString(compName)
-             << "\", \"type\": \"compartment\", \"isGroup\": true}";
-    }
-
-    // Fallback if moleculeDetails wasn't populated manually
-    std::vector<MoleculeTypeInfo> details = contactMap.moleculeDetails;
-    if (details.empty() && !contactMap.moleculeTypes.empty()) {
-        for (const auto& name : contactMap.moleculeTypes) {
-            details.push_back(MoleculeTypeInfo{name, {}, {}});
-        }
+        json.append("    {\"id\": \"compartment_");
+        detail::appendJsonEscaped(json, compName);
+        json.append("\", \"label\": \"");
+        detail::appendJsonEscaped(json, compName);
+        json.append("\", \"type\": \"compartment\", \"isGroup\": true}");
     }
 
     for (std::size_t mi = 0; mi < details.size(); ++mi) {
@@ -311,37 +314,49 @@ std::string ContactMapWriter::toJSON(const ContactMap& contactMap) {
         const std::string molId = std::to_string(mi);
         molNodeIds[mol.name] = molId;
         emitComma(firstNode);
-        json << "    {\"id\": \"" << molId
-             << "\", \"label\": \"" << escapeJsonString(mol.name)
-             << "\", \"type\": \"molecule\", \"isGroup\": "
-             << (mol.components.empty() ? "false" : "true");
+        json.append("    {\"id\": \"");
+        json.append(molId);
+        json.append("\", \"label\": \"");
+        detail::appendJsonEscaped(json, mol.name);
+        json.append("\", \"type\": \"molecule\", \"isGroup\": ");
+        json.append(mol.components.empty() ? "false" : "true");
         if (!mol.compartment.empty()) {
-            json << ", \"parent\": \"compartment_" << escapeJsonString(mol.compartment) << "\"";
+            json.append(", \"parent\": \"compartment_");
+            detail::appendJsonEscaped(json, mol.compartment);
+            json.push_back('"');
         }
-        json << "}";
+        json.push_back('}');
 
         for (std::size_t ci = 0; ci < mol.components.size(); ++ci) {
             const auto& comp = mol.components[ci];
             const std::string compId = molId + "." + std::to_string(ci);
             compNodeIds[{mol.name, comp.name}] = compId;
             emitComma(firstNode);
-            json << "    {\"id\": \"" << compId
-                 << "\", \"label\": \"" << escapeJsonString(comp.name)
-                 << "\", \"type\": \"component\", \"parent\": \"" << molId
-                 << "\", \"isGroup\": " << (comp.states.empty() ? "false" : "true") << "}";
+            json.append("    {\"id\": \"");
+            json.append(compId);
+            json.append("\", \"label\": \"");
+            detail::appendJsonEscaped(json, comp.name);
+            json.append("\", \"type\": \"component\", \"parent\": \"");
+            json.append(molId);
+            json.append("\", \"isGroup\": ");
+            json.append(comp.states.empty() ? "false" : "true");
+            json.push_back('}');
 
             for (std::size_t si = 0; si < comp.states.size(); ++si) {
-                const std::string stateId = compId + "." + std::to_string(si);
                 emitComma(firstNode);
-                json << "    {\"id\": \"" << stateId
-                     << "\", \"label\": \"" << escapeJsonString(comp.states[si])
-                     << "\", \"type\": \"state\", \"parent\": \"" << compId << "\"}";
+                json.append("    {\"id\": \"");
+                json.append(compId);
+                json.push_back('.');
+                detail::appendInt(json, si);
+                json.append("\", \"label\": \"");
+                detail::appendJsonEscaped(json, comp.states[si]);
+                json.append("\", \"type\": \"state\", \"parent\": \"");
+                json.append(compId);
+                json.append("\"}");
             }
         }
     }
-    json << "\n  ],\n";
-
-    json << "  \"edges\": [\n";
+    json.append("\n  ],\n  \"edges\": [\n");
     for (std::size_t ei = 0; ei < contactMap.edges.size(); ++ei) {
         const auto& edge = contactMap.edges[ei];
         auto it1 = compNodeIds.find({edge.mol1, edge.comp1});
@@ -350,62 +365,77 @@ std::string ContactMapWriter::toJSON(const ContactMap& contactMap) {
             : (molNodeIds.count(edge.mol1) ? molNodeIds[edge.mol1] : edge.mol1 + "_" + edge.comp1);
         const std::string toId = (it2 != compNodeIds.end()) ? it2->second
             : (molNodeIds.count(edge.mol2) ? molNodeIds[edge.mol2] : edge.mol2 + "_" + edge.comp2);
-        if (ei > 0) json << ",\n";
-        json << "    {\"from\": \"" << escapeJsonString(fromId)
-             << "\", \"to\": \"" << escapeJsonString(toId)
-             << "\", \"mol1\": \"" << escapeJsonString(edge.mol1)
-             << "\", \"comp1\": \"" << escapeJsonString(edge.comp1)
-             << "\", \"mol2\": \"" << escapeJsonString(edge.mol2)
-             << "\", \"comp2\": \"" << escapeJsonString(edge.comp2)
-             << "\", \"interactionType\": \"binding\""
-             << ", \"componentPair\": [\"" << escapeJsonString(edge.comp1)
-             << "\", \"" << escapeJsonString(edge.comp2) << "\"]"
-             << ", \"ruleIds\": [";
+        if (ei > 0) json.append(",\n", 2);
+        json.append("    {\"from\": \"");
+        detail::appendJsonEscaped(json, fromId);
+        json.append("\", \"to\": \"");
+        detail::appendJsonEscaped(json, toId);
+        json.append("\", \"mol1\": \"");
+        detail::appendJsonEscaped(json, edge.mol1);
+        json.append("\", \"comp1\": \"");
+        detail::appendJsonEscaped(json, edge.comp1);
+        json.append("\", \"mol2\": \"");
+        detail::appendJsonEscaped(json, edge.mol2);
+        json.append("\", \"comp2\": \"");
+        detail::appendJsonEscaped(json, edge.comp2);
+        json.append("\", \"interactionType\": \"binding\", \"componentPair\": [\"");
+        detail::appendJsonEscaped(json, edge.comp1);
+        json.append("\", \"");
+        detail::appendJsonEscaped(json, edge.comp2);
+        json.append("\"], \"ruleIds\": [");
         for (std::size_t ri = 0; ri < edge.ruleNames.size(); ++ri) {
-            if (ri > 0) json << ", ";
-            json << "\"" << escapeJsonString(edge.ruleNames[ri]) << "\"";
+            if (ri > 0) json.append(", ", 2);
+            json.push_back('"');
+            detail::appendJsonEscaped(json, edge.ruleNames[ri]);
+            json.push_back('"');
         }
-        json << "], \"ruleLabels\": [";
+        json.append("], \"ruleLabels\": [");
         for (std::size_t ri = 0; ri < edge.ruleNames.size(); ++ri) {
-            if (ri > 0) json << ", ";
-            json << "\"" << escapeJsonString(edge.ruleNames[ri]) << "\"";
+            if (ri > 0) json.append(", ", 2);
+            json.push_back('"');
+            detail::appendJsonEscaped(json, edge.ruleNames[ri]);
+            json.push_back('"');
         }
-        json << "]}";
+        json.append("]}");
     }
-    json << "\n  ],\n";
-
-    json << "  \"moleculeTypes\": [\n";
+    json.append("\n  ],\n  \"moleculeTypes\": [\n");
     for (std::size_t mi = 0; mi < details.size(); ++mi) {
         const auto& mol = details[mi];
-        if (mi > 0) json << ",\n";
-        json << "    {\"name\": \"" << escapeJsonString(mol.name) << "\"";
+        if (mi > 0) json.append(",\n", 2);
+        json.append("    {\"name\": \"");
+        detail::appendJsonEscaped(json, mol.name);
+        json.push_back('"');
         if (!mol.compartment.empty()) {
-            json << ", \"compartment\": \"" << escapeJsonString(mol.compartment) << "\"";
+            json.append(", \"compartment\": \"");
+            detail::appendJsonEscaped(json, mol.compartment);
+            json.push_back('"');
         }
-        json << ", \"components\": [";
+        json.append(", \"components\": [");
         for (std::size_t ci = 0; ci < mol.components.size(); ++ci) {
             const auto& comp = mol.components[ci];
-            if (ci > 0) json << ", ";
-            json << "{\"name\": \"" << escapeJsonString(comp.name) << "\", \"states\": [";
+            if (ci > 0) json.append(", ", 2);
+            json.append("{\"name\": \"");
+            detail::appendJsonEscaped(json, comp.name);
+            json.append("\", \"states\": [");
             for (std::size_t si = 0; si < comp.states.size(); ++si) {
-                if (si > 0) json << ", ";
-                json << "\"" << escapeJsonString(comp.states[si]) << "\"";
+                if (si > 0) json.append(", ", 2);
+                json.push_back('"');
+                detail::appendJsonEscaped(json, comp.states[si]);
+                json.push_back('"');
             }
-            json << "]}";
+            json.append("]}");
         }
-        json << "]}";
+        json.append("]}");
     }
-    json << "\n  ],\n";
-
-    json << "  \"rules\": [";
+    json.append("\n  ],\n  \"rules\": [");
     for (std::size_t ri = 0; ri < contactMap.ruleNames.size(); ++ri) {
-        if (ri > 0) json << ", ";
-        json << "\"" << escapeJsonString(contactMap.ruleNames[ri]) << "\"";
+        if (ri > 0) json.append(", ", 2);
+        json.push_back('"');
+        detail::appendJsonEscaped(json, contactMap.ruleNames[ri]);
+        json.push_back('"');
     }
-    json << "]\n";
-
-    json << "}\n";
-    return json.str();
+    json.append("]\n}\n");
+    return json;
 }
 
 std::string escapeGmlString(const std::string& text) {
