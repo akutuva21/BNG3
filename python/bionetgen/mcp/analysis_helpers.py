@@ -1880,6 +1880,28 @@ end model"""
     }
 
 
+def _remove_block_entry(lines: list[str], block: str, entry: str) -> bool:
+    in_block = False
+    for i, line in enumerate(lines):
+        text = line.partition("#")[0].strip()
+        marker = " ".join(text.lower().split())
+        if marker == f"begin {block}":
+            in_block = True
+        elif marker == f"end {block}":
+            in_block = False
+        elif in_block and re.match(entry, text):
+            end = i + 1
+            while (
+                end < len(lines)
+                and "#" not in lines[end - 1]
+                and lines[end - 1].rstrip().endswith("\\")
+            ):
+                end += 1
+            del lines[i:end]
+            return True
+    return False
+
+
 def edit_model_impl(
     code: str, operations: Sequence[Mapping[str, Any]]
 ) -> Dict[str, Any]:
@@ -1891,27 +1913,6 @@ def edit_model_impl(
         for i, ln in enumerate(lines):
             if any(ln.strip().lower() == f"end {bn}" for bn in block_names):
                 lines.insert(i, f"  {new_line}")
-                return True
-        return False
-
-    def remove_in_block(block: str, entry: str) -> bool:
-        in_block = False
-        for i, line in enumerate(lines):
-            text = line.partition("#")[0].strip()
-            marker = " ".join(text.lower().split())
-            if marker == f"begin {block}":
-                in_block = True
-            elif marker == f"end {block}":
-                in_block = False
-            elif in_block and re.match(entry, text):
-                end = i + 1
-                while (
-                    end < len(lines)
-                    and "#" not in lines[end - 1]
-                    and lines[end - 1].rstrip().endswith("\\")
-                ):
-                    end += 1
-                del lines[i:end]
                 return True
         return False
 
@@ -1957,8 +1958,8 @@ def edit_model_impl(
                 applied.append(op)
         elif act == "remove_observable":
             name = re.escape(str(op["name"]))
-            if remove_in_block(
-                "observables", rf"(?i:Molecules|Species|Counter)\s+{name}(?!\S)"
+            if _remove_block_entry(
+                lines, "observables", rf"(?i:Molecules|Species|Counter)\s+{name}(?!\S)"
             ):
                 applied.append(op)
         elif act == "add_rule":
@@ -1966,7 +1967,9 @@ def edit_model_impl(
                 applied.append(op)
         elif act in {"remove_rule", "knockout_rule"}:
             label = str(op["name"]).strip().removesuffix(":")
-            if label and remove_in_block("reaction rules", rf"{re.escape(label)}\s*:"):
+            if label and _remove_block_entry(
+                lines, "reaction rules", rf"{re.escape(label)}\s*:"
+            ):
                 applied.append(op)
         elif act == "add_molecule_type":
             if insert_in_block(["molecule types"], str(op["definition"])):
