@@ -8,9 +8,12 @@
 #include <vector>
 
 #include "atomizer/ir.hpp"
-#include "atomizer/xml_dom.hpp"
+
+class TiXmlElement;
 
 namespace bng::atomizer {
+
+class XmlDocument;
 
 inline constexpr std::string_view ARRAYS_NAMESPACE_V1 =
     "http://www.sbml.org/sbml/level3/version1/arrays/version1";

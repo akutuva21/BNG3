@@ -1,4 +1,5 @@
 #include "atomizer/multi.hpp"
+#include "atomizer/xml_dom.hpp"
 
 #include <algorithm>
 #include <cctype>

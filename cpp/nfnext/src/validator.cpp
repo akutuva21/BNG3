@@ -1,4 +1,5 @@
 #include "nfnext/validator.hpp"
+#include "nfnext/nfir.hpp"
 
 #include <cmath>
 #include <sstream>

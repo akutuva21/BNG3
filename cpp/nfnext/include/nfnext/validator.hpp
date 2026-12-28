@@ -1,11 +1,11 @@
 #pragma once
 
-#include "nfnext/nfir.hpp"
-
 #include <stdexcept>
 #include <string>
 
 namespace nfnext {
+
+struct ModelIR;
 
 class ValidationError : public std::runtime_error {
 public:

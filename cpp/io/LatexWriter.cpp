@@ -16,13 +16,6 @@
 #include <set>
 #include <string_view>
 
-#include "parser/antlr_compat.hpp"
-#include <antlr4-runtime.h>
-#include "generated/BNGLexer.h"
-#include "generated/BNGParser.h"
-#include "parser/PatternGraphBuilder.hpp"
-#include "core/Ullmann.hpp"
-
 namespace bng::io {
 
 namespace {
