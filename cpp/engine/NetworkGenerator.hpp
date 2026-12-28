@@ -92,9 +92,15 @@ struct NetworkGenerationOptions {
 
 class NetworkGenerator {
 public:
+    struct LazyCompileTag {};
+
     // Compatibility constructor for parser-facing callers. The model is
     // compiled immediately; generation itself consumes compile::Document.
     explicit NetworkGenerator(ast::Model& model);
+    // Deferred constructor for callers (such as InMemoryActionExecutor) that
+    // own/track `model` and may apply overrides or inspect non-compiled outputs
+    // before `document()` or `generateNative()` is ever requested.
+    NetworkGenerator(ast::Model& model, LazyCompileTag) noexcept;
     explicit NetworkGenerator(const compile::Document& document);
 
     GeneratedNetwork generate(const std::filesystem::path& sourcePath);
@@ -107,15 +113,36 @@ public:
     static double normalizeSeedAmount(const compile::CompiledModel& model,
                                       const compile::CompiledSeed& seed);
 
-    const compile::Document& document() const noexcept { return document_; }
+    const compile::Document& document() const { return ensureDocument(); }
+    void markCompiledModelDirty(ast::Model& model) noexcept {
+        sourceModel_ = &model;
+        documentDirty_ = true;
+    }
     void refreshCompiledModel(ast::Model& model) {
         sourceModel_ = &model;
-        document_.recompileModel(model);
+        if (document_.has_value()) {
+            document_->recompileModel(model);
+        } else {
+            document_.emplace(model);
+        }
+        documentDirty_ = false;
     }
 
 private:
+    const compile::Document& ensureDocument() const {
+        if (!document_.has_value()) {
+            document_.emplace(*sourceModel_);
+            documentDirty_ = false;
+        } else if (documentDirty_ && sourceModel_ != nullptr) {
+            document_->recompileModel(*sourceModel_);
+            documentDirty_ = false;
+        }
+        return *document_;
+    }
+
     ast::Model* sourceModel_ = nullptr; // source-preserving NetWriter bridge only
-    compile::Document document_;
+    mutable std::optional<compile::Document> document_;
+    mutable bool documentDirty_ = false;
 };
 
 } // namespace bng::engine

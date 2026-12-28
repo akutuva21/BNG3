@@ -596,3 +596,86 @@ Initial linear memory unchanged (4 MiB); the widened ATN vectors (152 KB) are he
 - `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
 - Byte-for-byte output parity verified against baseline `65e08483` across all tested `bng3_interchange` (`sbml_multi`, `ode`, `sbml`, `sbml_to_bngl` incl. `comp`/`multi`/`events`) and `bng3_finite` (`contactmap`/`regulatory`/`net` JSON & GML, `session_eval_observable`) workloads.
 - Native Release `cmake --build` + `ctest --output-on-failure`: **1054/1054 tests passed (0 failures)**, including all `host::`, writer, and atomizer C++ tests.
+
+---
+
+## 2026-12-28 — Daily WASM Optimization Pass (`perf/daily-wasm-2026-12-28`)
+
+- **Base**: `origin/perf/daily-wasm-2026-12-27` (`472d2528`, PR #45)
+- **Toolchain**: `emcc 6.0.10-git`, `node v26.10.0`, `Ninja`, `Release` + `-Oz -flto -fwasm-exceptions` (`-DBNG3_WASM_ENABLE_CLOSURE=OFF` locally because Closure Compiler requires a JVM/native binary; `.wasm` comparisons are unaffected).
+
+### Profiling Findings
+1. **Eager & Repeated `CompiledModel` Rebuilds in `InMemoryActionExecutor`, `NetworkGenerator`, and `handleSessionOpen`**:
+   - V8 `--cpu-prof` on `--profiling-funcs` builds showed `NetworkGenerator::refreshCompiledModel` / `CompiledModel::CompiledModel` accounting for **63.8%** of `session_update` (`RuleCompiler::run` 22.0%, `Pattern::fromSpeciesGraph` 11.0%): `applyParameterOverrides` looped per override calling `setParameter(name, formatScalar(val))` (round-tripping `double → string → double` and rebuilding `CompiledModel` N times), `refreshModelSeedAmounts` queried `generator_.document().model()` even for unitless models, `handleSessionOpen` built a redundant `overriddenDoc` on top of `InMemoryActionExecutor`'s already-compiled document, and `bngl_to_export` (`bngl`, `bngl_formatted`, `sedml`, `omex`) / `analyze(mass_balance)` eagerly compiled `Document` inside `InMemoryActionExecutor` without ever reading it.
+2. **Per-Reaction `O(S log S)` Rebuilds & Keyword Binary Searches in `bng::atomizer`**:
+   - V8 `--cpu-prof` on `sbml_to_bngl` showed `write_reaction_rules` (26.2%), `process_reaction_rate` (22.6%), `_rate_for_reaction` (16.7%), and `standardize_name` (6.8%; `memcmp` 6.3% self, `string_view::compare` 2.3% self) dominating:
+   - `prepared_kinetic_math_impl` rebuilt `assignment_variables`, `_lowerable_species_assignment_rules`, and `concentration_names` (`standardize_name` per species) on every reaction even when `_inline_reaction_fluxes` had no reaction alias in the kinetic law; `process_reaction_rate_impl` rebuilt `known_species_names` (`std::set<std::string>` over all species) and `reactant_compartments` (`std::set<std::string>`) per reaction and copied `_protected_math_names(model)` by value on reversible reactions.
+   - `is_bngl_lexer_keyword` binary-searched all 180 keywords (`memcmp`) on every `standardize_name` call even for prefixes with zero matching keywords.
+3. **Unused `OdeIntegrator` Construction in `analyzeConservationLaws`, Quadratic `RuleInfluenceGraphWriter`, and `std::ostringstream` Graph Writers**:
+   - `CrntAnalyzer::analyzeConservationLaws` constructed a full `OdeIntegrator` (running rate-law compilation and ANTLR expression parsing) solely to read `network.species.get(i).isConstant()` and reaction reactant/product stoichiometry indices.
+   - `RuleInfluenceGraphWriter::build` scanned reactions twice and ran an `O(R^2 * S log S)` nested `std::map`/`std::set` loop; all 5 graph writers (`ContactMapWriter`, `RegulatoryGraphWriter`, `RuleInfluenceGraphWriter`, `ReactionNetworkGraphWriter`, `ProcessGraphWriter`) serialized GML/JSON via `std::ostringstream` and per-string temporary allocations, and `appendJsonEscaped` was 8.2% self CPU in graph exports.
+
+### Optimizations Implemented
+1. **`perf(wasm,host): lazy CompiledModel refresh and batched overrides in NetworkGenerator & InMemoryActionExecutor`** (`cpp/engine/NetworkGenerator.{hpp,cpp}`, `cpp/actions/InMemoryActionExecutor.{hpp,cpp}`, `cpp/host/host_finite.cpp`)
+   - Added `NetworkGenerator::LazyCompileTag` and `markCompiledModelDirty` so `InMemoryActionExecutor` compiles `compile::Document` lazily on first `document()` / `generateNative()` access while keeping the external `NetworkGenerator(ast::Model&)` constructor eager.
+   - Batched `applyParameterOverrides` (direct `ast::Expression::number(value)` updates, single `ParameterList::evaluateAll`, single `SimulationSession` snapshot) and `applyCompartmentOverrides` (single dirty mark), evaluated unitless seed amounts directly in `refreshModelSeedAmounts` / `ensurePreNetworkOverridesFromModel` (falling back to `document().model()` whenever any unit annotation/default is present), and removed the duplicate `overriddenDoc` build in `handleSessionOpen`.
+2. **`perf(wasm,atomizer): cache reaction-rate species sets, fast-reject flux inlining, and bucketed keyword lookup`** (`cpp/atomizer/writer_math.{hpp,cpp}`, `cpp/atomizer/ir.cpp`)
+   - Added zero-allocation `has_any_reaction_alias_token` fast-reject guard before building rule/concentration tables and calling `_inline_reaction_fluxes` in `prepared_kinetic_math_impl` (with size-guarded `rxn_alias_to_id` cache).
+   - Cached `known_species_names` in `WriterModelCache` (guarded by `model.species.size()`), reused `cache->protected_math_names` by `const&` on reversible reactions, and replaced `std::set<std::string> reactant_compartments` with a pointer comparison in `process_reaction_rate_impl`.
+   - Added a compile-time `constexpr` first-byte bucket range table (with sortedness `static_assert`) to `is_bngl_lexer_keyword` in `cpp/atomizer/ir.cpp`.
+3. **`perf(wasm,io,analysis): direct stoichiometry in analyzeConservationLaws, O(R+E) RuleInfluenceGraph, and zero-ostringstream graph writers`** (`cpp/analysis/CrntAnalyzer.cpp`, `cpp/io/JsonUtils.hpp`, `cpp/host/host_json.hpp`, `cpp/io/{RuleInfluenceGraphWriter,ProcessGraphWriter,ReactionNetworkGraphWriter,RegulatoryGraphWriter,ContactMapWriter}.cpp`)
+   - Read species constancy and reaction stoichiometry directly from `GeneratedNetwork` in `CrntAnalyzer::analyzeConservationLaws` (and replaced `std::ostringstream` in `ConservationLawsResult::toJSON`).
+   - Replaced `RuleInfluenceGraphWriter::build`'s `O(R^2 * S log S)` RB-tree intersection with a single-pass species→consumer inverted index and cached species string rendering, preserving exact `(ruleA, ruleB)` and lowest mediating species order.
+   - Added zero-allocation `appendJsonEscaped`, `appendGmlEscaped`, `appendInt`, and `appendJsonDouble` in `cpp/io/JsonUtils.hpp`, switched all 5 graph writers (`toGML`/`toJSON`/`toDOT`) to direct pre-reserved `std::string` output, and added an ASCII fast-skip branch in `appendJsonEscaped` (`JsonUtils.hpp` and `host_json.hpp`).
+
+### Measured Results (Baseline `472d2528` vs. Candidate `perf/daily-wasm-2026-12-28`)
+
+#### Binary & JS Glue Sizes
+| Module | Artifact | Baseline Raw | Candidate Raw | Delta Raw | Baseline Gzip-9 | Candidate Gzip-9 | Delta Gzip-9 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bng3_finite` | `.wasm` | 2,406,844 B | 2,408,263 B | +0.06% (+1,419 B) | 913,653 B | 915,167 B | +0.17% (+1,514 B) |
+| `bng3_finite` | `.mjs` | 14,661 B | 14,661 B | 0.00% | 5,049 B | 5,049 B | 0.00% |
+| `bng3_nf` | `.wasm` | 1,975,550 B | 1,975,498 B | -0.00% (-52 B) | 758,945 B | 758,913 B | -0.00% (-32 B) |
+| `bng3_nf` | `.mjs` | 14,347 B | 14,347 B | 0.00% | 4,967 B | 4,967 B | 0.00% |
+| `bng3_interchange` | `.wasm` | 4,763,951 B | 4,764,259 B | +0.01% (+308 B) | 1,825,990 B | 1,826,638 B | +0.04% (+648 B) |
+| `bng3_interchange` | `.mjs` | 14,342 B | 14,342 B | 0.00% | 4,978 B | 4,978 B | 0.00% |
+| **Total WASM** | **3 `.wasm`** | **9,146,345 B** | **9,148,020 B** | **+0.02%** (+1,675 B) | **3,498,588 B** | **3,500,718 B** | **+0.06%** (+2,130 B) |
+
+#### Interleaved Node.js Cold-Init & First-Op Timings (11 alternating subprocess pairs, median)
+| Module | Cold Init (import + init + open/hello/close) | Cold First Op |
+| --- | ---: | ---: |
+| `bng3_finite` | 5.305 ms → 5.263 ms (-0.8%) | 18.731 ms → 18.872 ms (+0.8%, `session_open`) |
+| `bng3_nf` | 4.625 ms → 4.539 ms (-1.9%) | 30.503 ms → 30.321 ms (-0.6%, `nf_run`) |
+| `bng3_interchange` | 7.960 ms → 7.888 ms (-0.9%) | 45.892 ms → 46.169 ms (+0.6%, `sbml` + `sbml_to_bngl`) |
+
+#### Interleaved Node.js Steady-State Host ABI Timings (11 alternating pairs, median)
+| Workload | Baseline | Candidate | Delta | Pair Wins |
+| --- | ---: | ---: | ---: | ---: |
+| `bng3_finite` `session_update` (5 param overrides, 30-rule) × 50 | 43.813 ms | 3.119 ms | **-92.9%** | 11/11 |
+| `bng3_finite` `session_update` (1 param override, 30-rule) × 50 | 19.876 ms | 2.698 ms | **-86.4%** | 11/11 |
+| `bng3_interchange` `analyze(conservation_laws, 30-rule)` × 15 | 77.942 ms | 45.688 ms | **-41.4%** | 11/11 |
+| `bng3_finite` `session_export_text(rinf, json, 30-rule)` × 30 | 2.720 ms | 1.693 ms | **-37.8%** | 11/11 |
+| `bng3_finite` `session_export_text(rinf, gml, 30-rule)` × 30 | 2.523 ms | 1.680 ms | **-33.4%** | 11/11 |
+| `bng3_finite` `session_open` (3 param overrides, 30-rule) × 15 | 31.030 ms | 21.109 ms | **-32.0%** | 11/11 |
+| `bng3_finite` `session_export_text(reaction_network, gml, 30-rule)` × 30 | 2.143 ms | 1.459 ms | **-31.9%** | 11/11 |
+| `bng3_finite` `session_export_text(process, gml, 30-rule)` × 30 | 4.180 ms | 2.949 ms | **-29.5%** | 11/11 |
+| `bng3_finite` `session_export_text(process, json, 30-rule)` × 30 | 2.668 ms | 2.057 ms | **-22.9%** | 11/11 |
+| `bng3_finite` `session_export_text(reaction_network, json, 30-rule)` × 30 | 1.972 ms | 1.635 ms | **-17.1%** | 11/11 |
+| `bng3_finite` `session_export_text(regulatory, gml, 30-rule)` × 30 | 4.969 ms | 4.149 ms | **-16.5%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(sedml, 30-rule)` × 15 | 17.358 ms | 14.875 ms | **-14.3%** | 11/11 |
+| `bng3_interchange` `analyze(mass_balance, 30-rule)` × 15 | 16.287 ms | 14.231 ms | **-12.6%** | 11/11 |
+| `bng3_finite` `session_export_text(contactmap, json, 30-rule)` × 30 | 2.750 ms | 2.407 ms | **-12.5%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(omex, 30-rule)` × 15 | 17.116 ms | 15.061 ms | **-12.0%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(bngl_formatted, 30-rule)` × 15 | 19.052 ms | 16.817 ms | **-11.7%** | 11/11 |
+| `bng3_finite` `session_export_text(regulatory, json, 30-rule)` × 30 | 6.522 ms | 5.811 ms | **-10.9%** | 11/11 |
+| `bng3_finite` `session_export_text(contactmap, gml, 30-rule)` × 30 | 0.763 ms | 0.681 ms | **-10.7%** | 10/11 |
+| `bng3_interchange` `bngl_to_export(bngl, 30-rule)` × 15 | 20.132 ms | 18.302 ms | **-9.1%** | 10/11 |
+| `bng3_finite` `session_parameter_scan` (10-pt CVODE, 30-rule) × 5 | 95.410 ms | 89.993 ms | **-5.7%** | 11/11 |
+| `bng3_interchange` `sbml_to_bngl` (30-rule) × 15 | 114.429 ms | 109.380 ms | **-4.4%** | 11/11 |
+| `bng3_interchange` `sbml_to_bngl` (small) × 30 | 5.466 ms | 5.358 ms | **-2.0%** | 9/11 |
+| untouched controls (`nf_run` -0.5%, `hello` within ±43 µs/500 calls) | — | — | within noise | — |
+
+### Verification
+- `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
+- Byte-for-byte SHA-256 output parity verified (**27/27 exact matches**) against baseline `472d2528` across `session_open` (with overrides), `session_update`, `session_parameter_scan`, all 10 finite graph exports (`contactmap`/`regulatory`/`rinf`/`reaction_network`/`process` × JSON/GML), `net`, all 8 `bngl_to_export` formats, `sbml_to_bngl`, and `analyze` (`conservation_laws`, `crnt`, `mass_balance`, `network_metrics`).
+- Native Release `cmake --build` + `ctest --output-on-failure`: **1054/1054 tests passed (0 failures)**, including all `host::`, graph writer, analysis, and atomizer C++ tests.

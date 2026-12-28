@@ -620,6 +620,40 @@ constexpr std::array<std::string_view, 180> kBnglLexerKeywords = {
     "writeSBML", "writeSSC", "writeSSCcfg", "writeXML",
 };
 
+constexpr std::size_t kMaxBnglLexerKeywordLen = []() constexpr {
+    std::size_t max_len = 0;
+    for (std::string_view kw : kBnglLexerKeywords) {
+        if (kw.size() > max_len) max_len = kw.size();
+    }
+    return max_len;
+}();
+
+struct KeywordRange {
+    uint8_t begin = 0;
+    uint8_t end = 0;
+};
+
+constexpr std::array<KeywordRange, 128> kBnglKeywordRanges = []() constexpr {
+    std::array<KeywordRange, 128> ranges{};
+    for (std::size_t i = 0; i < kBnglLexerKeywords.size(); ++i) {
+        const unsigned char c0 = static_cast<unsigned char>(kBnglLexerKeywords[i][0]);
+        if (c0 < 128) {
+            if (ranges[c0].end == 0) {
+                ranges[c0].begin = static_cast<uint8_t>(i);
+            }
+            ranges[c0].end = static_cast<uint8_t>(i + 1);
+        }
+    }
+    return ranges;
+}();
+
+static_assert([]() constexpr {
+    for (std::size_t i = 1; i < kBnglLexerKeywords.size(); ++i) {
+        if (!(kBnglLexerKeywords[i - 1] < kBnglLexerKeywords[i])) return false;
+    }
+    return true;
+}(), "kBnglLexerKeywords must remain strictly ASCII-sorted");
+
 } // namespace
 
 const std::set<std::string>& bngl_lexer_keywords() {
@@ -634,7 +668,20 @@ const std::set<std::string>& bngl_lexer_keywords() {
 }
 
 bool is_bngl_lexer_keyword(std::string_view token) {
-    return std::binary_search(kBnglLexerKeywords.begin(), kBnglLexerKeywords.end(), token);
+    if (token.empty() || token.size() > kMaxBnglLexerKeywordLen) {
+        return false;
+    }
+    const unsigned char c0 = static_cast<unsigned char>(token[0]);
+    if (c0 >= 128) {
+        return false;
+    }
+    const KeywordRange r = kBnglKeywordRanges[c0];
+    if (r.begin == r.end) {
+        return false;
+    }
+    return std::binary_search(kBnglLexerKeywords.begin() + r.begin,
+                              kBnglLexerKeywords.begin() + r.end,
+                              token);
 }
 
 std::string standardize_name(std::string_view value) {

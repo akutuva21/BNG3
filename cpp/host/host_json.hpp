@@ -365,6 +365,12 @@ inline void appendJsonEscaped(std::string& out, std::string_view input) {
     std::size_t spanStart = 0;
     for (std::size_t i = 0; i < len; ++i) {
         const unsigned char c = static_cast<unsigned char>(data[i]);
+        if (c >= 0x20 && c != '"' && c != '\\') {
+            continue;
+        }
+        if (i > spanStart) {
+            out.append(data + spanStart, i - spanStart);
+        }
         const char* esc = nullptr;
         switch (c) {
             case '"': esc = "\\\""; break;
@@ -374,12 +380,7 @@ inline void appendJsonEscaped(std::string& out, std::string_view input) {
             case '\n': esc = "\\n"; break;
             case '\r': esc = "\\r"; break;
             case '\t': esc = "\\t"; break;
-            default:
-                if (c >= 0x20) continue;
-                break;
-        }
-        if (i > spanStart) {
-            out.append(data + spanStart, i - spanStart);
+            default: break;
         }
         if (esc) {
             out.append(esc, 2);

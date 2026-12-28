@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
-#include <sstream>
 
 #include "compile/Document.hpp"
 #include "engine/ObservableProjection.hpp"
@@ -12,25 +11,6 @@
 
 
 namespace bng::io {
-
-namespace {
-std::string escapeGmlString(const std::string& text) {
-    std::string out;
-    out.reserve(text.size());
-    for (unsigned char c : text) {
-        if (c == '"') {
-            out += "&quot;";
-        } else if (c == '&') {
-            out += "&amp;";
-        } else if (c == '\r' || c == '\n' || c == '\0') {
-            out.push_back(' ');
-        } else {
-            out.push_back(static_cast<char>(c));
-        }
-    }
-    return out;
-}
-} // namespace
 
 RegulatoryGraphWriter::RegulatoryGraph RegulatoryGraphWriter::build(
     const compile::CompiledModel& model, const engine::GeneratedNetwork& network) {
@@ -120,123 +100,110 @@ RegulatoryGraphWriter::RegulatoryGraph RegulatoryGraphWriter::build(
 }
 
 std::string RegulatoryGraphWriter::toGML(const RegulatoryGraph& graph) {
-    std::ostringstream gml;
+    const std::size_t nRules = graph.ruleNames.size();
+    const std::size_t nObs = graph.observableNames.size();
+    std::string gml;
+    gml.reserve(64 + (nRules + nObs) * 165 + graph.edges.size() * 155);
+    gml.append("graph [\n  directed 1\n");
 
-    gml << "graph [\n";
-    gml << "  directed 1\n";
-
-    int nodeId = 0;
-
-    // Rule nodes
-    std::map<std::size_t, int> ruleNodeIds;
-    for (std::size_t i = 0; i < graph.ruleNames.size(); ++i) {
-        gml << "  node [\n";
-        gml << "    id " << nodeId << "\n";
-        gml << "    label \"" << escapeGmlString(graph.ruleNames[i]) << "\"\n";
-        gml << "    isGroup 0\n";
-        gml << "    type \"rule\"\n";
-        gml << "    graphics [\n";
-        gml << "      type \"roundrectangle\"\n";
-        gml << "      fill \"#FFCC00\"\n";
-        gml << "    ]\n";
-        gml << "  ]\n";
-        ruleNodeIds[i] = nodeId++;
+    // Rule nodes (IDs 0 .. nRules-1)
+    for (std::size_t i = 0; i < nRules; ++i) {
+        gml.append("  node [\n    id ");
+        detail::appendInt(gml, i);
+        gml.append("\n    label \"");
+        detail::appendGmlEscaped(gml, graph.ruleNames[i]);
+        gml.append("\"\n    isGroup 0\n    type \"rule\"\n    graphics [\n      type \"roundrectangle\"\n      fill \"#FFCC00\"\n    ]\n  ]\n");
     }
 
-    // Observable nodes
-    std::map<std::size_t, int> obsNodeIds;
-    for (std::size_t i = 0; i < graph.observableNames.size(); ++i) {
-        gml << "  node [\n";
-        gml << "    id " << nodeId << "\n";
-        gml << "    label \"" << escapeGmlString(graph.observableNames[i]) << "\"\n";
-        gml << "    isGroup 0\n";
-        gml << "    type \"observable\"\n";
-        gml << "    graphics [\n";
-        gml << "      type \"ellipse\"\n";
-        gml << "      fill \"#99CCFF\"\n";
-        gml << "    ]\n";
-        gml << "  ]\n";
-        obsNodeIds[i] = nodeId++;
+    // Observable nodes (IDs nRules .. nRules+nObs-1)
+    for (std::size_t i = 0; i < nObs; ++i) {
+        gml.append("  node [\n    id ");
+        detail::appendInt(gml, nRules + i);
+        gml.append("\n    label \"");
+        detail::appendGmlEscaped(gml, graph.observableNames[i]);
+        gml.append("\"\n    isGroup 0\n    type \"observable\"\n    graphics [\n      type \"ellipse\"\n      fill \"#99CCFF\"\n    ]\n  ]\n");
     }
 
     // Edges
     for (const auto& edge : graph.edges) {
-        gml << "  edge [\n";
-        gml << "    source " << ruleNodeIds[edge.ruleIndex] << "\n";
-        gml << "    target " << obsNodeIds[edge.observableIndex] << "\n";
+        gml.append("  edge [\n    source ");
+        detail::appendInt(gml, edge.ruleIndex);
+        gml.append("\n    target ");
+        detail::appendInt(gml, nRules + edge.observableIndex);
         if (edge.effect > 0) {
-            gml << "    label \"activating\"\n";
-            gml << "    graphics [\n";
-            gml << "      fill \"#00CC00\"\n";
-            gml << "      targetArrow \"standard\"\n";
-            gml << "    ]\n";
+            gml.append("\n    label \"activating\"\n    graphics [\n      fill \"#00CC00\"\n      targetArrow \"standard\"\n    ]\n  ]\n");
         } else {
-            gml << "    label \"inhibiting\"\n";
-            gml << "    graphics [\n";
-            gml << "      fill \"#CC0000\"\n";
-            gml << "      targetArrow \"t_shape\"\n";
-            gml << "    ]\n";
+            gml.append("\n    label \"inhibiting\"\n    graphics [\n      fill \"#CC0000\"\n      targetArrow \"t_shape\"\n    ]\n  ]\n");
         }
-        gml << "  ]\n";
     }
 
-    gml << "]\n";
-    return gml.str();
+    gml.append("]\n");
+    return gml;
 }
 
 std::string RegulatoryGraphWriter::toJSON(const RegulatoryGraph& graph) {
-    using detail::escapeJsonString;
-    std::ostringstream json;
-    json << "{\n";
-    json << "  \"directed\": true,\n";
-
-    json << "  \"ruleNames\": [";
+    std::string json;
+    json.reserve(160 + (graph.ruleNames.size() + graph.observableNames.size()) * 96 +
+                 graph.edges.size() * 140);
+    json.append("{\n  \"directed\": true,\n  \"ruleNames\": [");
     for (std::size_t i = 0; i < graph.ruleNames.size(); ++i) {
-        if (i > 0) json << ", ";
-        json << "\"" << escapeJsonString(graph.ruleNames[i]) << "\"";
+        if (i > 0) json.append(", ", 2);
+        json.push_back('"');
+        detail::appendJsonEscaped(json, graph.ruleNames[i]);
+        json.push_back('"');
     }
-    json << "],\n";
-
-    json << "  \"observableNames\": [";
+    json.append("],\n  \"observableNames\": [");
     for (std::size_t i = 0; i < graph.observableNames.size(); ++i) {
-        if (i > 0) json << ", ";
-        json << "\"" << escapeJsonString(graph.observableNames[i]) << "\"";
+        if (i > 0) json.append(", ", 2);
+        json.push_back('"');
+        detail::appendJsonEscaped(json, graph.observableNames[i]);
+        json.push_back('"');
     }
-    json << "],\n";
-
-    json << "  \"nodes\": [\n";
+    json.append("],\n  \"nodes\": [\n");
     bool first = true;
     for (std::size_t i = 0; i < graph.ruleNames.size(); ++i) {
-        if (!first) json << ",\n";
+        if (!first) json.append(",\n", 2);
         first = false;
-        json << "    {\"id\": \"rule_" << i << "\", \"index\": " << i
-             << ", \"label\": \"" << escapeJsonString(graph.ruleNames[i])
-             << "\", \"type\": \"rule\"}";
+        json.append("    {\"id\": \"rule_");
+        detail::appendInt(json, i);
+        json.append("\", \"index\": ");
+        detail::appendInt(json, i);
+        json.append(", \"label\": \"");
+        detail::appendJsonEscaped(json, graph.ruleNames[i]);
+        json.append("\", \"type\": \"rule\"}");
     }
     for (std::size_t i = 0; i < graph.observableNames.size(); ++i) {
-        if (!first) json << ",\n";
+        if (!first) json.append(",\n", 2);
         first = false;
-        json << "    {\"id\": \"obs_" << i << "\", \"index\": " << i
-             << ", \"label\": \"" << escapeJsonString(graph.observableNames[i])
-             << "\", \"type\": \"observable\"}";
+        json.append("    {\"id\": \"obs_");
+        detail::appendInt(json, i);
+        json.append("\", \"index\": ");
+        detail::appendInt(json, i);
+        json.append(", \"label\": \"");
+        detail::appendJsonEscaped(json, graph.observableNames[i]);
+        json.append("\", \"type\": \"observable\"}");
     }
-    json << "\n  ],\n";
-
-    json << "  \"edges\": [\n";
+    json.append("\n  ],\n  \"edges\": [\n");
     for (std::size_t i = 0; i < graph.edges.size(); ++i) {
         const auto& edge = graph.edges[i];
-        const std::string effectLabel = edge.effect > 0 ? "activating" : (edge.effect < 0 ? "inhibiting" : "ambiguous");
-        if (i > 0) json << ",\n";
-        json << "    {\"source\": \"rule_" << edge.ruleIndex
-             << "\", \"target\": \"obs_" << edge.observableIndex
-             << "\", \"ruleIndex\": " << edge.ruleIndex
-             << ", \"observableIndex\": " << edge.observableIndex
-             << ", \"effect\": " << edge.effect
-             << ", \"label\": \"" << effectLabel << "\"}";
+        const char* effectLabel = edge.effect > 0 ? "activating" : (edge.effect < 0 ? "inhibiting" : "ambiguous");
+        if (i > 0) json.append(",\n", 2);
+        json.append("    {\"source\": \"rule_");
+        detail::appendInt(json, edge.ruleIndex);
+        json.append("\", \"target\": \"obs_");
+        detail::appendInt(json, edge.observableIndex);
+        json.append("\", \"ruleIndex\": ");
+        detail::appendInt(json, edge.ruleIndex);
+        json.append(", \"observableIndex\": ");
+        detail::appendInt(json, edge.observableIndex);
+        json.append(", \"effect\": ");
+        detail::appendInt(json, edge.effect);
+        json.append(", \"label\": \"");
+        json.append(effectLabel);
+        json.append("\"}");
     }
-    json << "\n  ]\n";
-    json << "}\n";
-    return json.str();
+    json.append("\n  ]\n}\n");
+    return json;
 }
 
 } // namespace bng::io

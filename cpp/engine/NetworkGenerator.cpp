@@ -397,10 +397,13 @@ GeneratedNetwork::computeDelayedStoichiometry(
 }
 
 NetworkGenerator::NetworkGenerator(ast::Model& model)
-    : sourceModel_(&model), document_(model) {}
+    : sourceModel_(&model), document_(std::in_place, model), documentDirty_(false) {}
+
+NetworkGenerator::NetworkGenerator(ast::Model& model, LazyCompileTag) noexcept
+    : sourceModel_(&model), document_(std::nullopt), documentDirty_(true) {}
 
 NetworkGenerator::NetworkGenerator(const compile::Document& document)
-    : document_(document) {}
+    : document_(document), documentDirty_(false) {}
 
 double NetworkGenerator::normalizeSeedAmount(const compile::CompiledModel& model,
                                              const compile::CompiledSeed& seed) {
@@ -427,10 +430,11 @@ GeneratedNetwork NetworkGenerator::generateNative(
     std::size_t filterCalls = 0;
     const auto ngT0 = clock::now();
 
-    const auto& compiled = document_.model();
-    if (!document_.valid()) {
+    const auto& doc = ensureDocument();
+    const auto& compiled = doc.model();
+    if (!doc.valid()) {
         std::string detail;
-        for (const auto& diagnostic : document_.diagnostics()) {
+        for (const auto& diagnostic : doc.diagnostics()) {
             if (diagnostic.severity != compile::Severity::Error) continue;
             if (!detail.empty()) detail += "; ";
             if (diagnostic.entity.has_value() && !diagnostic.entity->empty()) {
@@ -443,14 +447,14 @@ GeneratedNetwork NetworkGenerator::generateNative(
             (detail.empty() ? std::string{} : ": " + detail));
     }
 
-    const auto maxStoich = parseMaxStoich(document_.protocol());
+    const auto maxStoich = parseMaxStoich(doc.protocol());
     const auto maxAgg = options.maxAgg.has_value()
         ? options.maxAgg
-        : parseMaxAgg(document_.protocol());
-    const bool logProgress = parsePrintIter(document_.protocol());
-    const bool logRules = parsePrintRules(document_.protocol());
-    const bool checkIso = parseCheckIso(document_.protocol());
-    const bool pruneZeroRates = parseZeroRatePruning(document_.protocol());
+        : parseMaxAgg(doc.protocol());
+    const bool logProgress = parsePrintIter(doc.protocol());
+    const bool logRules = parsePrintRules(doc.protocol());
+    const bool checkIso = parseCheckIso(doc.protocol());
+    const bool pruneZeroRates = parseZeroRatePruning(doc.protocol());
 
     // Rule expansion reads compartment metadata from its compatibility
     // helpers. Keep that context isolated to this thread and restore it on
@@ -692,7 +696,7 @@ GeneratedNetwork NetworkGenerator::generateNative(
 }
 
 GeneratedNetwork NetworkGenerator::generate(const std::filesystem::path& sourcePath) {
-    auto network = generateNative(maxIterations(document_.protocol()));
+    auto network = generateNative(maxIterations(ensureDocument().protocol()));
     if (!sourcePath.empty()) {
         if (sourceModel_ == nullptr) {
             throw std::runtime_error(

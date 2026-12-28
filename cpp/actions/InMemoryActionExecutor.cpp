@@ -296,6 +296,24 @@ double normalizedSeedAmount(const compile::CompiledModel& compiled, std::size_t 
     return engine::NetworkGenerator::normalizeSeedAmount(compiled, compiled.seeds()[index]);
 }
 
+bool modelHasUnitSemantics(const ast::Model& model) {
+    if (!model.getUnitDefaults().empty()) return true;
+    if (model.getOptions().find("units") != model.getOptions().end()) return true;
+    for (const auto& parameter : model.getParameters().all()) {
+        if (parameter.hasUnit()) return true;
+    }
+    for (const auto& compartment : model.getCompartments()) {
+        if (compartment.hasUnit()) return true;
+    }
+    for (const auto& seed : model.getSeedSpecies()) {
+        if (seed.hasUnit()) return true;
+    }
+    for (const auto& definition : model.getUnitSystem().definitions()) {
+        if (!definition.builtin) return true;
+    }
+    return false;
+}
+
 bool hasUpcomingNetworkFreeAction(const std::vector<ast::Action>& list, std::size_t startIdx) {
     for (std::size_t idx = startIdx; idx < list.size(); ++idx) {
         const auto name = InMemoryActionExecutor::lowercase(list[idx].name);
@@ -925,21 +943,21 @@ InMemoryActionExecutor::InMemoryActionExecutor(ast::Model& model)
     : model_(model),
       ownedState_(std::make_unique<InMemoryExecutionState>()),
       state_(ownedState_.get()),
-      generator_(model_) {}
+      generator_(model_, engine::NetworkGenerator::LazyCompileTag{}) {}
 
 InMemoryActionExecutor::InMemoryActionExecutor(ast::Model& model,
                                                InMemoryExecutionState& externalState)
     : model_(model),
       state_(&externalState),
-      generator_(model_) {}
+      generator_(model_, engine::NetworkGenerator::LazyCompileTag{}) {}
 
 void InMemoryActionExecutor::reset() {
     state_->reset();
-    generator_ = engine::NetworkGenerator(model_);
+    generator_ = engine::NetworkGenerator(model_, engine::NetworkGenerator::LazyCompileTag{});
 }
 
 void InMemoryActionExecutor::refreshCompiledModel() {
-    generator_.refreshCompiledModel(model_);
+    generator_.markCompiledModelDirty(model_);
 }
 
 void InMemoryActionExecutor::resetActiveConcentrationTracking(std::size_t speciesCount) {
@@ -979,6 +997,24 @@ InMemoryConcentrationSnapshot InMemoryActionExecutor::captureConcentrationSnapsh
 }
 
 void InMemoryActionExecutor::refreshModelSeedAmounts(engine::GeneratedNetwork& net) {
+    if (!modelHasUnitSemantics(model_)) {
+        const auto& seeds = model_.getSeedSpecies();
+        const auto paramResolver = [&](const std::string& name) {
+            return model_.getParameters().evaluate(name);
+        };
+        for (std::size_t i = 0; i < net.species.size(); ++i) {
+            if (i < seeds.size()) {
+                try {
+                    net.species.get(i).setAmount(seeds[i].getAmount().evaluate(paramResolver));
+                } catch (const std::exception&) {
+                    net.species.get(i).setAmount(0.0);
+                }
+            } else {
+                net.species.get(i).setAmount(0.0);
+            }
+        }
+        return;
+    }
     const auto& currentModel = generator_.document().model();
     const auto& seeds = currentModel.seeds();
     for (std::size_t i = 0; i < net.species.size(); ++i) {
@@ -1025,13 +1061,14 @@ void InMemoryActionExecutor::ensurePreNetworkOverridesFromModel() {
     if (state_->pendingPreNetworkOverrides || !state_->preNetworkOverrides.empty()) {
         return;
     }
-    const compile::CompiledModel compiled(model_);
+    const bool useUnits = modelHasUnitSemantics(model_);
+    const compile::CompiledModel* compiledPtr = useUnits ? &generator_.document().model() : nullptr;
     state_->preNetworkOverrides.reserve(model_.getSeedSpecies().size());
     for (std::size_t i = 0; i < model_.getSeedSpecies().size(); ++i) {
         const auto& seed = model_.getSeedSpecies()[i];
         double amount = 0.0;
-        if (i < compiled.seeds().size()) {
-            amount = normalizedSeedAmount(compiled, i);
+        if (compiledPtr != nullptr && i < compiledPtr->seeds().size()) {
+            amount = normalizedSeedAmount(*compiledPtr, i);
         } else {
             amount = seed.getAmount().evaluate([&](const std::string& name) {
                 return model_.getParameters().evaluate(name);
@@ -1111,7 +1148,7 @@ void InMemoryActionExecutor::evaluateParametersAndRefresh() {
     } else {
         model_.updateParameters(model_.getParameters());
     }
-    generator_.refreshCompiledModel(model_);
+    generator_.markCompiledModelDirty(model_);
 }
 
 ast::Expression InMemoryActionExecutor::parseSetParameterValue(
@@ -1224,7 +1261,7 @@ void InMemoryActionExecutor::setParameterValue(std::optional<std::size_t> action
     }
     model_.updateParameters(std::move(parameters));
     state_->retainedSetParameterTargets = std::move(retainedTargets);
-    generator_.refreshCompiledModel(model_);
+    generator_.markCompiledModelDirty(model_);
 }
 
 void InMemoryActionExecutor::refreshNetworkForParameterChange(
@@ -1461,9 +1498,58 @@ void InMemoryActionExecutor::applyParameterOverrides(
         if (!std::isfinite(value)) {
             throw std::runtime_error("Non-finite parameter override for '" + name + "'");
         }
-        setParameter(name, formatScalar(value), std::nullopt, /*refreshNet=*/false);
     }
+
+    auto parameters = model_.getParameters();
+    auto retainedTargets = state_->retainedSetParameterTargets;
+    for (const auto& [name, value] : overrides) {
+        retainedTargets.erase(name);
+        replaceParameterIn(parameters, ast::Parameter(name, ast::Expression::number(value)));
+    }
+
+    for (const auto& retainedTarget : retainedTargets) {
+        if (parameters.expressionIsTimeDependent(
+                parameters.get(retainedTarget).getExpression())) {
+            throw std::runtime_error(
+                "setParameter: retained quoted caret expression for parameter '" +
+                retainedTarget + "' acquired an unsupported dynamic dependency");
+        }
+    }
+    parameters.evaluateAll();
+    if (!retainedTargets.empty()) {
+        std::set<std::string> retainedDependencyClosure;
+        const auto collectRetainedDependencies = [&](const auto& self,
+                                                     const std::string& name) -> void {
+            if (!parameters.contains(name) ||
+                !retainedDependencyClosure.insert(name).second) {
+                return;
+            }
+            for (const auto& dependency :
+                 parameters.get(name).getExpression().getDependencies()) {
+                self(self, dependency);
+            }
+        };
+        for (const auto& retainedTarget : retainedTargets) {
+            collectRetainedDependencies(collectRetainedDependencies, retainedTarget);
+        }
+        for (const auto& name : retainedDependencyClosure) {
+            if (!std::isfinite(parameters.evaluate(name))) {
+                throw std::runtime_error(
+                    "setParameter: retained parameter dependency '" + name +
+                    "' evaluated to a non-finite value");
+            }
+        }
+    }
+    model_.updateParameters(std::move(parameters));
+    state_->retainedSetParameterTargets = std::move(retainedTargets);
+    generator_.markCompiledModelDirty(model_);
+
     if (state_->network.has_value()) {
+        auto savedSession = state_->network->snapshotSimulationSession();
+        for (const auto& [name, _] : overrides) {
+            savedSession.eventParameterValues.erase(name);
+        }
+        state_->network->replaceSimulationSession(std::move(savedSession));
         refreshNetworkForParameterChange(/*preserveCurrentAmounts=*/true,
                                          /*writeImplicitNet=*/false, {});
     }
@@ -1484,8 +1570,25 @@ void InMemoryActionExecutor::applyCompartmentOverrides(
     const std::map<std::string, double>& overrides) {
     if (overrides.empty()) return;
     for (const auto& [target, value] : overrides) {
-        setVolume(target, value, /*refreshNet=*/false);
+        if (target.empty()) {
+            throw std::runtime_error("setVolume requires a 'target' compartment name");
+        }
+        if (!std::isfinite(value) || value <= 0.0) {
+            throw std::runtime_error("setVolume requires a finite positive volume value");
+        }
+        bool found = false;
+        for (auto& comp : model_.getCompartments()) {
+            if (comp.getName() == target) {
+                comp.setVolume(value);
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            throw std::runtime_error("setVolume: compartment not found: " + target);
+        }
     }
+    generator_.markCompiledModelDirty(model_);
     if (state_->network.has_value()) {
         refreshNetworkForParameterChange(/*preserveCurrentAmounts=*/true,
                                          /*writeImplicitNet=*/false, {});
@@ -1743,7 +1846,7 @@ void InMemoryActionExecutor::setVolume(const std::string& target,
     if (!found) {
         throw std::runtime_error("setVolume: compartment not found: " + target);
     }
-    generator_.refreshCompiledModel(model_);
+    generator_.markCompiledModelDirty(model_);
     if (refreshNet) {
         refreshNetworkForParameterChange(/*preserveCurrentAmounts=*/true,
                                          /*writeImplicitNet=*/true, opts);
@@ -1762,7 +1865,7 @@ void InMemoryActionExecutor::setOption(const std::string& optionName,
             "') is disabled in hosted mode");
     }
     model_.setOption(optionName, optionValue);
-    generator_.refreshCompiledModel(model_);
+    generator_.markCompiledModelDirty(model_);
 }
 
 void InMemoryActionExecutor::setModelName(const std::string& name) {
@@ -1776,7 +1879,7 @@ void InMemoryActionExecutor::setSubstanceUnits(const std::string& value) {
     if (!value.empty()) {
         model_.setSubstanceUnits(value);
         model_.setOption("substanceUnits", value);
-        generator_.refreshCompiledModel(model_);
+        generator_.markCompiledModelDirty(model_);
     }
 }
 

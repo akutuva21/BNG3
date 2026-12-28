@@ -395,44 +395,39 @@ std::string CrntResult::toJSON() const {
 }
 
 ConservationLawsResult CrntAnalyzer::analyzeConservationLaws(
-    const ast::Model& model,
+    const ast::Model& /*model*/,
     const engine::GeneratedNetwork& network,
     const CrntOptions& options) {
     ConservationLawsResult out;
     const std::size_t nSpecies = network.species.size();
     out.speciesNames.resize(nSpecies);
     std::vector<double> y0(nSpecies, 0.0);
-    for (std::size_t i = 0; i < nSpecies; ++i) {
-        out.speciesNames[i] = network.species.get(i).canonicalName();
-        y0[i] = network.species.get(i).getAmount();
-    }
-
-    engine::OdeIntegrator integrator(model, network);
-    const auto& compiledRxns = integrator.getCompiledReactions();
-    const auto& fixedSpecies = integrator.getFixedSpecies();
-
     std::vector<std::size_t> dynSpecies;
+    dynSpecies.reserve(nSpecies);
     for (std::size_t i = 0; i < nSpecies; ++i) {
-        const bool isConst = (i < fixedSpecies.size()) ? fixedSpecies[i] : network.species.get(i).isConstant();
-        if (options.includeConstantSpecies || !isConst) {
+        const auto& sp = network.species.get(i);
+        out.speciesNames[i] = sp.canonicalName();
+        y0[i] = sp.getAmount();
+        if (options.includeConstantSpecies || !sp.isConstant()) {
             dynSpecies.push_back(i);
         }
     }
     out.numDynamicSpecies = dynSpecies.size();
 
-    const std::size_t nRxns = compiledRxns.size();
+    const auto& rxns = network.reactions.all();
+    const std::size_t nRxns = rxns.size();
     DenseMatrix Ndyn(dynSpecies.size(), nRxns, 0.0);
     std::vector<int> dynLookup(nSpecies, -1);
     for (std::size_t r = 0; r < dynSpecies.size(); ++r) {
         dynLookup[dynSpecies[r]] = static_cast<int>(r);
     }
     for (std::size_t rxn = 0; rxn < nRxns; ++rxn) {
-        for (const std::size_t ri : compiledRxns[rxn].reactantIndices) {
+        for (const std::size_t ri : rxns[rxn].getReactants()) {
             if (ri < nSpecies && dynLookup[ri] >= 0) {
                 Ndyn(static_cast<std::size_t>(dynLookup[ri]), rxn) -= 1.0;
             }
         }
-        for (const std::size_t pi : compiledRxns[rxn].productIndices) {
+        for (const std::size_t pi : rxns[rxn].getProducts()) {
             if (pi < nSpecies && dynLookup[pi] >= 0) {
                 Ndyn(static_cast<std::size_t>(dynLookup[pi]), rxn) += 1.0;
             }
@@ -469,7 +464,8 @@ ConservationLawsResult CrntAnalyzer::analyzeConservationLaws(
         }
 
         double total = 0.0;
-        std::ostringstream exprOss;
+        std::string expr;
+        expr.reserve(64);
         bool firstTerm = true;
         for (std::size_t i = 0; i < nSpecies; ++i) {
             const double w = entry.weights[i];
@@ -478,20 +474,22 @@ ConservationLawsResult CrntAnalyzer::analyzeConservationLaws(
             total += w * y0[i];
 
             if (!firstTerm) {
-                exprOss << (w >= 0.0 ? " + " : " - ");
+                expr.append(w >= 0.0 ? " + " : " - ", 3);
             } else if (w < 0.0) {
-                exprOss << "-";
+                expr.push_back('-');
             }
             const double absW = std::abs(w);
             if (std::abs(absW - 1.0) > options.rankTol) {
-                exprOss << io::formatJsonDouble(absW) << "*";
+                io::detail::appendJsonDouble(expr, absW);
+                expr.push_back('*');
             }
-            exprOss << out.speciesNames[i];
+            expr.append(out.speciesNames[i]);
             firstTerm = false;
         }
         entry.conservedTotal = total;
-        exprOss << " = " << io::formatJsonDouble(total);
-        entry.expression = exprOss.str();
+        expr.append(" = ", 3);
+        io::detail::appendJsonDouble(expr, total);
+        entry.expression = std::move(expr);
         out.laws.push_back(std::move(entry));
     }
 
@@ -499,40 +497,48 @@ ConservationLawsResult CrntAnalyzer::analyzeConservationLaws(
 }
 
 std::string ConservationLawsResult::toJSON() const {
-    std::ostringstream oss;
-    oss << "{\n";
-    oss << "  \"numDynamicSpecies\": " << numDynamicSpecies << ",\n";
-    oss << "  \"stoichRank\": " << stoichRank << ",\n";
-    oss << "  \"numLaws\": " << numLaws << ",\n";
-    oss << "  \"speciesNames\": [";
+    std::string out;
+    out.reserve(256 + speciesNames.size() * 24 + laws.size() * (96 + speciesNames.size() * 12));
+    out.append("{\n  \"numDynamicSpecies\": ");
+    io::detail::appendInt(out, numDynamicSpecies);
+    out.append(",\n  \"stoichRank\": ");
+    io::detail::appendInt(out, stoichRank);
+    out.append(",\n  \"numLaws\": ");
+    io::detail::appendInt(out, numLaws);
+    out.append(",\n  \"speciesNames\": [");
     for (std::size_t i = 0; i < speciesNames.size(); ++i) {
-        if (i > 0) oss << ", ";
-        oss << "\"" << io::escapeJsonString(speciesNames[i]) << "\"";
+        if (i > 0) out.append(", ", 2);
+        out.push_back('"');
+        io::detail::appendJsonEscaped(out, speciesNames[i]);
+        out.push_back('"');
     }
-    oss << "],\n";
-    oss << "  \"laws\": [\n";
+    out.append("],\n  \"laws\": [\n");
     for (std::size_t i = 0; i < laws.size(); ++i) {
         const auto& law = laws[i];
-        oss << "    {\"expression\": \"" << io::escapeJsonString(law.expression) << "\""
-            << ", \"conservedTotal\": " << io::formatJsonDouble(law.conservedTotal)
-            << ", \"weights\": [";
+        out.append("    {\"expression\": \"");
+        io::detail::appendJsonEscaped(out, law.expression);
+        out.append("\", \"conservedTotal\": ");
+        io::detail::appendJsonDouble(out, law.conservedTotal);
+        out.append(", \"weights\": [");
         for (std::size_t j = 0; j < law.weights.size(); ++j) {
-            if (j > 0) oss << ", ";
-            oss << io::formatJsonDouble(law.weights[j]);
+            if (j > 0) out.append(", ", 2);
+            io::detail::appendJsonDouble(out, law.weights[j]);
         }
-        oss << "], \"terms\": [";
+        out.append("], \"terms\": [");
         for (std::size_t t = 0; t < law.terms.size(); ++t) {
-            if (t > 0) oss << ", ";
-            oss << "{\"species\": \"" << io::escapeJsonString(law.terms[t].first) << "\""
-                << ", \"coefficient\": " << io::formatJsonDouble(law.terms[t].second) << "}";
+            if (t > 0) out.append(", ", 2);
+            out.append("{\"species\": \"");
+            io::detail::appendJsonEscaped(out, law.terms[t].first);
+            out.append("\", \"coefficient\": ");
+            io::detail::appendJsonDouble(out, law.terms[t].second);
+            out.push_back('}');
         }
-        oss << "]}";
-        if (i + 1 < laws.size()) oss << ",";
-        oss << "\n";
+        out.append("]}");
+        if (i + 1 < laws.size()) out.push_back(',');
+        out.push_back('\n');
     }
-    oss << "  ]\n";
-    oss << "}\n";
-    return oss.str();
+    out.append("  ]\n}\n");
+    return out;
 }
 
 } // namespace bng::analysis

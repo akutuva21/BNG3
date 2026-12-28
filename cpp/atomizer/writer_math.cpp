@@ -5122,6 +5122,80 @@ std::optional<double> check_mass_action(
 
 namespace {
 
+// Fast check matching _inline_reaction_fluxes's initial token presence test
+// (id_runs(expr) U find_plain_identifiers(expr)) without heap set allocations
+// or building model-wide rule/concentration tables when no reaction alias appears.
+bool has_any_reaction_alias_token(
+    std::string_view expression,
+    const SBMLModel& model,
+    std::optional<std::string_view> exclude_reaction_id) {
+    if (model.reactions.empty() || expression.empty()) {
+        return false;
+    }
+    std::unordered_map<std::string, std::string> local_alias_to_id;
+    const std::unordered_map<std::string, std::string>* alias_to_id_ptr = &local_alias_to_id;
+    if (auto* cache = active_model_cache(model)) {
+        if (!cache->rxn_alias_to_id.has_value() ||
+            cache->rxn_alias_reactions_size != model.reactions.size()) {
+            std::unordered_map<std::string, std::string> a2id;
+            std::unordered_map<std::string, std::pair<std::string, std::string>> ra;
+            a2id.reserve(model.reactions.size() * 2);
+            ra.reserve(model.reactions.size());
+            for (const auto& [rxn_id, _] : model.reactions) {
+                std::string std_id = standardize_name(rxn_id);
+                ra.emplace(rxn_id, std::make_pair(rxn_id, std_id));
+                a2id.try_emplace(rxn_id, rxn_id);
+                a2id.try_emplace(std_id, rxn_id);
+            }
+            cache->rxn_alias_to_id = std::move(a2id);
+            cache->rxn_aliases = std::move(ra);
+            cache->rxn_alias_reactions_size = model.reactions.size();
+        }
+        alias_to_id_ptr = &(*cache->rxn_alias_to_id);
+    } else {
+        local_alias_to_id.reserve(model.reactions.size() * 2);
+        for (const auto& [rxn_id, _] : model.reactions) {
+            std::string std_id = standardize_name(rxn_id);
+            local_alias_to_id.try_emplace(rxn_id, rxn_id);
+            local_alias_to_id.try_emplace(std_id, rxn_id);
+        }
+    }
+
+    std::string tok;
+    auto matches_alias = [&](std::size_t start, std::size_t end) -> bool {
+        tok.assign(expression.data() + start, end - start);
+        auto it = alias_to_id_ptr->find(tok);
+        return it != alias_to_id_ptr->end() &&
+               !(exclude_reaction_id.has_value() && it->second == *exclude_reaction_id);
+    };
+
+    // Pass 1: plain identifiers (find_plain_identifiers)
+    for (std::size_t i = 0; i < expression.size();) {
+        if (is_ident_start(expression[i])) {
+            const std::size_t start = i++;
+            while (i < expression.size() && is_word_char(expression[i])) ++i;
+            if (matches_alias(start, i)) return true;
+        } else {
+            ++i;
+        }
+    }
+    // Pass 2: extended id runs (id_runs)
+    for (std::size_t i = 0; i < expression.size();) {
+        if (is_ident_start(expression[i])) {
+            const std::size_t start = i++;
+            bool extended = false;
+            while (i < expression.size() && is_id_run_cont(expression[i])) {
+                if (!is_word_char(expression[i])) extended = true;
+                ++i;
+            }
+            if (extended && matches_alias(start, i)) return true;
+        } else {
+            ++i;
+        }
+    }
+    return false;
+}
+
 std::string prepared_kinetic_math_impl(
     const SBMLReaction& reaction,
     const SBMLModel& model,
@@ -5348,37 +5422,39 @@ std::string prepared_kinetic_math_impl(
     process_refs(reaction.reactants);
     process_refs(reaction.products);
 
-    std::set<std::string> assignment_variables;
-    for (const auto& rule : model.rules) {
-        if (rule.variable.has_value() && !rule.variable->empty() &&
-            (rule.type == "assignment" || rule.type == "rate")) {
-            assignment_variables.insert(*rule.variable);
+    if (has_any_reaction_alias_token(math_expression, model, resolved_reaction_id)) {
+        std::set<std::string> assignment_variables;
+        for (const auto& rule : model.rules) {
+            if (rule.variable.has_value() && !rule.variable->empty() &&
+                (rule.type == "assignment" || rule.type == "rate")) {
+                assignment_variables.insert(*rule.variable);
+            }
         }
-    }
-    OrderedMap<std::string, std::string> local_smap;
-    const auto& species_map = cached_species_map(model, local_smap);
+        OrderedMap<std::string, std::string> local_smap;
+        const auto& species_map = cached_species_map(model, local_smap);
 
-    auto lowerable_species = _lowerable_species_assignment_rules(model);
-    std::set<std::string> species_assignment_targets;
-    for (const auto& [v, _] : lowerable_species) {
-        species_assignment_targets.insert(standardize_name(v));
-    }
-    std::set<std::string> concentration_names;
-    for (const auto& [sp_id, sp] : model.species) {
-        std::string std = standardize_name(sp_id);
-        if (!sp.has_only_substance_units && species_assignment_targets.count(std) == 0) {
-            concentration_names.insert(std);
+        auto lowerable_species = _lowerable_species_assignment_rules(model);
+        std::set<std::string> species_assignment_targets;
+        for (const auto& [v, _] : lowerable_species) {
+            species_assignment_targets.insert(standardize_name(v));
         }
+        std::set<std::string> concentration_names;
+        for (const auto& [sp_id, sp] : model.species) {
+            std::string std = standardize_name(sp_id);
+            if (!sp.has_only_substance_units && species_assignment_targets.count(std) == 0) {
+                concentration_names.insert(std);
+            }
+        }
+        math_expression = _inline_reaction_fluxes(
+            math_expression,
+            model,
+            assignment_variables,
+            {},
+            concentration_names,
+            species_map,
+            replace_loc_params,
+            resolved_reaction_id);
     }
-    math_expression = _inline_reaction_fluxes(
-        math_expression,
-        model,
-        assignment_variables,
-        {},
-        concentration_names,
-        species_map,
-        replace_loc_params,
-        resolved_reaction_id);
     return math_expression;
 }
 
@@ -6173,15 +6249,23 @@ ProcessedRate process_reaction_rate_impl(
         reaction_id,
         options.feature_count_overrides.empty() ? nullptr : &options.feature_count_overrides);
 
-    std::set<std::string> reactant_compartments;
-    for (const auto& ref : reaction.reactants) {
-        auto it = model.species.find(ref.species);
-        if (it != model.species.end()) {
-            reactant_compartments.insert(it->second.compartment);
+    bool multi_reactant_compartments = false;
+    if (reaction.reactants.size() > 1) {
+        const std::string* first_comp = nullptr;
+        for (const auto& ref : reaction.reactants) {
+            auto it = model.species.find(ref.species);
+            if (it != model.species.end()) {
+                if (first_comp == nullptr) {
+                    first_comp = &it->second.compartment;
+                } else if (*first_comp != it->second.compartment) {
+                    multi_reactant_compartments = true;
+                    break;
+                }
+            }
         }
     }
 
-    if (reactant_compartments.size() > 1) {
+    if (multi_reactant_compartments) {
         std::string rate_name;
         auto rf_it = model.reaction_rate_functions.find(reaction.id);
         if (rf_it != model.reaction_rate_functions.end()) {
@@ -6208,10 +6292,17 @@ ProcessedRate process_reaction_rate_impl(
         return ProcessedRate{full_rate, true, true, true, false, false};
     }
 
-    std::set<std::string> known_species_names;
-    for (const auto& [sid, _] : model.species) {
-        known_species_names.insert(standardize_name(sid));
+    WriterModelCache& wcache = writer_cache_scope.cache();
+    if (!wcache.known_species_names.has_value() ||
+        wcache.known_species_names_size != model.species.size()) {
+        std::set<std::string> names;
+        for (const auto& [sid, _] : model.species) {
+            names.insert(standardize_name(sid));
+        }
+        wcache.known_species_names = std::move(names);
+        wcache.known_species_names_size = model.species.size();
     }
+    const std::set<std::string>& known_species_names = *wcache.known_species_names;
 
     std::vector<std::string> forward_ids = _reaction_species_ids(reaction.reactants, &model);
 
@@ -6234,8 +6325,11 @@ ProcessedRate process_reaction_rate_impl(
 
     std::optional<std::pair<std::string, std::string>> split;
     if (reaction.reversible) {
+        if (!wcache.protected_math_names.has_value()) {
+            (void)_protected_math_names(model);
+        }
         std::string converted_prepared =
-            convert_math_expression(prepared_math, _protected_math_names(model));
+            convert_math_expression(prepared_math, *wcache.protected_math_names);
         split = _split_reversible_rate(converted_prepared, model.multi_executable);
     }
 
@@ -6748,9 +6842,12 @@ std::string _inline_reaction_fluxes(
     const auto* rxn_aliases_ptr = &local_rxn_aliases;
 
     if (auto* cache = active_model_cache(model)) {
-        if (!cache->rxn_alias_to_id.has_value()) {
+        if (!cache->rxn_alias_to_id.has_value() ||
+            cache->rxn_alias_reactions_size != model.reactions.size()) {
             std::unordered_map<std::string, std::string> a2id;
             std::unordered_map<std::string, std::pair<std::string, std::string>> ra;
+            a2id.reserve(model.reactions.size() * 2);
+            ra.reserve(model.reactions.size());
             for (const auto& [rxn_id, _] : model.reactions) {
                 std::string std_id = standardize_name(rxn_id);
                 ra.emplace(rxn_id, std::make_pair(rxn_id, std_id));
@@ -6759,6 +6856,7 @@ std::string _inline_reaction_fluxes(
             }
             cache->rxn_alias_to_id = std::move(a2id);
             cache->rxn_aliases = std::move(ra);
+            cache->rxn_alias_reactions_size = model.reactions.size();
         }
         alias_to_id_ptr = &(*cache->rxn_alias_to_id);
         rxn_aliases_ptr = &(*cache->rxn_aliases);
