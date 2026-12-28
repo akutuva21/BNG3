@@ -184,8 +184,12 @@ bool isImplicitSaturatingMacro(
     const std::string lower = toLowerAscii(expr.name());
     const std::size_t nargs = expr.args().size();
     if (lower == "sat") {
+        // 3-arg Sat(Vmax, Km, S) is the explicit-substrate expression builtin
+        // (Expression.cpp); direct top-level A + B -> C Sat(k, K1, K2) is
+        // handled by the top-level special-rate path before this helper runs.
         return nargs == 1 ||
-               (!reactants.empty() && nargs >= 2 && nargs <= reactants.size() + 1);
+               (!reactants.empty() &&
+                (nargs == 2 || (nargs >= 4 && nargs <= reactants.size() + 1)));
     }
     if (lower == "mm") {
         return nargs == 2 && !reactants.empty();
@@ -444,7 +448,12 @@ OdeIntegrator::OdeIntegrator(const ast::Model& model, const GeneratedNetwork& ne
         if (function.getArgs().empty()) {
             const auto expanded = functionEvaluator_.expandFunctions(
                 function.getExpression());
-            scanExpressionDelaysAndTfun(expanded, true);
+            // Active reactions, parameters, compartment volumes, and algebraic
+            // residuals already scan expanded expressions with comparison
+            // tracking at their actual call-site delay offsets; avoid adding
+            // unshifted comparison roots for helper functions only called
+            // inside delay(fn(), tau).
+            scanExpressionDelaysAndTfun(expanded, false);
         }
     }
     for (const auto& parameter : model_.getParameters().all()) {
@@ -614,8 +623,130 @@ OdeIntegrator::OdeIntegrator(const ast::Model& model, const GeneratedNetwork& ne
 
 void OdeIntegrator::scanExpressionDelaysAndTfun(const ast::Expression& root,
                                                 bool scanClockComparisons) {
-    std::function<void(const ast::Expression&)> visit;
-    visit = [&](const ast::Expression& expression) {
+    std::function<bool(const ast::Expression&)> hasStateDep;
+    hasStateDep = [&](const ast::Expression& node) -> bool {
+        if (node.kind() == ast::ExpressionKind::Identifier) {
+            const auto& nm = node.name();
+            for (const auto& obs : model_.getObservables()) {
+                if (obs.getName() == nm) return true;
+            }
+            for (const auto& fn : model_.getFunctions()) {
+                if (fn.getName() == nm) return true;
+            }
+            if (nm.rfind("__substrate_", 0) == 0) return true;
+        } else if (node.kind() == ast::ExpressionKind::ObservableRef) {
+            return true;
+        } else if (node.kind() == ast::ExpressionKind::Function) {
+            const auto& nm = node.name();
+            for (const auto& fn : model_.getFunctions()) {
+                if (fn.getName() == nm) return true;
+            }
+        }
+        for (const auto& ch : node.args()) {
+            if (hasStateDep(ch)) return true;
+        }
+        return false;
+    };
+
+    std::unordered_set<std::string> shiftVisitingParams;
+    std::function<ast::Expression(const ast::Expression&, double)> shiftClockExpr;
+    shiftClockExpr = [&](const ast::Expression& node, double offset) -> ast::Expression {
+        if (offset == 0.0) return node;
+        using Kind = ast::ExpressionKind;
+        switch (node.kind()) {
+        case Kind::Number:
+            return node;
+        case Kind::Identifier: {
+            const auto& nm = node.name();
+            if (isClockSymbol(nm)) {
+                return ast::Expression::binary("-", node, ast::Expression::number(offset));
+            }
+            if (model_.getParameters().contains(nm)) {
+                bool isTimeDep = false;
+                try {
+                    isTimeDep = model_.getParameters().isTimeDependent(nm);
+                } catch (...) {}
+                if (isTimeDep && shiftVisitingParams.insert(nm).second) {
+                    auto expandedParam = functionEvaluator_.expandFunctions(
+                        model_.getParameters().get(nm).getExpression());
+                    auto shifted = shiftClockExpr(expandedParam, offset);
+                    shiftVisitingParams.erase(nm);
+                    return shifted;
+                }
+            }
+            return node;
+        }
+        case Kind::Unary:
+            if (node.args().size() == 1) {
+                return ast::Expression::unary(
+                    node.name(), shiftClockExpr(node.args().front(), offset));
+            }
+            return node;
+        case Kind::Binary:
+            if (node.args().size() == 2) {
+                return ast::Expression::binary(
+                    node.name(),
+                    shiftClockExpr(node.args()[0], offset),
+                    shiftClockExpr(node.args()[1], offset));
+            }
+            return node;
+        case Kind::Function: {
+            if (node.args().empty() && isClockSymbol(node.name())) {
+                return ast::Expression::binary("-", node, ast::Expression::number(offset));
+            }
+            std::vector<ast::Expression> shiftedArgs;
+            shiftedArgs.reserve(node.args().size());
+            for (const auto& ch : node.args()) {
+                shiftedArgs.push_back(shiftClockExpr(ch, offset));
+            }
+            return ast::Expression::function(node.name(), std::move(shiftedArgs));
+        }
+        case Kind::ObservableRef: {
+            std::vector<ast::Expression> shiftedArgs;
+            shiftedArgs.reserve(node.args().size());
+            for (const auto& ch : node.args()) {
+                shiftedArgs.push_back(shiftClockExpr(ch, offset));
+            }
+            return ast::Expression::observableRef(node.name(), std::move(shiftedArgs));
+        }
+        case Kind::TableFunction: {
+            if (node.args().empty()) return node;
+            return ast::Expression::tableFunction(
+                node.tableXValues(), node.tableYValues(), node.tableFilePath(),
+                shiftClockExpr(node.args().front(), offset), node.tableMethod());
+        }
+        }
+        return node;
+    };
+
+    auto applyDelayOffset = [&](const ast::Expression& expr, double offset) -> ast::Expression {
+        if (offset <= 0.0) return expr;
+        if (hasStateDep(expr)) {
+            return ast::Expression::function(
+                "delay", {expr, ast::Expression::number(offset)});
+        }
+        return shiftClockExpr(expr, offset);
+    };
+
+    std::unordered_set<std::string> scanVisitingParams;
+    std::function<void(const ast::Expression&, double)> visit;
+    visit = [&](const ast::Expression& expression, double clockDelayOffset) {
+        if (clockDelayOffset > 0.0 &&
+            expression.kind() == ast::ExpressionKind::Identifier) {
+            const auto& nm = expression.name();
+            if (model_.getParameters().contains(nm)) {
+                bool isTimeDep = false;
+                try {
+                    isTimeDep = model_.getParameters().isTimeDependent(nm);
+                } catch (...) {}
+                if (isTimeDep && scanVisitingParams.insert(nm).second) {
+                    const auto paramExpanded = functionEvaluator_.expandFunctions(
+                        model_.getParameters().get(nm).getExpression());
+                    visit(paramExpanded, clockDelayOffset);
+                    scanVisitingParams.erase(nm);
+                }
+            }
+        }
         // An adaptive solver can step across a pulse without observing either
         // edge. Keep comparison surfaces in the expression tree instead of
         // freezing numeric thresholds when SBML happens to be imported.
@@ -625,35 +756,12 @@ void OdeIntegrator::scanExpressionDelaysAndTfun(const ast::Expression& root,
             if (op == "<" || op == "<=" || op == ">" || op == ">=" ||
                 op == "==" || op == "!=" || op == "~=") {
                 const auto exprDependsOnRuntime = [&](const ast::Expression& e) -> bool {
-                    if (expressionDependsOnClock(e)) return true;
-                    std::function<bool(const ast::Expression&)> hasStateDep;
-                    hasStateDep = [&](const ast::Expression& node) -> bool {
-                        if (node.kind() == ast::ExpressionKind::Identifier) {
-                            const auto& nm = node.name();
-                            for (const auto& obs : model_.getObservables()) {
-                                if (obs.getName() == nm) return true;
-                            }
-                            for (const auto& fn : model_.getFunctions()) {
-                                if (fn.getName() == nm) return true;
-                            }
-                            if (nm.rfind("__substrate_", 0) == 0) return true;
-                        } else if (node.kind() == ast::ExpressionKind::Function) {
-                            const auto& nm = node.name();
-                            for (const auto& fn : model_.getFunctions()) {
-                                if (fn.getName() == nm) return true;
-                            }
-                        }
-                        for (const auto& ch : node.args()) {
-                            if (hasStateDep(ch)) return true;
-                        }
-                        return false;
-                    };
-                    return hasStateDep(e);
+                    return expressionDependsOnClock(e) || hasStateDep(e);
                 };
                 const auto pushSurface = [&](const ast::Expression& lhs, const ast::Expression& rhs) {
                     const auto diff = ast::Expression::binary("-", lhs, rhs);
                     if (exprDependsOnRuntime(diff)) {
-                        addClockComparisonSurface(diff);
+                        addClockComparisonSurface(applyDelayOffset(diff, clockDelayOffset));
                     }
                 };
                 const auto& lhs = expression.args()[0];
@@ -698,21 +806,41 @@ void OdeIntegrator::scanExpressionDelaysAndTfun(const ast::Expression& root,
             }
             if (indexedByTime) {
                 if (!expression.tableXValues().empty()) {
-                    const auto& xs = expression.tableXValues();
-                    tfunInlineStepKnots_.insert(
-                        tfunInlineStepKnots_.end(), xs.begin(), xs.end());
+                    for (double x : expression.tableXValues()) {
+                        tfunInlineStepKnots_.push_back(x + clockDelayOffset);
+                    }
                 } else if (!expression.tableFilePath().empty()) {
-                    timeIndexedTfunKeys_.insert(expression.tableFileKey());
-                    timeIndexedTfunKeys_.insert(expression.tableFilePath());
+                    if (clockDelayOffset > 0.0) {
+                        const auto shiftedClock = ast::Expression::binary(
+                            "-", ast::Expression::identifier("time"),
+                            ast::Expression::number(clockDelayOffset));
+                        const auto found = tfunFileStepKnotsByName_.find(expression.tableFileKey());
+                        if (found != tfunFileStepKnotsByName_.end()) {
+                            for (double k : found->second) {
+                                if (std::isfinite(k)) {
+                                    tfunInlineStepKnots_.push_back(k + clockDelayOffset);
+                                }
+                            }
+                        } else {
+                            clockExprFileTfunSpecs_.push_back(
+                                {shiftedClock, {}, expression.tableFileKey(),
+                                 expression.tableFilePath()});
+                        }
+                    } else {
+                        timeIndexedTfunKeys_.insert(expression.tableFileKey());
+                        timeIndexedTfunKeys_.insert(expression.tableFilePath());
+                    }
                 }
             } else if (!expression.args().empty()) {
                 const auto& counter = expression.args().front();
                 if (expressionDependsOnClock(counter)) {
+                    const ast::Expression effectiveCounter =
+                        applyDelayOffset(counter, clockDelayOffset);
                     if (!expression.tableXValues().empty()) {
                         for (double k : expression.tableXValues()) {
                             if (std::isfinite(k)) {
                                 addClockComparisonSurface(ast::Expression::binary(
-                                    "-", counter, ast::Expression::number(k)));
+                                    "-", effectiveCounter, ast::Expression::number(k)));
                             }
                         }
                     } else if (!expression.tableFilePath().empty()) {
@@ -721,31 +849,54 @@ void OdeIntegrator::scanExpressionDelaysAndTfun(const ast::Expression& root,
                             for (double k : found->second) {
                                 if (std::isfinite(k)) {
                                     addClockComparisonSurface(ast::Expression::binary(
-                                        "-", counter, ast::Expression::number(k)));
+                                        "-", effectiveCounter, ast::Expression::number(k)));
                                 }
                             }
                         } else {
                             clockExprFileTfunSpecs_.push_back(
-                                {counter, {}, expression.tableFileKey(),
+                                {effectiveCounter, {}, expression.tableFileKey(),
                                  expression.tableFilePath()});
                         }
                     }
                 } else {
+                    const ast::Expression effectiveCounter = (clockDelayOffset > 0.0)
+                        ? ast::Expression::function(
+                              "delay", {counter, ast::Expression::number(clockDelayOffset)})
+                        : counter;
                     if (!expression.tableXValues().empty()) {
                         stateTfunStepSpecs_.push_back(
-                            {counter, expression.tableXValues(), {}, {}});
+                            {effectiveCounter, expression.tableXValues(), {}, {}});
                     } else if (!expression.tableFilePath().empty()) {
                         stateTfunStepSpecs_.push_back(
-                            {counter, {}, expression.tableFileKey(),
+                            {effectiveCounter, {}, expression.tableFileKey(),
                              expression.tableFilePath()});
                     }
                 }
             }
         } else if (expression.kind() == ast::ExpressionKind::Function &&
                    (expression.name() == "tfun" || expression.name() == "TFUN")) {
+            auto recordTimeIndexedKey = [&](const std::string& key) {
+                if (clockDelayOffset > 0.0) {
+                    const auto found = tfunFileStepKnotsByName_.find(key);
+                    if (found != tfunFileStepKnotsByName_.end()) {
+                        for (double k : found->second) {
+                            if (std::isfinite(k)) {
+                                tfunInlineStepKnots_.push_back(k + clockDelayOffset);
+                            }
+                        }
+                    } else {
+                        const auto shiftedClock = ast::Expression::binary(
+                            "-", ast::Expression::identifier("time"),
+                            ast::Expression::number(clockDelayOffset));
+                        clockExprFileTfunSpecs_.push_back({shiftedClock, {}, key, key});
+                    }
+                } else {
+                    timeIndexedTfunKeys_.insert(key);
+                }
+            };
             if (expression.args().size() == 1 &&
                 expression.args()[0].kind() == ast::ExpressionKind::Identifier) {
-                timeIndexedTfunKeys_.insert(expression.args()[0].name());
+                recordTimeIndexedKey(expression.args()[0].name());
             } else if (expression.args().size() >= 2 &&
                        expression.args()[1].kind() == ast::ExpressionKind::Identifier) {
                 const auto& counter = expression.args()[0];
@@ -753,7 +904,7 @@ void OdeIntegrator::scanExpressionDelaysAndTfun(const ast::Expression& root,
                      (counter.kind() == ast::ExpressionKind::Function &&
                       counter.args().empty())) &&
                     isClockSymbol(counter.name())) {
-                    timeIndexedTfunKeys_.insert(expression.args()[1].name());
+                    recordTimeIndexedKey(expression.args()[1].name());
                 }
             }
         }
@@ -794,7 +945,7 @@ void OdeIntegrator::scanExpressionDelaysAndTfun(const ast::Expression& root,
             if (!isStaticDuration(duration)) {
                 hasDynamicExpressionDelay_ = true;
                 hasPositiveExpressionDelay_ = true;
-                for (const auto& child : expression.args()) visit(child);
+                for (const auto& child : expression.args()) visit(child, clockDelayOffset);
                 return;
             }
             const double delay = delayedTime(duration, model_);
@@ -806,10 +957,13 @@ void OdeIntegrator::scanExpressionDelaysAndTfun(const ast::Expression& root,
                 historyDelays_.push_back(delay);
                 hasPositiveExpressionDelay_ = true;
             }
+            visit(expression.args()[0], clockDelayOffset + delay);
+            visit(expression.args()[1], clockDelayOffset);
+            return;
         }
-        for (const auto& child : expression.args()) visit(child);
+        for (const auto& child : expression.args()) visit(child, clockDelayOffset);
     };
-    visit(root);
+    visit(root, 0.0);
 }
 
 bool OdeIntegrator::expressionDependsOnClock(const ast::Expression& expression) const {

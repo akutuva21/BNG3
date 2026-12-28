@@ -709,3 +709,73 @@ Persistent log of daily adversarial bug-hunting and bug-fixing passes across `Ru
   - Action chains across solvers & `InMemoryActionExecutor` vs `bng_cpp` CLI: `saveParameters`/`resetParameters` (with derived params, compartment volumes, overwritten derived formulas), `setParameter` with expressions, `setConcentration`/`addConcentration` with expressions and non-canonical site/complex ordering (including generated species in `NFnext`), `saveConcentrations`/`resetConcentrations`, `setVolume` + `continue=>1`, `t_start` + `sample_times` + `continue=>1`, `stop_if` + `continue=>1`, `print_functions=>1`, `parameter_scan` (`reset_conc=0/1`, reverse `par_min > par_max`, `ode`/`ssa`/`pla`/`psa`/`nfnext`/`nfcore`), `bifurcate` vs `BNG2.pl`, `readFile(.net)` action chains, `writeModel({evaluate_expressions=>1})`, `substanceUnits("Concentration")`, and bidirectional rules with `include_reactants`/`exclude_products`/`{MatchOnce}`.
 - **Lane 5 — Stochastic & Network-Free Solvers (vs `BNG2.pl` 2.9.5, native `NFsim`, ODE, exact laws)**:
   - `SSA`, `PLA`, `PSA`, `NFnext`, `NFcore`, and `RuleMonkey`: `Arrhenius` energy patterns (homodimer with `phi != 0.5`, overlapping patterns, `setParameter` on `G`, `Ea0`, `phi` + `continue=>1`), `MM` with symmetric dimer substrate, `Sat`/`Hill` with pure homodimer reactants, `{MatchOnce}` on bimolecular & both-sided homodimer rules, polyvalent double-bond unbinding (`+` and `.`), multi-site `A(b,b) + A(b,b)` homodimer, intermolecular and intramolecular bond rewiring, `DeleteMolecules` (partial & homodimer), `Species` count-relation observables (single & multi-pattern) in functional rates, symmetric dimer synthesis (`0 -> A(b!1).A(b!1)`), catalyst/deletion/head-to-tail asymmetric identical reactants, trimolecular `3A` and `2A+B`, `time`-dependent step pulses starting from `0` (`NFcore`/`RM`), `equil` equilibrium (`NFcore`/`RM`), `bng3_events` (`SSA` exact, `PLA`/`PSA`/`NFnext`/`NFcore`/`RM` fail-closed), `TotalRate` functional rate vs native `NFsim`, and HPP (`generate_hybrid_model`: homodimer, binding, `Species A()==0` across `NFnext`/`NFcore`/`RM`).
+
+
+---
+
+## 2026-12-28
+
+- **Base**: `origin/fix/daily-redteam-2026-12-27` (`b681412b`, stacked on PR `#42`) in `akutuva21/BNG3`
+- **Branch**: `fix/daily-redteam-2026-12-28`
+- **Hunted lanes**:
+  - **Lane 4**: ODE, DAE/IDA, Analytical Jacobians, Native Events (`bng3_events`), Delays (`delay=`, `delay()`), and TFUN (`cpp/engine/OdeIntegrator.cpp` vs closed-form analytical solutions, `libRoadRunner` 2.10.0, and cross-solver parity)
+  - **Lane 7**: Exporters & Cross-Backend Serialization (`cpp/io/NetWriter.cpp`, `SbmlWriter.cpp`, `PythonExportWriter.cpp`, `CppExportWriter.cpp`, `MatlabWriter.cpp`, `MexWriter.cpp`, `XppOdeWriter.cpp`, `BnglWriter.cpp`, `NetReader.cpp`, `python/bionetgen/jax_ode.py`, and `python/bionetgen/modelapi/sympy_odes.py`)
+- **Open PRs deduplicated against**: `#47` (`fix/cov-blindspots-2026-12-28`: MCP perturbation/edits), `#46` (`fix/oracle-fuzz-2026-12-28`: clock-function `time()` event roots & cyclic algebraic rule elimination), `#45` (`perf/daily-wasm-2026-12-27`: WASM/writer perf including `XppOdeWriter`/`SbmlMultiWriter`), `#44` (`perf/evolve-2026-12-27`: `Ullmann`/`PatternMatching`), `#43` (`chore/daily-code-health-2026-12-27`), `#42` (`fix/daily-redteam-2026-12-27`), `#41` (`fix/oracle-fuzz-2026-12-27`: CVODE reinit on propagated delay discontinuities), `#37`, `#31`, `#30` (`jax_ssa.py`).
+
+### Fixed Bugs
+
+1. **RT-2026-12-28-01 (Critical — `cpp/io/NetWriter.cpp`, affecting all 7 exporters: `SbmlWriter`, `SbmlMultiWriter`, `PythonExportWriter`, `CppExportWriter`, `MatlabWriter`, `MexWriter`, `XppOdeWriter`, plus `sympy_odes`)**:
+   - **(a)** `detail::expandTopLevelRateExpression()` inlined user functions (`inlineModelFunctions`) *before* calling `expandSingleSaturatingMacro(..., /*allowExplicitSubstrateTopLevel=*/true, consumedReactants)`. Any user function returning an explicit-substrate saturating builtin (`f() = Sat(Vmax, Km, Ctot)`, `f() = MM(Vmax, Km, Ctot)`, `f() = MM(Vmax, Km, Ctot, E)`, or `f() = Hill(Vmax, Km, n, Ctot)`) was misclassified as a top-level implicit saturating rate macro, dropping the reactant concentration factor `* [A]` (and for `Sat(Vmax, Km, Ctot)`, even discarding `Ctot` and substituting `[A]`), producing `+387%` to `+531%` errors across every ODE/SBML/code exporter.
+   - **(b)** Inside `expandSingleSaturatingMacro()`, direct top-level explicit-substrate 3/4-arg `MM(kcat, Km, S[, E])` and 4-arg `Hill(Vmax, Kh, n, S)` on 2+ reactant rules (`A() + B() -> C() MM(Vmax, Km, Dtot, E)` / `Hill(Vmax, Km, n, Dtot)`) erroneously multiplied the complete explicit flux by extra reactants `R_1 * R_2 * ...` (`* [B]`), disagreeing with `OdeIntegrator.cpp` lines 3464/3474/3480 by `-36%` to `-38%`.
+   - **Minimal reproducers**:
+     - `A(0)=5, C(0)=4`, `f_rate() = Sat(2, 3, Ctot) | MM(2, 3, Ctot) | MM(2, 3, Ctot, 1) | Hill(2, 3, 2, Ctot)`, `A() -> B() f_rate()`, `t_end=2.0`.
+     - `A(0)=5, B(0)=4, D(0)=3`, `A() + B() -> C() MM(2, 3, Dtot, 1) | MM(2, 3, Dtot) | Hill(2, 3, 2, Dtot)`, `t_end=1.0`.
+   - **Independent oracle comparison (closed-form analytical solutions + native `OdeIntegrator` + `libRoadRunner` 2.10.0 + executed `writeCPYfile` + compiled SUNDIALS `writeCPPfile`)**:
+     - Exact `A(2)` for `sat3`/`mm3`/`mm4`/`hill4` function rates: `0.508507`, `0.508507`, `0.586164`, `0.386524`. Before fix, `PythonExportWriter`, `CppExportWriter`, and `SbmlWriter`/`libRoadRunner` produced `2.770851` (`+445%`), `2.714286` (`+434%`), `2.856406` (`+387%`), and `2.440000` (`+531%`).
+     - Exact `A(1)` for direct 2-reactant `mm4`/`mm3`/`hill4`: `4.082763`, `4.000000`, `4.000000`. Before fix, exporters produced `2.600...` and `2.471518` (`-36%` to `-38%`).
+   - **Root cause**: `expandTopLevelRateExpression()` checked top-level saturating macros on the post-inlined AST instead of the original `rawExpr`, and `expandSingleSaturatingMacro()` unconditionally appended `* reactants[1..]` for explicit-substrate `MM` (3/4-arg) and `Hill` (4-arg). Restricted `allowExplicitSubstrateTopLevel=true` to direct top-level `Sat`/`MM`/`Hill` calls on `rawExpr`, and omitted extra-reactant multiplication for explicit-substrate `MM` (3/4-arg) and `Hill` (4-arg).
+   - **Fix commit**: `cfb2d954` (`fix(io): preserve explicit-substrate Sat/MM/Hill function rates and direct multi-reactant fluxes in exporters`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_28.py::test_exporters_preserve_explicit_sat_mm_hill_function_rates` (`sat3`, `mm3`, `mm4`, `hill4` across ODE, Python export, compiled C++ export, SBML/`libRoadRunner`)
+     - `tests/python/test_redteam_2026_12_28.py::test_exporters_preserve_direct_explicit_mm_and_hill_multi_reactant_flux` (`mm4`, `mm3`, `hill4` across ODE, Python export, compiled C++ export, SBML/`libRoadRunner`)
+
+2. **RT-2026-12-28-02 (Critical — `cpp/engine/OdeIntegrator.cpp`, `cpp/io/NetWriter.cpp`, `python/bionetgen/jax_ode.py`, affecting `ODE`, `SSA`, `PLA`, `PSA`, `JAX ODE`, and all 7 exporters)**:
+   - `isImplicitSaturatingMacro()` and `containsImplicitSaturatingMacroForArity()` matched `nargs >= 2 && nargs <= reactants.size() + 1` for `Sat`, misclassifying the explicit 3-arg expression builtin `Sat(Vmax, Km, S)` (`Expression.cpp:1042`, also emitted by BNG3's SBML Atomizer into `begin functions`) as a 2-reactant implicit saturation macro `Sat(k, K1, K2)` whenever used inside a user function or compound expression on a 2+ reactant rule.
+   - **Minimal reproducer**: `A(0)=10, D(0)=10, C(0)=4`, `f_sat() = Sat(2, 3, Ctot)` (and `1.0 + Sat(2, 3, Ctot)`), `A() + D() -> B() f_sat()`, `t_end=0.5`.
+   - **Independent oracle comparison (closed-form `10/(1 + 10*k_eff*t)` + `NFcore` stochastic ensemble)**:
+     - Exact `A(0.5) = 1.489362` (bare) and `0.853659` (compound); `NFcore` matched exact (`1.5250 ± 0.1117`).
+     - Before fix, BNG3 `ODE`, `SSA`, `JAX ODE`, and all exporters evaluated `2*A/(3+A) * D/(Ctot+D)`, yielding `9.458446` (`+535%` error) and `1.601952` (`+88%` error).
+   - **Root cause**: `isImplicitSaturatingMacro` treated `nargs == 3` for `Sat` as implicit when `reactants.size() >= 2`. Excluded `nargs == 3` from embedded/function-inlined implicit `Sat` classification across `OdeIntegrator.cpp`, `NetWriter.cpp`, and `jax_ode.py` while keeping canonical direct top-level `A() + B() -> C() Sat(k, K1, K2)` intact via the dedicated top-level special-rate path.
+   - **Fix commit**: `9b54cf2b` (`fix(ode,io,jax): treat 3-arg Sat(Vmax,Km,S) inside functions and compound rates as explicit builtin`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_28.py::test_sat3_builtin_in_function_on_two_reactant_rule_matches_exact` (`bare_sat3`, `compound_sat3` across ODE, SSA, Python export, compiled C++ export, SBML/`libRoadRunner`, `.net` round-trip, and JAX ODE)
+     - `tests/python/test_redteam_2026_12_28.py::test_direct_top_level_sat3_two_reactant_macro_preserved`
+
+3. **RT-2026-12-28-03 (High — `cpp/engine/OdeIntegrator.cpp`)**:
+   - `OdeIntegrator::scanExpressionDelaysAndTfun()` recursed into `delay(expr, tau)` without propagating the enclosing constant lag `tau` onto inner `step`-TFUN knots, affine-time `tfun` counters, time-dependent parameters, or clock/state piecewise comparison surfaces (`if(time >= ..., ...)` / `if(Atot >= ..., ...)`). In addition, the fallback scan over all 0-arg model functions registered unshifted comparison roots for helper functions that were only invoked inside `delay(fn(), tau)`.
+   - **Minimal reproducers**:
+     - `pulse() = tfun([0, 0.5, 0.55, 2.0], [0, 100, 0, 0], time, method=>"step")`, `f() = delay(pulse(), 0.5)`, `0 -> B() f()`, `t_end=2, n_steps=4` (plus affine `2*time`, parameter-backed `p_pulse`, nested `delay(delay(pulse(), 0.2), 0.3)`, and clock `if(time >= 0.5 && time < 0.55, 100, 0)`).
+     - `A(0)=10, A() -> 0 1`, `spulse() = if(Atot >= 5.0 && Atot < 5.05, 100, 0)`, `f() = delay(spulse(), 0.5)`, `0 -> B() f()`, `t_end=2, n_steps=4`.
+   - **Independent oracle comparison (closed-form pulse integrals + fine-grid CVODE)**:
+     - Exact delayed clock pulse integral is `B(2) = 5.000000` (fine-grid `n_steps=400` yields `5.000000`); before fix, `n_steps=4` stepped completely over the delayed pulse (`B(2) = 0.0`, `100%` error) across all 5 variants.
+     - Exact delayed state `if()` pulse integral is `B(2) = 100 * ln(5.05 / 5.0) = 0.995033`; before fix, CVODE aborted with `RuntimeError: CVODE failed with flag -3` at `t = 1.18319685`.
+   - **Root cause**: `scanExpressionDelaysAndTfun()` lacked a cumulative `clockDelayOffset` parameter and scanned auxiliary 0-arg helper functions with `scanClockComparisons = true`. Propagated `clockDelayOffset + delay` into `delay(expr, tau)`'s inner expression (shifting inline/file-backed time knots, clock comparison surfaces, time-dependent parameter bodies, and wrapping state-dependent TFUN/comparison surfaces in `delay(..., offset)`), and set `scanClockComparisons = false` on the fallback helper-function loop since active reactions, parameters, compartment volumes, and algebraic residuals already scan expanded expressions at their actual call-site offsets.
+   - **Fix commit**: `9e25ebd5` (`fix(ode): shift inner step-TFUN knots and clock/state discontinuity surfaces by enclosing delay(expr, tau)`).
+   - **Regression tests**:
+     - `tests/python/test_redteam_2026_12_28.py::test_delay_preserves_inner_clock_step_tfun_and_piecewise_pulses` (`step_tfun`, `affine_step_tfun`, `param_step_tfun`, `nested_delay_step_tfun`, `clock_if_pulse`)
+     - `tests/python/test_redteam_2026_12_28.py::test_delay_preserves_inner_state_if_pulse_without_cvode_failure`
+
+### Deferred / Reproduced Only
+
+- None.
+
+### Probed / Clean Surfaces
+
+- **Lane 4 — ODE, DAE/IDA, Analytical Jacobians, Native Events, Delays & TFUN (vs exact laws & cross-solver parity)**:
+  - Dense BDF (`sparse=>0`) vs sparse GMRES (`sparse=>1`) vs Adams (`stiff=>0`) analytical Jacobian parity on stiff `TotalRate` functional rates, `substanceUnits("Concentration")` + compartments, 4-arg `MM`, `Species` count-relation observables (`A()==2`), and state-dependent `pow(Atot, Btot)`.
+  - Index-1 DAE/IDA (`dense` & `sparse`): nonlinear `Y^3 + Y - X = 0`, `t_start > 0`, `stop_if` on algebraic variable, `steady_state=>1`, `sample_times`, fixed `$species` in constraint, non-unit compartments, `bng3_events` with `delay > 0`, `persistent: false` cancellation, `initial_value: false` at `t=0`, event modifying differential species, and compound `&&` triggers.
+  - Native events (`bng3_events`) across `continue=>1` (pending delayed events across phase boundaries, `setParameter` triggering at phase boundary, `t_start > 0` + `initial_value: false`), simultaneous delayed events with priority + `use_values_from_trigger_time: false`, re-triggering queued delayed events via oscillating flip-flop + `persistent: false` cancel-then-retrigger, state-dependent `delay` expressions, `delay(Atot, tau)` triggers, `bng3_events` + `NonConsuming` delayed reactions, `bng3_events` + `step`-TFUN, `bng3_events` + `substanceUnits("Concentration")` + compartment volume parameter updates, and `SSA` delayed parameter-mutating events.
+  - Delays & TFUN across `continue=>1` and `t_start > 0`: `delay=tau` (Consuming/NonConsuming), `delay(expr, tau)` with `setParameter` and `setConcentration` between phases, state-dependent `delay(Atot, tau(Atot))` across `continue=>1`, and `step`-TFUN across `continue=>1`.
+- **Lane 7 — Exporters & Cross-Backend Serialization (vs exact laws, native ODE, & `libRoadRunner` 2.10.0)**:
+  - DAE fail-closed guards verified across `write_matlab`, `write_net`, `write_bngl`, `write_xml`, `write_latex`, `sympy_odes`, and `jax_ode` (with `write_sbml` / `sbml_multi` preserving `<algebraicRule>`).
+  - `PythonExportWriter` (`writeCPYfile`), `CppExportWriter` (`writeCPPfile`, compiled vs SUNDIALS), `SbmlWriter` (`libRoadRunner`, 0 `libsbml` errors), `NetWriter -> NetReader`, `BnglWriter`, and `jax_ode`: `rint(-2.5)`/`rint(-3.5)`, `rem(-7,3)`, `quotient(-7,3)`, `^^` XOR, `mratio`, `if()` short-circuiting (`1/0` guard in functions and parameters), duplicate-knot `tfun`, `step`-TFUN, `TotalRate` in compartments, `fixed $species` in compartments, zero-order compartmental synthesis, time-dependent parameters, multi-arg functions, local functions with global observables + `setParameter`, compound `Sat + k`, homodimer `Sat`/`Hill`, `delay=` + `NonConsuming` + `t_start > 0`, and `bng3_events` BNGL round-trip.
