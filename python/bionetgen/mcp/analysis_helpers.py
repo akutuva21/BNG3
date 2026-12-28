@@ -1529,52 +1529,24 @@ def perturbation_screen_impl(
                     model.set_parameter(k, v)
 
     if "species_knockdown" in perturbations or "molecule_knockout" in perturbations:
-        for sp_idx, seed in enumerate(model.seed_species):
-            # Re-parse with zeroed/scaled seed line if needed cleanly
-            lines = code.splitlines() if code else []
-            if lines:
-                new_lines = []
-                in_seed = False
-                seen_idx = 0
-                for ln in lines:
-                    s = ln.strip()
-                    if s.lower().startswith(
-                        "begin seed species"
-                    ) or s.lower().startswith("begin species"):
-                        in_seed = True
-                        new_lines.append(ln)
-                        continue
-                    if s.lower().startswith("end seed species") or s.lower().startswith(
-                        "end species"
-                    ):
-                        in_seed = False
-                        new_lines.append(ln)
-                        continue
-                    if in_seed and s and not s.startswith("#"):
-                        if seen_idx == sp_idx:
-                            parts = s.split()
-                            if len(parts) >= 2:
-                                new_lines.append(
-                                    f"  {parts[0]} ({parts[1]})*{float(knockdown_fraction)}"
-                                )
-                            else:
-                                new_lines.append(ln)
-                        else:
-                            new_lines.append(ln)
-                        seen_idx += 1
-                    else:
-                        new_lines.append(ln)
-                pert_m = BioNetGenModel(_cpp.parse_string("\n".join(new_lines)))
-                sim_kd = pert_m.simulate(
-                    method="ode", t_end=float(t_end), n_steps=int(n_steps)
-                )
-                entries.append(
-                    {
-                        "type": "species_knockdown",
-                        "target": seed.pattern,
-                        "score": score_delta(sim_kd),
-                    }
-                )
+        source = code or model.to_bngl()
+        for seed in model.seed_species:
+            perturbed = BioNetGenModel(_cpp.parse_string(source))
+            perturbed.set_seed_species_amount(
+                seed.pattern,
+                f"({seed.amount.to_bngl_string()}) * {float(knockdown_fraction)}",
+                compartment=seed.compartment or None,
+            )
+            sim_kd = perturbed.simulate(
+                method="ode", t_end=float(t_end), n_steps=int(n_steps)
+            )
+            entries.append(
+                {
+                    "type": "species_knockdown",
+                    "target": seed.pattern,
+                    "score": score_delta(sim_kd),
+                }
+            )
 
     entries.sort(key=lambda e: e["score"], reverse=True)
     return {"metric": metric, "observables": obs_names, "perturbations": entries}
