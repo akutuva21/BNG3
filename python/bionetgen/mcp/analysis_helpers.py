@@ -1894,6 +1894,27 @@ def edit_model_impl(
                 return True
         return False
 
+    def remove_in_block(block: str, entry: str) -> bool:
+        in_block = False
+        for i, line in enumerate(lines):
+            text = line.partition("#")[0].strip()
+            marker = " ".join(text.lower().split())
+            if marker == f"begin {block}":
+                in_block = True
+            elif marker == f"end {block}":
+                in_block = False
+            elif in_block and re.match(entry, text):
+                end = i + 1
+                while (
+                    end < len(lines)
+                    and "#" not in lines[end - 1]
+                    and lines[end - 1].rstrip().endswith("\\")
+                ):
+                    end += 1
+                del lines[i:end]
+                return True
+        return False
+
     for op in operations:
         act = str(op["action"])
         if act in {"set_parameter", "add_parameter"}:
@@ -1935,32 +1956,18 @@ def edit_model_impl(
             if insert_in_block(["observables"], obs_line):
                 applied.append(op)
         elif act == "remove_observable":
-            name = str(op["name"])
-            lines = [
-                ln
-                for ln in lines
-                if not (
-                    ln.strip().startswith(("Molecules ", "Species "))
-                    and len(ln.strip().split()) >= 2
-                    and ln.strip().split()[1] == name
-                )
-            ]
-            applied.append(op)
+            name = re.escape(str(op["name"]))
+            if remove_in_block(
+                "observables", rf"(?i:Molecules|Species|Counter)\s+{name}(?!\S)"
+            ):
+                applied.append(op)
         elif act == "add_rule":
             if insert_in_block(["reaction rules"], str(op["rule"])):
                 applied.append(op)
         elif act in {"remove_rule", "knockout_rule"}:
-            target = str(op["name"])
-            new_lines = []
-            for ln in lines:
-                s = ln.strip()
-                if s.startswith(f"{target}:"):
-                    if act == "knockout_rule":
-                        continue
-                else:
-                    new_lines.append(ln)
-            lines = new_lines
-            applied.append(op)
+            label = str(op["name"]).strip().removesuffix(":")
+            if label and remove_in_block("reaction rules", rf"{re.escape(label)}\s*:"):
+                applied.append(op)
         elif act == "add_molecule_type":
             if insert_in_block(["molecule types"], str(op["definition"])):
                 applied.append(op)
