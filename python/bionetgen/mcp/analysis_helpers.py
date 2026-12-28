@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -1464,6 +1465,38 @@ def dose_response_impl(
     }
 
 
+def _perturbed_rules(model: BioNetGenModel, fraction: float):
+    rules = model.reaction_rules
+    if not rules:
+        return
+    # The native writer emits one line per rule in model order. Work on
+    # that representation so continuations and comments cannot shift indices.
+    source = model.to_bngl()
+    start, end = model._block_body(source, "reaction rules")
+    lines = source[start:end].strip("\n").splitlines()
+    if len(lines) != len(rules):
+        raise ValueError("Cannot map reaction rules to serialized model")
+    for r_idx, rule in enumerate(rules):
+        edited = lines.copy()
+        if fraction == 0:
+            del edited[r_idx]
+        else:
+            # Both the snapshot and the writer use Expression.toBnglString.
+            # Scale the selected rates, never a parameter shared with other rules.
+            rates = ", ".join(rule.rates)
+            field = rf"(?<!\S){re.escape(rates)}(?!\S)"
+            scaled = ", ".join(f"({rate})*{fraction}" for rate in rule.rates)
+            edited[r_idx], count = re.subn(
+                field, lambda _, value=scaled: value, lines[r_idx]
+            )
+            if not rates or count != 1:
+                raise ValueError(f"Cannot isolate rates for rule {rule.rule_name}")
+        updated = source[:start] + "\n" + "\n".join(edited) + "\n" + source[end:]
+        yield rule.label or f"Rule_{r_idx + 1}", BioNetGenModel(
+            _cpp.parse_string(updated)
+        )
+
+
 def perturbation_screen_impl(
     model: BioNetGenModel,
     observables: Sequence[str],
@@ -1485,7 +1518,7 @@ def perturbation_screen_impl(
             w = np.asarray(wt.observables[name], dtype=float)
             p = np.asarray(sim_res.observables[name], dtype=float)
             diffs.append(p - w)
-        dmat = np.concatenate(diffs)
+        dmat = np.stack(diffs)
         if metric == "max_absolute":
             return float(np.max(np.abs(dmat)))
         if metric == "endpoint":
@@ -1498,83 +1531,43 @@ def perturbation_screen_impl(
                 )
             )
         if metric == "integral_absolute":
-            return float(np.sum(np.abs(dmat)) * (float(t_end) / max(1, int(n_steps))))
+            # Integrate the summed absolute deviation on the actual output grid.
+            total = np.abs(dmat).sum(axis=0)
+            return float(np.dot(np.diff(wt.time), (total[1:] + total[:-1]) / 2))
         return float(np.sqrt(np.mean(dmat**2)))
 
     if "rule_knockout" in perturbations or "pairwise_rules" in perturbations:
-        rules = list(model.reaction_rules)
-        for r_idx, rule in enumerate(rules):
-            # Knock out by overriding rate parameters matching rule rates if named, or rebuilding rule lines
-            rname = rule.label or f"Rule_{r_idx + 1}"
-            rate_tokens = list(rule.rates)
-            orig_p = {}
-            for tok in rate_tokens:
-                if any(p.name == tok for p in model.parameters):
-                    orig_p[tok] = param_value(model.get_parameter(tok))
-                    model.set_parameter(tok, float(knockdown_fraction) * orig_p[tok])
-            try:
-                if orig_p:
-                    sim_ko = model.simulate(
-                        method="ode", t_end=float(t_end), n_steps=int(n_steps)
-                    )
-                    entries.append(
-                        {
-                            "type": "rule_knockout",
-                            "target": rname,
-                            "score": score_delta(sim_ko),
-                        }
-                    )
-            finally:
-                for k, v in orig_p.items():
-                    model.set_parameter(k, v)
+        for target, perturbed in _perturbed_rules(model, knockdown_fraction):
+            sim_ko = perturbed.simulate(
+                method="ode", t_end=float(t_end), n_steps=int(n_steps)
+            )
+            entries.append(
+                {
+                    "type": "rule_knockout",
+                    "target": target,
+                    "score": score_delta(sim_ko),
+                }
+            )
 
     if "species_knockdown" in perturbations or "molecule_knockout" in perturbations:
-        for sp_idx, seed in enumerate(model.seed_species):
-            # Re-parse with zeroed/scaled seed line if needed cleanly
-            lines = code.splitlines() if code else []
-            if lines:
-                new_lines = []
-                in_seed = False
-                seen_idx = 0
-                for ln in lines:
-                    s = ln.strip()
-                    if s.lower().startswith(
-                        "begin seed species"
-                    ) or s.lower().startswith("begin species"):
-                        in_seed = True
-                        new_lines.append(ln)
-                        continue
-                    if s.lower().startswith("end seed species") or s.lower().startswith(
-                        "end species"
-                    ):
-                        in_seed = False
-                        new_lines.append(ln)
-                        continue
-                    if in_seed and s and not s.startswith("#"):
-                        if seen_idx == sp_idx:
-                            parts = s.split()
-                            if len(parts) >= 2:
-                                new_lines.append(
-                                    f"  {parts[0]} ({parts[1]})*{float(knockdown_fraction)}"
-                                )
-                            else:
-                                new_lines.append(ln)
-                        else:
-                            new_lines.append(ln)
-                        seen_idx += 1
-                    else:
-                        new_lines.append(ln)
-                pert_m = BioNetGenModel(_cpp.parse_string("\n".join(new_lines)))
-                sim_kd = pert_m.simulate(
-                    method="ode", t_end=float(t_end), n_steps=int(n_steps)
-                )
-                entries.append(
-                    {
-                        "type": "species_knockdown",
-                        "target": seed.pattern,
-                        "score": score_delta(sim_kd),
-                    }
-                )
+        source = code or model.to_bngl()
+        for seed in model.seed_species:
+            perturbed = BioNetGenModel(_cpp.parse_string(source))
+            perturbed.set_seed_species_amount(
+                seed.pattern,
+                f"({seed.amount.to_bngl_string()}) * {float(knockdown_fraction)}",
+                compartment=seed.compartment or None,
+            )
+            sim_kd = perturbed.simulate(
+                method="ode", t_end=float(t_end), n_steps=int(n_steps)
+            )
+            entries.append(
+                {
+                    "type": "species_knockdown",
+                    "target": seed.pattern,
+                    "score": score_delta(sim_kd),
+                }
+            )
 
     entries.sort(key=lambda e: e["score"], reverse=True)
     return {"metric": metric, "observables": obs_names, "perturbations": entries}
@@ -1887,6 +1880,28 @@ end model"""
     }
 
 
+def _remove_block_entry(lines: list[str], block: str, entry: str) -> bool:
+    in_block = False
+    for i, line in enumerate(lines):
+        text = line.partition("#")[0].strip()
+        marker = " ".join(text.lower().split())
+        if marker == f"begin {block}":
+            in_block = True
+        elif marker == f"end {block}":
+            in_block = False
+        elif in_block and re.match(entry, text):
+            end = i + 1
+            while (
+                end < len(lines)
+                and "#" not in lines[end - 1]
+                and lines[end - 1].rstrip().endswith("\\")
+            ):
+                end += 1
+            del lines[i:end]
+            return True
+    return False
+
+
 def edit_model_impl(
     code: str, operations: Sequence[Mapping[str, Any]]
 ) -> Dict[str, Any]:
@@ -1942,32 +1957,20 @@ def edit_model_impl(
             if insert_in_block(["observables"], obs_line):
                 applied.append(op)
         elif act == "remove_observable":
-            name = str(op["name"])
-            lines = [
-                ln
-                for ln in lines
-                if not (
-                    ln.strip().startswith(("Molecules ", "Species "))
-                    and len(ln.strip().split()) >= 2
-                    and ln.strip().split()[1] == name
-                )
-            ]
-            applied.append(op)
+            name = re.escape(str(op["name"]))
+            if _remove_block_entry(
+                lines, "observables", rf"(?i:Molecules|Species|Counter)\s+{name}(?!\S)"
+            ):
+                applied.append(op)
         elif act == "add_rule":
             if insert_in_block(["reaction rules"], str(op["rule"])):
                 applied.append(op)
         elif act in {"remove_rule", "knockout_rule"}:
-            target = str(op["name"])
-            new_lines = []
-            for ln in lines:
-                s = ln.strip()
-                if s.startswith(f"{target}:"):
-                    if act == "knockout_rule":
-                        continue
-                else:
-                    new_lines.append(ln)
-            lines = new_lines
-            applied.append(op)
+            label = str(op["name"]).strip().removesuffix(":")
+            if label and _remove_block_entry(
+                lines, "reaction rules", rf"{re.escape(label)}\s*:"
+            ):
+                applied.append(op)
         elif act == "add_molecule_type":
             if insert_in_block(["molecule types"], str(op["definition"])):
                 applied.append(op)
