@@ -522,16 +522,12 @@ BNG_HOST_NOINLINE HostResponse handleSessionOpen(HostContext& ctx, JsonValue& re
             "session_open", "failed", "compile", "OVERRIDE_ERROR", ex.what(), prov));
     }
 
-    std::unique_ptr<bng::compile::Document> overriddenDoc;
-    const bng::compile::Document* doc = &executor->document();
-    if (!paramOverrides.empty() || !compOverrides.empty()) {
-        try {
-            overriddenDoc = std::make_unique<bng::compile::Document>(*model);
-            doc = overriddenDoc.get();
-        } catch (const std::exception& ex) {
-            return makeJsonResponse(buildErrorJson(
-                "session_open", "failed", "compile", "COMPILE_ERROR", ex.what(), prov));
-        }
+    const bng::compile::Document* doc = nullptr;
+    try {
+        doc = &executor->document();
+    } catch (const std::exception& ex) {
+        return makeJsonResponse(buildErrorJson(
+            "session_open", "failed", "compile", "COMPILE_ERROR", ex.what(), prov));
     }
 
     const auto netCap = bng::compile::capabilitiesFor(
