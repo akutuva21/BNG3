@@ -146,9 +146,14 @@ struct WriterModelCache {
     std::optional<std::unordered_map<std::string, std::string>> conc_to_std;
 
     // Reaction alias index (alias_to_id, id -> [raw_id, std_id])
+    std::size_t rxn_alias_reactions_size = 0;
     std::optional<std::unordered_map<std::string, std::string>> rxn_alias_to_id;
     std::optional<std::unordered_map<std::string, std::pair<std::string, std::string>>>
         rxn_aliases;
+
+    // Standardized species name set (guarded by model.species.size()).
+    std::size_t known_species_names_size = 0;
+    std::optional<std::set<std::string>> known_species_names;
 };
 
 class WriterModelCacheScope {
