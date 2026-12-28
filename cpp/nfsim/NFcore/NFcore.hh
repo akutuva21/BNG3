@@ -496,8 +496,7 @@ namespace NFcore
 			return index;
 		}
 
-		virtual const char* what() const throw()
-  		{
+		virtual const char* what() const throw() override {
     		return "Species scope parameter exception";
   		}
 

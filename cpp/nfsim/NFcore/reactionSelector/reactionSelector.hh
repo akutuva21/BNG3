@@ -66,20 +66,20 @@ namespace NFcore
 			DirectSelector(vector <ReactionClass *> &rxns, System *sys);
 			virtual ~DirectSelector();
 
-			virtual double refactorPropensities();
+			virtual double refactorPropensities() override;
 
 
-			virtual double update(ReactionClass *r,double oldA, double newA);
-			virtual double updateBatch(vector<ReactionClass *> &rxns);
+			virtual double update(ReactionClass *r,double oldA, double newA) override;
+			virtual double updateBatch(vector<ReactionClass *> &rxns) override;
 			virtual double updateBatch(vector<ReactionClass *> &rxns,
-					const vector<double> &oldAs);
+					const vector<double> &oldAs) override;
 			virtual double updateCompactPartnerPoolBatch(
 					const vector<ReactionClass *> &rxns,
 					int oldPoolSize, int newPoolSize,
-					unsigned long long deferredGeneration);
-			virtual double getNextReactionClass(ReactionClass *&rc);
-			virtual double getAtot();
-			virtual double getCheckedAtot();
+					unsigned long long deferredGeneration) override;
+			virtual double getNextReactionClass(ReactionClass *&rc) override;
+			virtual double getAtot() override;
+			virtual double getCheckedAtot() override;
 
 
 		protected:
@@ -141,12 +141,12 @@ namespace NFcore
 			LogClassSelector(vector <ReactionClass *> &rxns, System *sys);
 			virtual ~LogClassSelector();
 
-			virtual double refactorPropensities();
+			virtual double refactorPropensities() override;
 
 
-			virtual double update(ReactionClass *r,double oldA, double newA);
-			virtual double getNextReactionClass(ReactionClass *&rc);
-			virtual double getAtot();
+			virtual double update(ReactionClass *r,double oldA, double newA) override;
+			virtual double getNextReactionClass(ReactionClass *&rc) override;
+			virtual double getAtot() override;
 
 
 		protected:

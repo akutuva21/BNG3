@@ -55,7 +55,7 @@ namespace NFcore
 			/*!
 				Returns the number of mappingSets that have been added to this list
 			 */
-			virtual int size() const { return n_mappingSets; };
+			virtual int size() const override { return n_mappingSets; };
 
 			void noteMappedComplexSize(int complexSize) {
 				if (complexSize > 1) anyMultiMoleculeComplex = true;
@@ -90,18 +90,18 @@ namespace NFcore
 				to map (usually by comparing to some template molecule).  Warning: even if you don't use
 				this mapping set, it will be counted until you pop it! (see popLastMappingSet()).
 			 */
-			virtual MappingSet * pushNextAvailableMappingSet();
+			virtual MappingSet * pushNextAvailableMappingSet() override;
 
 			/*!
 				Removes the very last mappingSet that was added to the list.
 			 */
-			virtual void popLastMappingSet();
+			virtual void popLastMappingSet() override;
 
 			/*!
 				Removes the mapping set with the specified mappingSetId.  Be careful here: make sure the mapping
 				set is actually on the list before trying to remove or else this will give you an error!
 			 */
-			virtual void removeMappingSet(unsigned int mappingSetId);
+			virtual void removeMappingSet(unsigned int mappingSetId) override;
 
 			/*!
 				Randomly selects a MappingSet from the list of available MappingSets.
@@ -122,7 +122,7 @@ namespace NFcore
 			 * @param mappingSetId
 			 * @return
 			 */
-			virtual MappingSet * getMappingSet(unsigned int mappingSetId) const;
+			virtual MappingSet * getMappingSet(unsigned int mappingSetId) const override;
 			virtual MappingSet * getWriteableMappingSet(unsigned int mappingSetId);
 
 			/*!
@@ -135,7 +135,7 @@ namespace NFcore
 			/*!
 				Outputs basic details about this list - used only for debugging.
 			 */
-			virtual void printDetails() const;
+			virtual void printDetails() const override;
 
 		protected:
 

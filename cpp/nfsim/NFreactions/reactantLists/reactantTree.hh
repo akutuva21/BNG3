@@ -51,7 +51,7 @@ namespace NFcore
 			/*!
 				Returns the number of mappingSets that have been added to this tree
 			*/
-			virtual int size() const { return n_mappingSets; };
+			virtual int size() const override { return n_mappingSets; };
 
 			/*!
 				Adds a new MappingSet to this tree and returns a pointer to the new mapping set for you
@@ -62,7 +62,7 @@ namespace NFcore
 				the mapping actually places it in the tree.  If you don't do this, it won't ever be selected
 				by the tree.
 			*/
-			virtual MappingSet * pushNextAvailableMappingSet();
+			virtual MappingSet * pushNextAvailableMappingSet() override;
 
 
 			/*!
@@ -78,13 +78,13 @@ namespace NFcore
 				Removes the very last mappingSet that was added to the list.  You should actually now
 				use the removeMappingSet function instead, just to be careful.
 			*/
-			virtual void popLastMappingSet();
+			virtual void popLastMappingSet() override;
 
 			/*!
 				Removes the mapping set with the specified mappingSetId.  Be careful here: make sure the mapping
 				set is actually on the list before trying to remove or else this will give you an error!
 			*/
-			virtual void removeMappingSet(unsigned int mappingSetId);
+			virtual void removeMappingSet(unsigned int mappingSetId) override;
 
 
 			/*!
@@ -102,7 +102,7 @@ namespace NFcore
 			/*!
 				Returns a MappingSet so that a DOR can evaluate a local function on it.
 			 */
-			virtual MappingSet * getMappingSet(unsigned int mappingSetId) const;
+			virtual MappingSet * getMappingSet(unsigned int mappingSetId) const override;
 			MappingSet * getMappingSetByIndex(unsigned int index) const {
 				return index < static_cast<unsigned int>(n_mappingSets) ? mappingSets[index] : 0;
 			}
@@ -117,7 +117,7 @@ namespace NFcore
 				Outputs basic details about this tree - used only for debugging, because
 				it really does print out everything
 			*/
-			virtual void printDetails() const;
+			virtual void printDetails() const override;
 
 			void markMayShareComplexes() { anyMultiMoleculeComplex = true; }
 			uint64_t getMutationGen() const { return mutationGen; }

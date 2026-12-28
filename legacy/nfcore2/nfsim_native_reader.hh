@@ -6,14 +6,14 @@ namespace NFcore2 {
 class NativeNFsimSystemReader : public NFsimSystemReader {
 public:
     explicit NativeNFsimSystemReader(NFcore::System& system);
-    virtual std::size_t moleculeTypeCount() const;
-    virtual NativeMoleculeTypeSnapshot moleculeType(std::size_t index) const;
-    virtual std::size_t reactionCount() const;
-    virtual NativeReactionHeader reactionHeader(std::size_t index) const;
-    virtual void collectDependencies(std::size_t reaction_index,std::vector<NativeDependencySnapshot>& out) const;
-    virtual void collectTransforms(std::size_t reaction_index,std::vector<NativeTransformSnapshot>& out) const;
-    virtual void collectCompartments(std::vector<NativeCompartmentSnapshot>& out) const;
-    virtual void collectGraphPatterns(std::size_t reaction_index,std::vector<NativeGraphPatternSnapshot>& out) const;
+    virtual std::size_t moleculeTypeCount() const override;
+    virtual NativeMoleculeTypeSnapshot moleculeType(std::size_t index) const override;
+    virtual std::size_t reactionCount() const override;
+    virtual NativeReactionHeader reactionHeader(std::size_t index) const override;
+    virtual void collectDependencies(std::size_t reaction_index,std::vector<NativeDependencySnapshot>& out) const override;
+    virtual void collectTransforms(std::size_t reaction_index,std::vector<NativeTransformSnapshot>& out) const override;
+    virtual void collectCompartments(std::vector<NativeCompartmentSnapshot>& out) const override;
+    virtual void collectGraphPatterns(std::size_t reaction_index,std::vector<NativeGraphPatternSnapshot>& out) const override;
 protected:
     // Connectivity extraction is virtual so tests can simulate a reader that
     // cannot supply a graph snapshot and verify the refusal fallback.
