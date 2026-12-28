@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -1464,6 +1465,38 @@ def dose_response_impl(
     }
 
 
+def _perturbed_rules(model: BioNetGenModel, fraction: float):
+    rules = model.reaction_rules
+    if not rules:
+        return
+    # The native writer emits one line per rule in model order. Work on
+    # that representation so continuations and comments cannot shift indices.
+    source = model.to_bngl()
+    start, end = model._block_body(source, "reaction rules")
+    lines = source[start:end].strip("\n").splitlines()
+    if len(lines) != len(rules):
+        raise ValueError("Cannot map reaction rules to serialized model")
+    for r_idx, rule in enumerate(rules):
+        edited = lines.copy()
+        if fraction == 0:
+            del edited[r_idx]
+        else:
+            # Both the snapshot and the writer use Expression.toBnglString.
+            # Scale the selected rates, never a parameter shared with other rules.
+            rates = ", ".join(rule.rates)
+            field = rf"(?<!\S){re.escape(rates)}(?!\S)"
+            scaled = ", ".join(f"({rate})*{fraction}" for rate in rule.rates)
+            edited[r_idx], count = re.subn(
+                field, lambda _, value=scaled: value, lines[r_idx]
+            )
+            if not rates or count != 1:
+                raise ValueError(f"Cannot isolate rates for rule {rule.rule_name}")
+        updated = source[:start] + "\n" + "\n".join(edited) + "\n" + source[end:]
+        yield rule.label or f"Rule_{r_idx + 1}", BioNetGenModel(
+            _cpp.parse_string(updated)
+        )
+
+
 def perturbation_screen_impl(
     model: BioNetGenModel,
     observables: Sequence[str],
@@ -1504,31 +1537,17 @@ def perturbation_screen_impl(
         return float(np.sqrt(np.mean(dmat**2)))
 
     if "rule_knockout" in perturbations or "pairwise_rules" in perturbations:
-        rules = list(model.reaction_rules)
-        for r_idx, rule in enumerate(rules):
-            # Knock out by overriding rate parameters matching rule rates if named, or rebuilding rule lines
-            rname = rule.label or f"Rule_{r_idx + 1}"
-            rate_tokens = list(rule.rates)
-            orig_p = {}
-            for tok in rate_tokens:
-                if any(p.name == tok for p in model.parameters):
-                    orig_p[tok] = param_value(model.get_parameter(tok))
-                    model.set_parameter(tok, float(knockdown_fraction) * orig_p[tok])
-            try:
-                if orig_p:
-                    sim_ko = model.simulate(
-                        method="ode", t_end=float(t_end), n_steps=int(n_steps)
-                    )
-                    entries.append(
-                        {
-                            "type": "rule_knockout",
-                            "target": rname,
-                            "score": score_delta(sim_ko),
-                        }
-                    )
-            finally:
-                for k, v in orig_p.items():
-                    model.set_parameter(k, v)
+        for target, perturbed in _perturbed_rules(model, knockdown_fraction):
+            sim_ko = perturbed.simulate(
+                method="ode", t_end=float(t_end), n_steps=int(n_steps)
+            )
+            entries.append(
+                {
+                    "type": "rule_knockout",
+                    "target": target,
+                    "score": score_delta(sim_ko),
+                }
+            )
 
     if "species_knockdown" in perturbations or "molecule_knockout" in perturbations:
         source = code or model.to_bngl()
