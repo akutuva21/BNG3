@@ -58,8 +58,8 @@ end reaction rules
 
     const auto fired = toB + toC;
     REQUIRE(fired > 450);
-    CHECK(toB > 0.42 * static_cast<double>(fired));
-    CHECK(toB < 0.58 * static_cast<double>(fired));
+    CHECK(static_cast<double>(toB) > 0.42 * static_cast<double>(fired));
+    CHECK(static_cast<double>(toB) < 0.58 * static_cast<double>(fired));
 }
 
 TEST_CASE("PsaSimulator rejects BNG3 events until event execution is implemented",

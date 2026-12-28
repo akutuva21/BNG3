@@ -3063,10 +3063,10 @@ BatchSsaMetrics MetalSsaBackend::run(const BatchSsaOptions& options) {
     const auto tEndTotal = std::chrono::high_resolution_clock::now();
     metrics.totalWallTimeMs =
         std::chrono::duration<double, std::milli>(tEndTotal - tStartTotal).count();
-    metrics.trajectoriesPerSecSim = (metrics.simulationTimeMs > 0.0) ? (options.batchSize / (metrics.simulationTimeMs / 1000.0)) : 0.0;
-    metrics.trajectoriesPerSecTotal = (metrics.totalWallTimeMs > 0.0) ? (options.batchSize / (metrics.totalWallTimeMs / 1000.0)) : 0.0;
-    metrics.eventsPerSecSim = (metrics.simulationTimeMs > 0.0) ? (totalEvents / (metrics.simulationTimeMs / 1000.0)) : 0.0;
-    metrics.eventsPerSecTotal = (metrics.totalWallTimeMs > 0.0) ? (totalEvents / (metrics.totalWallTimeMs / 1000.0)) : 0.0;
+    metrics.trajectoriesPerSecSim = (metrics.simulationTimeMs > 0.0) ? (static_cast<double>(options.batchSize) / (metrics.simulationTimeMs / 1000.0)) : 0.0;
+    metrics.trajectoriesPerSecTotal = (metrics.totalWallTimeMs > 0.0) ? (static_cast<double>(options.batchSize) / (metrics.totalWallTimeMs / 1000.0)) : 0.0;
+    metrics.eventsPerSecSim = (metrics.simulationTimeMs > 0.0) ? (static_cast<double>(totalEvents) / (metrics.simulationTimeMs / 1000.0)) : 0.0;
+    metrics.eventsPerSecTotal = (metrics.totalWallTimeMs > 0.0) ? (static_cast<double>(totalEvents) / (metrics.totalWallTimeMs / 1000.0)) : 0.0;
 
     detail::fillDoubleFields(metrics);
     if (numObs > 0) {

@@ -368,8 +368,8 @@ LnaTimeCourseResult LnaAnalyzer::analyzeTimeCourse(
         const double dt = dtTotal / static_cast<double>(nSub);
         auto start = coefficients(0.0);
         for (std::size_t step = 0; step < nSub; ++step) {
-            const auto middle = nSub == 1 ? mid : coefficients((step + 0.5) / nSub);
-            auto end = coefficients(static_cast<double>(step + 1) / nSub);
+            const auto middle = nSub == 1 ? mid : coefficients((static_cast<double>(step) + 0.5) / static_cast<double>(nSub));
+            auto end = coefficients(static_cast<double>(step + 1) / static_cast<double>(nSub));
             const DenseMatrix k1 = rhsLyap(start.first, start.second, SigmaI);
             DenseMatrix S2(r, r), S3(r, r), S4(r, r);
             for (std::size_t m = 0; m < r * r; ++m) S2.data[m] = SigmaI.data[m] + 0.5 * dt * k1.data[m];

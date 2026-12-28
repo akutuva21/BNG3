@@ -805,7 +805,7 @@ bool NFinput::lookup(component *&c, string id, map<string,component> &comps, map
 			c->symPermutationName = symIt->second.symPermutationName;
 		else
 			c->symPermutationName = c->name;
-	} catch (exception &e) {
+	} catch (exception&) {
 		cerr<<"There was some problem when looking up the location of a particular component."<<endl;
 		cerr<<"Could not find the component that matches the id: "<<id<<endl;
 		return false;

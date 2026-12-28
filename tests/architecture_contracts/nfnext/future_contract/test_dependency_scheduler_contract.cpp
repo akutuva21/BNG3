@@ -83,7 +83,7 @@ CONTRACT_CASE("scheduler exact total equals sum of all channels") {
     double sum = 0.0;
     for (std::size_t f = 0; f < 3; ++f)
         for (std::size_t c = 0; c < s.channels(f); ++c) {
-            const double a = 0.25 + f + c * 0.125;
+            const double a = 0.25 + static_cast<double>(f) + static_cast<double>(c) * 0.125;
             s.set(f, c, a); sum += a;
         }
     REQUIRE_NEAR(s.total(), sum, 1e-12);
@@ -121,7 +121,7 @@ CONTRACT_CASE("scheduler rejects negative NaN and infinite propensities") {
 
 CONTRACT_CASE("scheduler local update leaves unrelated family totals byte-identical") {
     AdaptiveScheduler s; s.reset({2,2,2});
-    for (std::size_t f=0; f<3; ++f) for(std::size_t c=0;c<2;++c) s.set(f,c,1+f+c);
+    for (std::size_t f=0; f<3; ++f) for(std::size_t c=0;c<2;++c) s.set(f,c,static_cast<double>(1+f+c));
     const auto before0 = s.familySnapshot(0);
     const auto before2 = s.familySnapshot(2);
     s.set(1, 1, 99.0);
@@ -135,7 +135,7 @@ CONTRACT_CASE("adaptive scheduler may switch representation without changing sam
     dense.reset({10000}, SchedulerRepresentation::DenseFenwick);
     sparse.reset({10000}, SchedulerRepresentation::SparseActive);
     for (std::size_t i=0;i<10000;++i) {
-        double a = (i % 997 == 0) ? (1.0 + i * 0.001) : 0.0;
+        double a = (i % 997 == 0) ? (1.0 + static_cast<double>(i) * 0.001) : 0.0;
         dense.set(0,i,a); sparse.set(0,i,a);
     }
     REQUIRE_NEAR(dense.total(), sparse.total(), 0.0);

@@ -52,13 +52,13 @@ struct RunningMoments {
         }
         const std::size_t combinedCount = count + other.count;
         const double delta = other.mean - mean;
-        const double otherWeight = static_cast<double>(other.count) / combinedCount;
+        const double otherWeight = static_cast<double>(other.count) / static_cast<double>(combinedCount);
         if (std::isfinite(delta)) {
             centeredSumSquares += other.centeredSumSquares
                 + delta * delta * static_cast<double>(count) * otherWeight;
             mean += delta * otherWeight;
         } else {
-            const double thisWeight = static_cast<double>(count) / combinedCount;
+            const double thisWeight = static_cast<double>(count) / static_cast<double>(combinedCount);
             mean = mean * thisWeight + other.mean * otherWeight;
             centeredSumSquares = (std::isnan(mean) || std::isnan(centeredSumSquares) || std::isnan(other.centeredSumSquares))
                 ? std::numeric_limits<double>::quiet_NaN()
@@ -1483,10 +1483,10 @@ BatchSsaMetrics CpuBatchSsaSimulator::simulateSingleWorker(const BatchSsaOptions
     metrics.totalWallTimeMs = totalMs;
     metrics.totalEvents = totalEvents;
 
-    metrics.trajectoriesPerSecSim = (simMs > 0.0) ? (options.batchSize / (simMs / 1000.0)) : 0.0;
-    metrics.trajectoriesPerSecTotal = (totalMs > 0.0) ? (options.batchSize / (totalMs / 1000.0)) : 0.0;
-    metrics.eventsPerSecSim = (simMs > 0.0) ? (totalEvents / (simMs / 1000.0)) : 0.0;
-    metrics.eventsPerSecTotal = (totalMs > 0.0) ? (totalEvents / (totalMs / 1000.0)) : 0.0;
+    metrics.trajectoriesPerSecSim = (simMs > 0.0) ? (static_cast<double>(options.batchSize) / (simMs / 1000.0)) : 0.0;
+    metrics.trajectoriesPerSecTotal = (totalMs > 0.0) ? (static_cast<double>(options.batchSize) / (totalMs / 1000.0)) : 0.0;
+    metrics.eventsPerSecSim = (simMs > 0.0) ? (static_cast<double>(totalEvents) / (simMs / 1000.0)) : 0.0;
+    metrics.eventsPerSecTotal = (totalMs > 0.0) ? (static_cast<double>(totalEvents) / (totalMs / 1000.0)) : 0.0;
     metrics.memoryUsageBytes = sizeof(OdeIntegrator) + options.batchSize * (numSpecies * sizeof(int32_t) + numObs * sizeof(float));
 
     // Compute means and standard deviations in full double precision
@@ -1670,10 +1670,10 @@ BatchSsaMetrics CpuBatchSsaSimulator::simulateMultiCore(const BatchSsaOptions& o
     metrics.totalWallTimeMs = totalMs;
     metrics.totalEvents = totalEvents;
 
-    metrics.trajectoriesPerSecSim = (simMs > 0.0) ? (options.batchSize / (simMs / 1000.0)) : 0.0;
-    metrics.trajectoriesPerSecTotal = (totalMs > 0.0) ? (options.batchSize / (totalMs / 1000.0)) : 0.0;
-    metrics.eventsPerSecSim = (simMs > 0.0) ? (totalEvents / (simMs / 1000.0)) : 0.0;
-    metrics.eventsPerSecTotal = (totalMs > 0.0) ? (totalEvents / (totalMs / 1000.0)) : 0.0;
+    metrics.trajectoriesPerSecSim = (simMs > 0.0) ? (static_cast<double>(options.batchSize) / (simMs / 1000.0)) : 0.0;
+    metrics.trajectoriesPerSecTotal = (totalMs > 0.0) ? (static_cast<double>(options.batchSize) / (totalMs / 1000.0)) : 0.0;
+    metrics.eventsPerSecSim = (simMs > 0.0) ? (static_cast<double>(totalEvents) / (simMs / 1000.0)) : 0.0;
+    metrics.eventsPerSecTotal = (totalMs > 0.0) ? (static_cast<double>(totalEvents) / (totalMs / 1000.0)) : 0.0;
     // One compiled model backs the whole pool, not one per worker.
     metrics.memoryUsageBytes = sizeof(OdeIntegrator) +
                               options.batchSize * (numSpecies * sizeof(int32_t) + numObs * sizeof(float));

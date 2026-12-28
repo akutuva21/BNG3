@@ -153,8 +153,6 @@ double ComplexList::outputMeanCount(MoleculeType *m)
 		(sys->getOutputFileStream())<<"\t"<<0.0<<endl;
 		return 0.0;
 	}
-
-	return ((double)sum/(double)count);
 }
 
 

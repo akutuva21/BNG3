@@ -1707,7 +1707,7 @@ std::unique_ptr<ReactionRule> restrictRule(
         const auto& pg = p.getGraph();
 
         // Check max aggregation (Perl lines 528-532)
-        if (countMolecules(pg) > params.maxAgg) {
+        if (static_cast<double>(countMolecules(pg)) > params.maxAgg) {
             return nullptr;
         }
 
