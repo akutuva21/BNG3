@@ -7647,7 +7647,9 @@ bool OdeIntegrator::isDiscreteConjunct(const ast::Expression& conjunct) const {
     bool discrete = true;
     std::function<void(const ast::Expression&)> visit = [&](const ast::Expression& node) {
         if (!discrete) return;
-        if (node.kind() == ast::ExpressionKind::Function && node.name() == "delay") {
+        if (node.kind() == ast::ExpressionKind::Function &&
+            (node.name() == "delay" ||
+             (node.args().empty() && isClockSymbol(node.name())))) {
             discrete = false;
             return;
         }

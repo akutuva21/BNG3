@@ -1642,10 +1642,45 @@ void lower_simple_algebraic_parameters(SBMLModel& model) {
             return std::pair<double, std::string>{0.0, render_math_ast(node)};
         };
 
+    std::unordered_map<std::string, std::unordered_set<std::string>> assign_deps;
+    for (const auto& rule : model.rules) {
+        if (rule.type != "assignment" || !rule.variable.has_value() || rule.variable->empty()) continue;
+        std::string var_key = standardize_name(*rule.variable);
+        auto& deps = assign_deps[var_key];
+        std::string perr;
+        if (MathExprPtr ast = parse_math_expr(rule.math, &perr)) {
+            ast = inline_user_functions_ast(ast, fn_by_norm, parsed_bodies);
+            for (const auto& sym : collect_symbols(ast)) {
+                deps.insert(standardize_name(sym));
+            }
+        } else {
+            for (const auto& sym : find_identifiers(rule.math)) {
+                deps.insert(standardize_name(sym));
+            }
+        }
+    }
+    auto assignment_depends_on = [&](const std::string& start_key, const std::string& target_key) -> bool {
+        if (start_key == target_key) return true;
+        std::vector<std::string> stack{start_key};
+        std::unordered_set<std::string> visited{start_key};
+        while (!stack.empty()) {
+            std::string cur = std::move(stack.back());
+            stack.pop_back();
+            auto it = assign_deps.find(cur);
+            if (it == assign_deps.end()) continue;
+            for (const auto& dep : it->second) {
+                if (dep == target_key) return true;
+                if (visited.insert(dep).second) stack.push_back(dep);
+            }
+        }
+        return false;
+    };
+
     for (std::size_t i = 0; i < model.rules.size(); ++i) {
         if (!candidates[i].has_value() || !parsed_rules[i]) continue;
         const std::string& variable = *candidates[i];
-        if (uses[standardize_name(variable)] != 1) continue;
+        std::string vkey = standardize_name(variable);
+        if (uses[vkey] != 1) continue;
         auto form = linear(parsed_rules[i], variable);
         if (!form.has_value()) continue;
         double coeff = form->first;
@@ -1659,10 +1694,37 @@ void lower_simple_algebraic_parameters(SBMLModel& model) {
         else value = "-(" + rem + ") / (" + format_15g(coeff) + ")";
 
         std::string perr;
-        if (auto v_ast = parse_math_expr(value, &perr)) {
+        MathExprPtr v_ast = parse_math_expr(value, &perr);
+        if (v_ast) {
+            bool creates_cycle = false;
+            std::unordered_set<std::string> rhs_deps;
+            for (const auto& sym : collect_symbols(v_ast)) {
+                std::string skey = standardize_name(sym);
+                rhs_deps.insert(skey);
+                if (assignment_depends_on(skey, vkey)) {
+                    creates_cycle = true;
+                    break;
+                }
+            }
+            if (creates_cycle) continue;
             if (auto folded = numeric(v_ast); folded.has_value()) {
                 value = format_15g(*folded);
+                rhs_deps.clear();
             }
+            assign_deps[vkey] = std::move(rhs_deps);
+        } else {
+            bool creates_cycle = false;
+            std::unordered_set<std::string> rhs_deps;
+            for (const auto& sym : find_identifiers(value)) {
+                std::string skey = standardize_name(sym);
+                rhs_deps.insert(skey);
+                if (assignment_depends_on(skey, vkey)) {
+                    creates_cycle = true;
+                    break;
+                }
+            }
+            if (creates_cycle) continue;
+            assign_deps[vkey] = std::move(rhs_deps);
         }
         model.rules[i].type = "assignment";
         model.rules[i].variable = variable;

@@ -6686,6 +6686,21 @@ std::vector<std::string> native_algebraic_targets(const SBMLModel& model) {
             symbols.insert(tok);
         }
     }
+    bool expanded = true;
+    while (expanded) {
+        expanded = false;
+        for (const auto& rule : model.rules) {
+            if (rule.type != "assignment" || !rule.variable.has_value() || rule.variable->empty()) {
+                continue;
+            }
+            if (symbols.count(*rule.variable) == 0) continue;
+            for (const auto& tok : find_plain_identifiers(rule.math)) {
+                if (symbols.insert(tok).second) {
+                    expanded = true;
+                }
+            }
+        }
+    }
 
     std::vector<std::string> candidates;
     for (const auto& [identifier, param] : model.parameters) {

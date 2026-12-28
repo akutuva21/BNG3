@@ -1042,3 +1042,70 @@ end model
         RuntimeError, match="SSA does not support time-dependent native event triggers"
     ):
         load(nonlinear_path).simulate(method="ssa", t_end=1, n_steps=2, seed=17)
+
+
+def test_event_trigger_on_concentration_in_assignment_rule_compartment_fires(tmp_path):
+    """Trigger referencing a passive concentration species in a time-varying
+    assignment-rule compartment must not be pruned as discrete."""
+    import math
+    import bionetgen
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="conc_assign_comp_trigger" timeUnits="second" substanceUnits="mole" extentUnits="mole">
+    <listOfCompartments>
+      <compartment id="V" size="1.0" spatialDimensions="3" constant="false"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="S" compartment="V" initialConcentration="6.0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="P" compartment="V" initialAmount="0.0" hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfRules>
+      <assignmentRule variable="V">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><plus/><cn>1.0</cn><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">time</csymbol></apply>
+        </math>
+      </assignmentRule>
+    </listOfRules>
+    <listOfReactions>
+      <reaction id="R1" reversible="false">
+        <listOfProducts><speciesReference species="P" stoichiometry="1" constant="true"/></listOfProducts>
+        <listOfModifiers><modifierSpeciesReference species="S"/></listOfModifiers>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><ci>S</ci></math></kineticLaw>
+      </reaction>
+    </listOfReactions>
+    <listOfEvents>
+      <event id="E1" useValuesFromTriggerTime="true">
+        <trigger initialValue="true" persistent="true">
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><lt/><ci>S</ci><cn>3.0</cn></apply>
+          </math>
+        </trigger>
+        <listOfEventAssignments>
+          <eventAssignment variable="P">
+            <math xmlns="http://www.w3.org/1998/Math/MathML">
+              <apply><plus/><ci>P</ci><cn>5.0</cn></apply>
+            </math>
+          </eventAssignment>
+        </listOfEventAssignments>
+      </event>
+    </listOfEvents>
+  </model>
+</sbml>
+"""
+    sbml_path = tmp_path / "conc_assign_comp_trigger.xml"
+    sbml_path.write_text(xml, encoding="utf-8")
+    model = bionetgen.from_sbml(str(sbml_path))
+    result = model.simulate(method="ode", t_end=3.0, n_steps=60, rtol=1e-10, atol=1e-13)
+    # Analytical: V(t) = 1 + t, S_amt = 6 (constant), [S](t) = 6 / (1 + t).
+    # Event fires at t = 1.0 where [S](1.0) = 3.0, adding +5 to P.
+    # P(3.0) = integral_0^3 6/(1+t) dt + 5 = 6*ln(4) + 5.
+    expected_p_end = 6.0 * math.log(4.0) + 5.0
+    assert float(result.observables["P"][-1]) == pytest.approx(
+        expected_p_end, rel=1e-6, abs=1e-7
+    )
+    # Before t = 1.0 (at t = 0.5), event has not fired: P(0.5) = 6*ln(1.5).
+    idx_half = int(np.argmin(np.abs(result.time - 0.5)))
+    assert float(result.observables["P"][idx_half]) == pytest.approx(
+        6.0 * math.log(1.5), rel=1e-6, abs=1e-7
+    )
