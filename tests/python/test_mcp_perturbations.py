@@ -91,3 +91,10 @@ def test_reversible_rule_scales_both_directions_once():
         },
         rel=2e-6,
     )
+
+
+def test_rmsd_includes_both_channels_and_every_time_sample():
+    # For a full seed knockout only one of the two observables changes.
+    actual = scores(MODEL, "species_knockdown", "rmsd", 0, steps=2)
+    factor = math.sqrt((1 + math.exp(-2) + math.exp(-4)) / 6)
+    assert actual == pytest.approx({"A()": 10 * factor, "B()": 4 * factor})
