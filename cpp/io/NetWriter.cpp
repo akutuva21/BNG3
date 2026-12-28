@@ -1657,7 +1657,9 @@ bool containsImplicitSaturatingMacroForArity(
         const std::string lower = detail::toLowerAscii(expr.name());
         const std::size_t nargs = expr.args().size();
         if (lower == "sat") {
-            if (nargs == 1 || (reactantCount > 0 && nargs >= 2 && nargs <= reactantCount + 1)) {
+            if (nargs == 1 ||
+                (reactantCount > 0 &&
+                 (nargs == 2 || (nargs >= 4 && nargs <= reactantCount + 1)))) {
                 return true;
             }
         } else if (lower == "mm") {
@@ -4422,7 +4424,9 @@ bool isImplicitSaturatingMacro(
     const std::string lower = toLowerAscii(expr.name());
     const std::size_t nargs = expr.args().size();
     if (lower == "sat") {
-        return nargs == 1 || (!reactants.empty() && nargs >= 2 && nargs <= reactants.size() + 1);
+        return nargs == 1 ||
+               (!reactants.empty() &&
+                (nargs == 2 || (nargs >= 4 && nargs <= reactants.size() + 1)));
     }
     if (lower == "mm") {
         return nargs == 2 && !reactants.empty();

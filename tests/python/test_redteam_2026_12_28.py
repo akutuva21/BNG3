@@ -291,3 +291,183 @@ end model
     rr.integrator.absolute_tolerance = 1e-12
     rr.simulate(0.0, 1.0, 11)
     assert float(rr.getValue("Atot")) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "label,fn_body,k_eff",
+    [
+        ("bare_sat3", "Sat(Vmax, Km, Ctot)", 2.0 * 4.0 / (3.0 + 4.0)),
+        ("compound_sat3", "1.0 + Sat(Vmax, Km, Ctot)", 1.0 + 2.0 * 4.0 / (3.0 + 4.0)),
+    ],
+)
+def test_sat3_builtin_in_function_on_two_reactant_rule_matches_exact(
+    tmp_path: Path, label: str, fn_body: str, k_eff: float
+) -> None:
+    """RT-2026-12-28-02: 3-arg Sat(Vmax,Km,S) inside functions on 2-reactant rules is an explicit builtin."""
+    bngl = f"""
+begin model
+begin parameters
+  Vmax 2.0
+  Km 3.0
+end parameters
+begin molecule types
+  A()
+  D()
+  B()
+  C()
+end molecule types
+begin seed species
+  A() 10.0
+  D() 10.0
+  B() 0.0
+  C() 4.0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+  Molecules Ctot C()
+end observables
+begin functions
+  f_sat() = {fn_body}
+end functions
+begin reaction rules
+  A() + D() -> B() f_sat()
+end reaction rules
+end model
+"""
+    t_end = 0.5
+    exact_a = 10.0 / (1.0 + 10.0 * k_eff * t_end)
+    src = tmp_path / f"{label}.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    model = bionetgen.load(str(src))
+
+    ode_res = model.simulate(method="ode", t_end=t_end, n_steps=10, rtol=1e-10, atol=1e-12)
+    assert float(ode_res.observables["Atot"][-1]) == pytest.approx(exact_a, rel=1e-6, abs=1e-7)
+
+    # SSA ensemble check (fixed seeds, well separated from buggy ~9.46)
+    ssa_vals = [
+        float(model.simulate(method="ssa", t_end=t_end, n_steps=10, seed=100 + i).observables["Atot"][-1])
+        for i in range(40)
+    ]
+    ssa_mean = float(np.mean(ssa_vals))
+    ssa_se = float(np.std(ssa_vals, ddof=1) / math.sqrt(len(ssa_vals)))
+    assert abs(ssa_mean - exact_a) < max(0.5, 5.0 * ssa_se)
+
+    py_obs = _run_python_export(tmp_path / f"py_{label}", bngl, t_end=t_end, n_steps=10)
+    assert float(py_obs[-1, 0]) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
+
+    cpp_dir = tmp_path / f"cpp_{label}"
+    cpp_dir.mkdir()
+    cpp_val = _compile_and_run_cpp_export(
+        cpp_dir,
+        bngl,
+        np.linspace(0.0, t_end, 11).tolist(),
+        [10.0, 10.0, 0.0, 4.0],
+        [2.0, 3.0],
+        obs_index=0,
+    )
+    if cpp_val is not None:
+        assert cpp_val == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
+
+    roadrunner = pytest.importorskip("roadrunner")
+    sbml_path = tmp_path / f"{label}.sbml"
+    model.write_sbml(str(sbml_path))
+    rr = roadrunner.RoadRunner(str(sbml_path))
+    rr.integrator.relative_tolerance = 1e-10
+    rr.integrator.absolute_tolerance = 1e-12
+    rr.simulate(0.0, t_end, 11)
+    assert float(rr.getValue("Atot")) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
+
+    # NetWriter -> NetReader round-trip
+    net_path = tmp_path / f"{label}.net"
+    model.write_net(str(net_path))
+    rt_bngl = tmp_path / f"{label}_rt.bngl"
+    rt_bngl.write_text(
+        f'begin actions\nreadFile({{file=>"{net_path}"}})\n'
+        f'simulate({{method=>"ode",t_end=>{t_end},n_steps=>10,rtol=>1e-10,atol=>1e-12}})\nend actions\n',
+        encoding="utf-8",
+    )
+    bionetgen.load(str(rt_bngl)).execute()
+    gdat_lines = [l.strip() for l in (tmp_path / f"{label}_rt.gdat").read_text().splitlines() if l.strip()]
+    assert float(gdat_lines[-1].split()[1]) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
+
+    # JAX ODE parity (if jax/jaxlib installed)
+    try:
+        import jax
+        from bionetgen.jax_ode import simulate_jax_ode
+    except ImportError:
+        jax = None
+    if jax is not None:
+        with jax.enable_x64(True):
+            r_jax = simulate_jax_ode(model, t_end=t_end, n_steps=200)
+        assert float(r_jax["concentrations"][-1, 0]) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
+
+
+def test_direct_top_level_sat3_two_reactant_macro_preserved(tmp_path: Path) -> None:
+    """Control: direct top-level A() + B() -> C() Sat(k, K1, K2) keeps 2-denominator saturation."""
+    bngl = """
+begin model
+begin parameters
+  k 2.0
+  K1 3.0
+  K2 4.0
+end parameters
+begin molecule types
+  A()
+  B()
+  C()
+end molecule types
+begin seed species
+  A() 5.0
+  B() 5.0
+  C() 0.0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Ctot C()
+end observables
+begin reaction rules
+  A() + B() -> C() Sat(k, K1, K2)
+end reaction rules
+end model
+"""
+    # Exact check via fine RK4 integration of dA/dt = -2 * A/(3+A) * A/(4+A), A(0)=5
+    a = 5.0
+    dt = 1e-4
+    for _ in range(10000):
+        def rhs(x: float) -> float:
+            return -2.0 * (x / (3.0 + x)) * (x / (4.0 + x))
+        k1 = rhs(a)
+        k2 = rhs(a + 0.5 * dt * k1)
+        k3 = rhs(a + 0.5 * dt * k2)
+        k4 = rhs(a + dt * k3)
+        a += (dt / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+    exact_a = a
+
+    src = tmp_path / "direct_sat3.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    model = bionetgen.load(str(src))
+    ode_res = model.simulate(method="ode", t_end=1.0, n_steps=10, rtol=1e-10, atol=1e-12)
+    assert float(ode_res.observables["Atot"][-1]) == pytest.approx(exact_a, rel=1e-6, abs=1e-7)
+
+    py_obs = _run_python_export(tmp_path / "py_direct_sat3", bngl, t_end=1.0, n_steps=10)
+    assert float(py_obs[-1, 0]) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
+
+    roadrunner = pytest.importorskip("roadrunner")
+    sbml_path = tmp_path / "direct_sat3.sbml"
+    model.write_sbml(str(sbml_path))
+    rr = roadrunner.RoadRunner(str(sbml_path))
+    rr.integrator.relative_tolerance = 1e-10
+    rr.integrator.absolute_tolerance = 1e-12
+    rr.simulate(0.0, 1.0, 11)
+    assert float(rr.getValue("Atot")) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
+
+    try:
+        import jax
+        from bionetgen.jax_ode import simulate_jax_ode
+    except ImportError:
+        jax = None
+    if jax is not None:
+        with jax.enable_x64(True):
+            r_jax = simulate_jax_ode(model, t_end=1.0, n_steps=10)
+        assert float(r_jax["concentrations"][-1, 0]) == pytest.approx(exact_a, rel=1e-4, abs=1e-5)

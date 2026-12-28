@@ -184,8 +184,12 @@ bool isImplicitSaturatingMacro(
     const std::string lower = toLowerAscii(expr.name());
     const std::size_t nargs = expr.args().size();
     if (lower == "sat") {
+        // 3-arg Sat(Vmax, Km, S) is the explicit-substrate expression builtin
+        // (Expression.cpp); direct top-level A + B -> C Sat(k, K1, K2) is
+        // handled by the top-level special-rate path before this helper runs.
         return nargs == 1 ||
-               (!reactants.empty() && nargs >= 2 && nargs <= reactants.size() + 1);
+               (!reactants.empty() &&
+                (nargs == 2 || (nargs >= 4 && nargs <= reactants.size() + 1)));
     }
     if (lower == "mm") {
         return nargs == 2 && !reactants.empty();

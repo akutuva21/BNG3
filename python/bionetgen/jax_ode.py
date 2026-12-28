@@ -1407,7 +1407,9 @@ def _is_implicit_saturating_macro(node: Any, n_reactants: int) -> bool:
     builtin = node.get("builtin")
     nargs = len(node.get("arguments", []))
     if builtin in ("sat", "saturation"):
-        return nargs == 1 or (n_reactants > 0 and 2 <= nargs <= n_reactants + 1)
+        return nargs == 1 or (
+            n_reactants > 0 and (nargs == 2 or 4 <= nargs <= n_reactants + 1)
+        )
     if builtin in ("michaelis_menten", "mm"):
         return nargs == 2 and n_reactants > 0
     if builtin in ("hill", "Hill"):
