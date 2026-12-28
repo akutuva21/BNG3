@@ -55,3 +55,11 @@ def test_knockdown_scales_the_complete_seed_expression(fraction):
     assert actual == pytest.approx(
         {"A()": 10 * (1 - fraction), "B()": 4 * (1 - fraction)}
     )
+
+
+@pytest.mark.parametrize("steps", [1, 4, 17])
+def test_integral_counts_intervals_once_per_observable(steps):
+    # With both rates zero, each area is the initial deficit times the duration.
+    code = MODEL.replace("k 1", "k 0")
+    actual = scores(code, "species_knockdown", "integral_absolute", 0, steps)
+    assert actual == pytest.approx({"A()": 20, "B()": 8})

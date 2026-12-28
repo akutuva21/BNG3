@@ -1485,7 +1485,7 @@ def perturbation_screen_impl(
             w = np.asarray(wt.observables[name], dtype=float)
             p = np.asarray(sim_res.observables[name], dtype=float)
             diffs.append(p - w)
-        dmat = np.concatenate(diffs)
+        dmat = np.stack(diffs)
         if metric == "max_absolute":
             return float(np.max(np.abs(dmat)))
         if metric == "endpoint":
@@ -1498,7 +1498,9 @@ def perturbation_screen_impl(
                 )
             )
         if metric == "integral_absolute":
-            return float(np.sum(np.abs(dmat)) * (float(t_end) / max(1, int(n_steps))))
+            # Integrate the summed absolute deviation on the actual output grid.
+            total = np.abs(dmat).sum(axis=0)
+            return float(np.dot(np.diff(wt.time), (total[1:] + total[:-1]) / 2))
         return float(np.sqrt(np.mean(dmat**2)))
 
     if "rule_knockout" in perturbations or "pairwise_rules" in perturbations:
