@@ -373,3 +373,206 @@ def test_solved_algebraic_rule_allows_event_action_lowering():
         "trigger-time semantics are represented by explicit simulation phase boundaries"
         in result.bngl
     )
+
+
+def test_algebraic_rule_coupled_with_dependent_assignment_rule_avoids_cycle(tmp_path):
+    """Algebraic rules referencing assignment rules that depend back on the algebraic
+    unknown must not be lowered into cyclic assignment rules."""
+    import math
+    import numpy as np
+    import bionetgen
+
+    # Case 1: Linear coupled AssignmentRule + AlgebraicRule:
+    # Y = 2*X + 1, X + Y - A = 0  =>  X = (A - 1)/3, A' = -0.3*X = -0.1*(A - 1)
+    # Exact: A(t) = 1 + 6*exp(-0.1*t), X(t) = 2*exp(-0.1*t)
+    xml_linear = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="alg_assign_linear" timeUnits="second" substanceUnits="mole" extentUnits="mole">
+    <listOfCompartments><compartment id="C" size="1.0" spatialDimensions="3" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="C" initialAmount="7.0" hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+      <species id="X" compartment="C" initialAmount="2.0" hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+      <species id="P" compartment="C" initialAmount="0.0" hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters><parameter id="Y" constant="false"/></listOfParameters>
+    <listOfRules>
+      <assignmentRule variable="Y">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><plus/><apply><times/><cn>2.0</cn><ci>X</ci></apply><cn>1.0</cn></apply>
+        </math>
+      </assignmentRule>
+      <algebraicRule>
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><minus/><apply><plus/><ci>X</ci><ci>Y</ci></apply><ci>A</ci></apply>
+        </math>
+      </algebraicRule>
+    </listOfRules>
+    <listOfReactions>
+      <reaction id="R1" reversible="false">
+        <listOfReactants><speciesReference species="A" stoichiometry="1" constant="true"/></listOfReactants>
+        <listOfProducts><speciesReference species="P" stoichiometry="1" constant="true"/></listOfProducts>
+        <listOfModifiers><modifierSpeciesReference species="X"/></listOfModifiers>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><cn>0.3</cn><ci>X</ci></apply></math></kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>
+"""
+    p_lin = tmp_path / "alg_assign_linear.xml"
+    p_lin.write_text(xml_linear, encoding="utf-8")
+    res_lin = bionetgen.from_sbml(str(p_lin)).simulate(
+        method="ode", t_end=3.0, n_steps=60, rtol=1e-10, atol=1e-13
+    )
+    ts = res_lin.time
+    np.testing.assert_allclose(
+        res_lin.observables["A"], 1.0 + 6.0 * np.exp(-0.1 * ts), rtol=1e-6, atol=1e-8
+    )
+    np.testing.assert_allclose(
+        res_lin.observables["X"], 2.0 * np.exp(-0.1 * ts), rtol=1e-6, atol=1e-8
+    )
+
+    # Case 2: Nonlinear acid-base equilibrium in non-unit compartment V = 2.5:
+    # OH = Kw / H, H + A - (OH + 2.75) = 0 (concentrations), Kw = 0.25.
+    xml_nonlin = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="alg_assign_nonlin" timeUnits="second" substanceUnits="mole" extentUnits="mole">
+    <listOfCompartments><compartment id="V" size="2.5" spatialDimensions="3" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="V" initialConcentration="2.0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="H" compartment="V" initialConcentration="1.0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="P" compartment="V" initialConcentration="0.0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="Kw" value="0.25" constant="true"/>
+      <parameter id="OH" constant="false"/>
+    </listOfParameters>
+    <listOfRules>
+      <assignmentRule variable="OH">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><divide/><ci>Kw</ci><ci>H</ci></apply>
+        </math>
+      </assignmentRule>
+      <algebraicRule>
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><minus/><apply><plus/><ci>H</ci><ci>A</ci></apply><apply><plus/><ci>OH</ci><cn>2.75</cn></apply></apply>
+        </math>
+      </algebraicRule>
+    </listOfRules>
+    <listOfReactions>
+      <reaction id="R1" reversible="false">
+        <listOfReactants><speciesReference species="A" stoichiometry="1" constant="true"/></listOfReactants>
+        <listOfProducts><speciesReference species="P" stoichiometry="1" constant="true"/></listOfProducts>
+        <listOfModifiers><modifierSpeciesReference species="H"/></listOfModifiers>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><ci>V</ci><cn>0.5</cn><ci>A</ci><ci>H</ci></apply></math></kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>
+"""
+    p_nl = tmp_path / "alg_assign_nonlin.xml"
+    p_nl.write_text(xml_nonlin, encoding="utf-8")
+    res_nl = bionetgen.from_sbml(str(p_nl)).simulate(
+        method="ode", t_end=3.0, n_steps=60, rtol=1e-10, atol=1e-13
+    )
+    a_conc = res_nl.observables["A"] / 2.5
+    h_conc = res_nl.observables["H"] / 2.5
+    residual = h_conc + a_conc - (0.25 / h_conc + 2.75)
+    assert float(np.max(np.abs(residual))) < 1e-8
+    # Conservation of total A + P = 5.0 amount
+    np.testing.assert_allclose(
+        res_nl.observables["A"] + res_nl.observables["P"], 5.0, rtol=1e-8, atol=1e-8
+    )
+
+    # Case 3: Indirect algebraic unknown referenced only through an AssignmentRule:
+    # u = X + 1, v = 1 / u, algebraicRule: v + A - 3.5 = 0  =>  X = 1 / (3.5 - A) - 1
+    xml_indirect = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="alg_assign_indirect" timeUnits="second" substanceUnits="mole" extentUnits="mole">
+    <listOfCompartments><compartment id="C" size="1.0" spatialDimensions="3" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="C" initialAmount="3.0" hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+      <species id="X" compartment="C" initialAmount="1.0" hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="u" constant="false"/>
+      <parameter id="v" constant="false"/>
+    </listOfParameters>
+    <listOfRules>
+      <assignmentRule variable="u">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><plus/><ci>X</ci><cn>1.0</cn></apply>
+        </math>
+      </assignmentRule>
+      <assignmentRule variable="v">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><divide/><cn>1.0</cn><ci>u</ci></apply>
+        </math>
+      </assignmentRule>
+      <algebraicRule>
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><minus/><apply><plus/><ci>v</ci><ci>A</ci></apply><cn>3.5</cn></apply>
+        </math>
+      </algebraicRule>
+    </listOfRules>
+    <listOfReactions>
+      <reaction id="R1" reversible="false">
+        <listOfReactants><speciesReference species="A" stoichiometry="1" constant="true"/></listOfReactants>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><cn>0.5</cn><ci>A</ci></apply></math></kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>
+"""
+    p_ind = tmp_path / "alg_assign_indirect.xml"
+    p_ind.write_text(xml_indirect, encoding="utf-8")
+    res_ind = bionetgen.from_sbml(str(p_ind)).simulate(
+        method="ode", t_end=2.0, n_steps=40, rtol=1e-10, atol=1e-13
+    )
+    a_exact = 3.0 * np.exp(-0.5 * res_ind.time)
+    x_exact = 1.0 / (3.5 - a_exact) - 1.0
+    np.testing.assert_allclose(res_ind.observables["A"], a_exact, rtol=1e-6, atol=1e-8)
+    np.testing.assert_allclose(res_ind.observables["X"], x_exact, rtol=1e-6, atol=1e-8)
+
+    # Case 4: Parameter algebraic unknown with quadratic AssignmentRule feedback:
+    # q = p^2, p + q - A = 0  =>  p = (-1 + sqrt(1 + 4*A)) / 2
+    xml_param = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="alg_assign_param" timeUnits="second" substanceUnits="mole" extentUnits="mole">
+    <listOfCompartments><compartment id="C" size="1.0" spatialDimensions="3" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="C" initialAmount="6.0" hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="p" value="2.0" constant="false"/>
+      <parameter id="q" constant="false"/>
+    </listOfParameters>
+    <listOfRules>
+      <assignmentRule variable="q">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><power/><ci>p</ci><cn>2</cn></apply>
+        </math>
+      </assignmentRule>
+      <algebraicRule>
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><minus/><apply><plus/><ci>p</ci><ci>q</ci></apply><ci>A</ci></apply>
+        </math>
+      </algebraicRule>
+    </listOfRules>
+    <listOfReactions>
+      <reaction id="R1" reversible="false">
+        <listOfReactants><speciesReference species="A" stoichiometry="1" constant="true"/></listOfReactants>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><cn>0.4</cn><ci>p</ci></apply></math></kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>
+"""
+    p_par = tmp_path / "alg_assign_param.xml"
+    p_par.write_text(xml_param, encoding="utf-8")
+    res_par = bionetgen.from_sbml(str(p_par)).simulate(
+        method="ode", t_end=3.0, n_steps=60, rtol=1e-10, atol=1e-13
+    )
+    # Implicit exact relation: A(t) = p(t) + p(t)^2, dA/dt = (1 + 2p) dp/dt = -0.4 p
+    # => ln(p / 2) + 2*(p - 2) = -0.4 * t
+    p_end = (-1.0 + math.sqrt(1.0 + 4.0 * float(res_par.observables["A"][-1]))) / 2.0
+    assert abs((math.log(p_end / 2.0) + 2.0 * (p_end - 2.0)) - (-0.4 * 3.0)) < 1e-7
