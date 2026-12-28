@@ -285,7 +285,7 @@ void Complex::generateCanonicalLabel ( )
     map < node_t, Node * >::iterator  node_index_iter;
     // other variables
     bool      nauty_required;
-    Node      *curr_node, *prev_node;
+    Node      *curr_node = NULL, *prev_node = NULL;
     Molecule  *mol;
     MoleculeType *moltype;
     int       icomp, icomp_nbh;

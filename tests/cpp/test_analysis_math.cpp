@@ -13,7 +13,7 @@
 #include "analysis/LnaAnalyzer.hpp"
 #include "analysis/NcaAnalyzer.hpp"
 #include "engine/NetworkGenerator.hpp"
-#include "parser/BNGAstVisitor.hpp"
+#include "parser/ParseBngl.hpp"
 
 using Catch::Approx;
 using namespace bng::analysis;

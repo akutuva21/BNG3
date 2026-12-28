@@ -7,7 +7,8 @@
 #include <vector>
 
 #include "atomizer/ir.hpp"
-#include "atomizer/xml_dom.hpp"
+
+class TiXmlElement;
 
 namespace bng::atomizer {
 

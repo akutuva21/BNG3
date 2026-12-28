@@ -7,13 +7,10 @@
 
 #if defined(_MSC_VER)
 #define PSA_RESTRICT __restrict
-#define PSA_ALWAYS_INLINE __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
 #define PSA_RESTRICT __restrict__
-#define PSA_ALWAYS_INLINE inline __attribute__((always_inline))
 #else
 #define PSA_RESTRICT
-#define PSA_ALWAYS_INLINE inline
 #endif
 
 #include <algorithm>

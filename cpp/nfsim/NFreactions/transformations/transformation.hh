@@ -234,13 +234,13 @@ namespace NFcore
 		public:
 			LocalFunctionReference(string PointerName, int scope, TemplateMolecule *tm);
 			virtual ~LocalFunctionReference() {};
-			virtual void apply(Mapping * /*m*/, MappingSet ** /*ms*/) {};
+			virtual void apply(Mapping * /*m*/, MappingSet ** /*ms*/) override {};
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply(Mapping * /*m*/, MappingSet ** /*ms*/, string & /*logstr*/) {};
-			virtual int getComponentIndex() const { return -1; };
+			virtual void apply(Mapping * /*m*/, MappingSet ** /*ms*/, string & /*logstr*/) override {};
+			virtual int getComponentIndex() const override { return -1; };
 
 			TemplateMolecule *getTemplateObject() const {return tm;};
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 			string getPointerName() const { return PointerName; };
 			int getFunctionScope() const {return scope; };
 
@@ -260,11 +260,11 @@ namespace NFcore
 			EmptyTransform(int cIndex);
 			EmptyTransform(int cIndex, TemplateMolecule * tm);
 			virtual ~EmptyTransform() {};
-			virtual void apply(Mapping * /*m*/, MappingSet ** /*ms*/) {};
+			virtual void apply(Mapping * /*m*/, MappingSet ** /*ms*/) override {};
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply(Mapping * /*m*/, MappingSet ** /*ms*/, string & /*logstr*/) {};
-			virtual int getComponentIndex() const { return cIndex; };
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual void apply(Mapping * /*m*/, MappingSet ** /*ms*/, string & /*logstr*/) override {};
+			virtual int getComponentIndex() const override { return cIndex; };
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 		protected:
 			int cIndex;
 			TemplateMolecule * tm;
@@ -276,12 +276,12 @@ namespace NFcore
 			StateChangeTransform(int cIndex, int newValue);
 			StateChangeTransform(int cIndex, int newValue, TemplateMolecule * tm);
 			virtual ~StateChangeTransform() {};
-			virtual void apply(Mapping *m, MappingSet **ms);
+			virtual void apply(Mapping *m, MappingSet **ms) override;
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply(Mapping *m, MappingSet **ms, string & logstr);
-			virtual int getComponentIndex() const {return cIndex;};
+			virtual void apply(Mapping *m, MappingSet **ms, string & logstr) override;
+			virtual int getComponentIndex() const override {return cIndex;};
             int getFinalStateValue() const { return newValue; }
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 		protected:
 			int cIndex;
 			int newValue;
@@ -293,15 +293,15 @@ namespace NFcore
 			BindingTransform(int cIndex, int otherReactantIndex, int otherMappingIndex);
 			BindingTransform(int cIndex, int otherReactantIndex, int otherMappingIndex, TemplateMolecule * tm);
 			virtual ~BindingTransform() {};
-			virtual void apply(Mapping *m, MappingSet **ms);
+			virtual void apply(Mapping *m, MappingSet **ms) override;
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply(Mapping *m, MappingSet **ms, string & logstr);
-			virtual int getComponentIndex() const {return cIndex;};
+			virtual void apply(Mapping *m, MappingSet **ms, string & logstr) override;
+			virtual int getComponentIndex() const override {return cIndex;};
             int getOtherReactantIndex() const { return otherReactantIndex; }
             int getOtherMappingIndex() const { return otherMappingIndex; }
 
-			virtual bool checkForNullCondition(Mapping *m, MappingSet **ms);
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual bool checkForNullCondition(Mapping *m, MappingSet **ms) override;
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 
 		protected:
 			int cIndex;
@@ -315,7 +315,7 @@ namespace NFcore
 				NewMoleculeBindingTransform(int cIndex, int otherReactantIndex, int otherMappingIndex);
 				NewMoleculeBindingTransform(int cIndex, int otherReactantIndex, int otherMappingIndex, TemplateMolecule * tm);
 				virtual ~NewMoleculeBindingTransform() {};
-				virtual bool checkForNullCondition(Mapping *m, MappingSet **ms);
+				virtual bool checkForNullCondition(Mapping *m, MappingSet **ms) override;
 	};
 
 	class UnbindingTransform : public Transformation {
@@ -323,11 +323,11 @@ namespace NFcore
 			UnbindingTransform(int cIndex);
 			UnbindingTransform(int cIndex, TemplateMolecule * tm);
 			virtual ~UnbindingTransform() {};
-			virtual void apply(Mapping *m, MappingSet **ms);
+			virtual void apply(Mapping *m, MappingSet **ms) override;
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply(Mapping *m, MappingSet **ms, string & logstr);
-			virtual int getComponentIndex() const {return cIndex;};
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual void apply(Mapping *m, MappingSet **ms, string & logstr) override;
+			virtual int getComponentIndex() const override {return cIndex;};
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 
 			/*!
 				True if the rule puts the two molecules joined by this bond in
@@ -359,11 +359,11 @@ namespace NFcore
 			AddSpeciesTransform( SpeciesCreator * sc );
 			AddSpeciesTransform( SpeciesCreator * sc , TemplateMolecule * tm);
 			virtual ~AddSpeciesTransform();
-			virtual void apply( Mapping *m, MappingSet **ms);
+			virtual void apply( Mapping *m, MappingSet **ms) override;
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply( Mapping *m, MappingSet **ms, string & logstr);
-			virtual int getComponentIndex() const {cerr<<"You should not get a component index from an AddMoleculeTransform!!"<<endl; return -1;};
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual void apply( Mapping *m, MappingSet **ms, string & logstr) override;
+			virtual int getComponentIndex() const override {cerr<<"You should not get a component index from an AddMoleculeTransform!!"<<endl; return -1;};
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 
 		protected:
 			SpeciesCreator * sc;
@@ -377,10 +377,10 @@ namespace NFcore
 			AddMoleculeTransform( MoleculeCreator * _mc );
 			AddMoleculeTransform( MoleculeCreator * _mc , TemplateMolecule * tm);
 			virtual ~AddMoleculeTransform();
-			virtual void apply( Mapping * /*m*/, MappingSet ** /*ms*/ ) { cerr<<"apply method should not be called from an AddMoleculeTranform!!"<<endl;};
+			virtual void apply( Mapping * /*m*/, MappingSet ** /*ms*/ ) override { cerr<<"apply method should not be called from an AddMoleculeTranform!!"<<endl;};
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply( Mapping * /*m*/, MappingSet ** /*ms*/, string & /*logstr*/ ) { cerr<<"apply method should not be called from an AddMoleculeTranform!!"<<endl;};
-			virtual int getComponentIndex() const { cerr<<"You should not get a component index from an AddMoleculeTransform!!"<<endl; return -1;};
+			virtual void apply( Mapping * /*m*/, MappingSet ** /*ms*/, string & /*logstr*/ ) override { cerr<<"apply method should not be called from an AddMoleculeTranform!!"<<endl;};
+			virtual int getComponentIndex() const override { cerr<<"You should not get a component index from an AddMoleculeTransform!!"<<endl; return -1;};
 
 			// adds molecule and points mapping set to that new molecule
 			void apply_and_map( MappingSet * ms, Compartment * inheritedCompartment = NULL );
@@ -395,7 +395,7 @@ namespace NFcore
 			// explicit product compartment, or NULL when inherited
 			Compartment * getNewCompartment() const;
 			MoleculeCreator * getMoleculeCreator() const { return mc; };
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 
 		protected:
 			MoleculeCreator * mc;
@@ -408,12 +408,12 @@ namespace NFcore
 			RemoveMoleculeTransform(int removalType);
 			RemoveMoleculeTransform(int removalType, TemplateMolecule * tm);
 			virtual ~RemoveMoleculeTransform() {};
-			virtual void apply(Mapping *m, MappingSet **ms);
+			virtual void apply(Mapping *m, MappingSet **ms) override;
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply(Mapping *m, MappingSet **ms, string & logstr);
-			virtual int getComponentIndex() const {throw std::runtime_error("RemoveMoleculeTransform has no component index");};
-			virtual int getRemovalType() { return removalType; };
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual void apply(Mapping *m, MappingSet **ms, string & logstr) override;
+			virtual int getComponentIndex() const override {throw std::runtime_error("RemoveMoleculeTransform has no component index");};
+			virtual int getRemovalType() override { return removalType; };
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 
 		protected:
 			int removalType;
@@ -428,11 +428,11 @@ namespace NFcore
 			DecrementPopulationTransform();
 			DecrementPopulationTransform(TemplateMolecule * tm);
 			virtual ~DecrementPopulationTransform() {};
-			virtual void apply(Mapping *m, MappingSet **ms);
+			virtual void apply(Mapping *m, MappingSet **ms) override;
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply(Mapping *m, MappingSet **ms, string & logstr);
-			virtual int getComponentIndex() const { return cIndex; };
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual void apply(Mapping *m, MappingSet **ms, string & logstr) override;
+			virtual int getComponentIndex() const override { return cIndex; };
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 
 		protected:
 			int cIndex;
@@ -445,11 +445,11 @@ namespace NFcore
 			IncrementStateTransform(unsigned int stateIndex);
 			IncrementStateTransform(unsigned int stateIndex, TemplateMolecule * tm);
 			virtual ~IncrementStateTransform() {};
-			virtual void apply(Mapping *m, MappingSet **ms);
+			virtual void apply(Mapping *m, MappingSet **ms) override;
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply(Mapping *m, MappingSet **ms, string & logstr);
-			virtual int getComponentIndex() const {return cIndex;};
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual void apply(Mapping *m, MappingSet **ms, string & logstr) override;
+			virtual int getComponentIndex() const override {return cIndex;};
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 		protected:
 			int cIndex;
 			TemplateMolecule * tm;
@@ -460,11 +460,11 @@ namespace NFcore
 			DecrementStateTransform(unsigned int stateIndex);
 			DecrementStateTransform(unsigned int stateIndex, TemplateMolecule * tm);
 			virtual ~DecrementStateTransform() {};
-			virtual void apply(Mapping *m, MappingSet **ms);
+			virtual void apply(Mapping *m, MappingSet **ms) override;
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply(Mapping *m, MappingSet **ms, string & logstr);
-			virtual int getComponentIndex() const {return cIndex;};
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual void apply(Mapping *m, MappingSet **ms, string & logstr) override;
+			virtual int getComponentIndex() const override {return cIndex;};
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 		protected:
 			int cIndex;
 			TemplateMolecule * tm;
@@ -479,11 +479,11 @@ namespace NFcore
 				int reactantIndex = -1, const vector<int> &excludedMappingIndices = vector<int>(),
 				bool speciesLevelSurfaceTransport = false);
 			virtual ~MoveTransformation() {};
-			virtual void apply(Mapping *m, MappingSet **ms);
+			virtual void apply(Mapping *m, MappingSet **ms) override;
 			// AS2023 - alternative call sig to store a log of the transform
-			virtual void apply(Mapping *m, MappingSet **ms, string & logstr);
-			virtual int getComponentIndex() const { return -1; };
-			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+			virtual void apply(Mapping *m, MappingSet **ms, string & logstr) override;
+			virtual int getComponentIndex() const override { return -1; };
+			virtual TemplateMolecule * getTemplateMolecule() const override {return this->tm;};
 
 			bool isMoveConnected() const { return moveConnected; }
 			bool isSpeciesLevelSurfaceTransport() const { return speciesLevelSurfaceTransport; }

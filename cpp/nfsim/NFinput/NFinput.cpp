@@ -1582,7 +1582,6 @@ bool NFinput::initParameters(TiXmlElement *pListOfParameters, System *s, map <st
 		cerr<<"Undefined exception thrown while parsing the parameters."<<endl;
 		return false;
 	}
-	return false;
 }
 
 
@@ -1923,8 +1922,6 @@ bool NFinput::initMoleculeTypes(
 		cerr<<"Caught some unknown error when creating MoleculeTypes."<<endl;
 		return false;
 	}
-
-	return false;
 }
 
 
@@ -2423,7 +2420,7 @@ static string initStartSpeciesBody(
 								to_string(molecules.at(bSiteMolIndex2).at(j)->getMoleculeType()->getCompIndexFromName(bSiteName2.c_str())) + "]");
 						}
 
-					} catch (exception& e) {
+					} catch (exception&) {
 						cout<<"!!!!Invalid site value for bond: '"<<bondId<<"' when creating species '"<<speciesName<<"'. Quitting"<<endl;
 						// AS2023 - fails now return empty strings
 						return "";
@@ -2980,7 +2977,7 @@ static bool initReactionRulesBody(
 						if (!std::isfinite(symmetryFactor) || !(symmetryFactor > 0.0)) throw std::runtime_error("Symmetry Factor must be a positive finite value!");
 						useSymmetryFactor = true;
 						if (verbose) cout << "\t\t\tUsing symmetry factor = " << symmetryFactor << endl;
-					} catch (std::runtime_error &e1) {
+					} catch (std::runtime_error&) {
 						cerr<<"Error!! Symmetry Factor for ReactionRule "<<rxnName<<" was not set properly.  quitting."<<endl;
 						throw std::runtime_error("NFsim XML input error at line 2960");
 					}
@@ -3528,7 +3525,7 @@ static bool initReactionRulesBody(
 							}
 							finalStateInt = allowedStates.find(c->t->getMoleculeTypeName()+"_"+lookupname+"_"+finalState)->second;
 							//cout<<"found:"<<finalStateInt<<endl;
-						} catch (exception& e) {
+						} catch (exception&) {
 							cerr<<"Error in adding a state change operation in ReactionClass: '"+rxnName+"'."<<endl;
 							cerr<<"It seems that the final state is not valid."<<endl;
 							return false;
@@ -3898,7 +3895,7 @@ static bool initReactionRulesBody(
 							//cout<<"Templates.size() "<<templates.size()<<endl;
 							//c.t->printDetails();
 
-						} catch (exception& e) {
+						} catch (exception&) {
 							cerr<<"Error in adding an delete molecule operation in ReactionClass: '"+rxnName+"'."<<endl;
 							cerr<<"It seems that I couldn't find the molecule to delete that you are refering to. (I was looking for ID: "<<pDelete->Attribute("id")<<endl;
 							return false;
@@ -3996,7 +3993,7 @@ static bool initReactionRulesBody(
 						int rf = NFutil::convertToInt(pRateLaw->Attribute("totalrate"));
 						if(rf>0) totalRateFlag=true;
 						if(verbose) cout<<"\t\t\tTotal rate flag = "<<totalRateFlag<<endl;
-					} catch (std::runtime_error &e1) {
+					} catch (std::runtime_error&) {
 						//cerr<<e1.what()<<endl;
 						cerr<<"Error!! totalrate flag for ReactionRule "<<rxnName<<" was not set properly.  quitting."<<endl;
 						throw std::runtime_error("NFsim XML input error at line 3941");
@@ -4061,7 +4058,7 @@ static bool initReactionRulesBody(
 								includeArrheniusReverse =
 										NFutil::convertToInt(
 												pRxnRule->Attribute("energyIncludeReverse")) != 0;
-							} catch (std::runtime_error &e1) {
+							} catch (std::runtime_error&) {
 								cerr << "Error!! energyIncludeReverse for ReactionRule "
 								     << rxnName << " was not set properly. Quitting." << endl;
 								return false;
@@ -5951,8 +5948,6 @@ bool NFinput::initObservables(
 		//oh no, what happened this time?
 		return false;
 	}
-
-	return false;
 }
 
 
@@ -6381,7 +6376,7 @@ TemplateMolecule *readPatternT(
 
 				tMolecules.at(bSiteMolIndex)->addBoundComponent(bSiteName);
 			}
-		} catch (exception& e) {
+		} catch (exception&) {
 			cerr<<"Something went wacky when I was parsing pattern '"<<patternName<<"'."<<endl;
 			cerr<<"It happened as I was trying to add an occupied binding site to a template molecule."<<endl;
 			return nullptr;
@@ -6740,7 +6735,7 @@ bool NFinput::readProductPattern(
 					bSiteMolMapping.erase(it_site1_mol);
 					bSiteSiteMapping.erase(it_site2);
 					bSiteMolMapping.erase(it_site2_mol);
-				} catch (exception& e) {
+				} catch (exception&) {
 					cerr<<"here we are"<<endl;
 
 					cerr<<"!!!!Invalid site value for bond: '"<<bondId<<"' when creating product pattern '"<<patternName<<"'. "<<endl;
@@ -6770,8 +6765,6 @@ bool NFinput::readProductPattern(
 		//Here's our final catch all!
 		return false;
 	}
-
-	return false;
 }
 
 
@@ -7447,7 +7440,7 @@ int readTemplatePatternT(
 
 				tMolecules.at(bSiteMolIndex)->addBoundComponent(bSiteName);
 			}
-		} catch (exception& e) {
+		} catch (exception&) {
 			cerr<<"Something went wacky when I was parsing pattern '"<<patternName<<"'."<<endl;
 			cerr<<"It happened as I was trying to add an occupied binding site to a template molecule."<<endl;
 			return 0;

@@ -101,7 +101,7 @@ TimeSeries NFutil::loadTimeSeries(const std::string& filePath, const std::string
 		if (ts.time.size() == 0) {
 			throw std::runtime_error("Data file is empty or invalid format.");
 		}
-	} catch (std::runtime_error const & e) {
+	} catch (std::runtime_error const &) {
 		// Re-throw our specifically constructed runtime_errors without wrapping them further
 		throw;
 	} catch (std::exception const & e) {

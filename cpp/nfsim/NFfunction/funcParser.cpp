@@ -99,7 +99,6 @@ double FuncFactory::Eval(mu::Parser *p)
 		cout<<"Terminating your simulation. Better luck next time."<<endl;
 		throw std::runtime_error("FuncFactory::Eval: " + e.GetMsg());
 	}
-	return 0;
 }
 
 
@@ -175,7 +174,7 @@ void FuncFactory::test()
 	bool threw = false;
 	try {
 		FuncFactory::create(true);
-	} catch(const std::runtime_error& e) {
+	} catch(const std::runtime_error&) {
 		threw = true;
 	}
 	if(threw)
@@ -196,7 +195,7 @@ void FuncFactory::test()
 	bool threw = false;
 	try {
 		FuncFactory::create(functionString, variableNames, variablePtrs);
-	} catch(const std::runtime_error& e) {
+	} catch(const std::runtime_error&) {
 		threw = true;
 	}
 	if(threw)
@@ -217,7 +216,7 @@ void FuncFactory::test()
 	try {
 		mu::Parser* bad_p = FuncFactory::create(functionString, variableNames, variablePtrs);
 		FuncFactory::Eval(bad_p);
-	} catch(const std::runtime_error& e) {
+	} catch(const std::runtime_error&) {
 		threw = true;
 	}
 	if(threw)
@@ -234,7 +233,7 @@ void FuncFactory::test()
 	bool threw = false;
 	try {
 		FuncFactory::Eval(NULL);
-	} catch(const std::runtime_error& e) {
+	} catch(const std::runtime_error&) {
 		threw = true;
 	}
 	if(threw)
@@ -305,7 +304,7 @@ void FuncFactory::test()
 		try {
 			p = FuncFactory::create(expressions[i],variableNames,variablePtrs);
 			value = FuncFactory::Eval(p);
-		} catch(const std::runtime_error& e) {
+		} catch(const std::runtime_error&) {
 			threw = true;
 		}
 		delete p;

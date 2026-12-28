@@ -200,18 +200,18 @@ namespace NFcore
 
 			virtual ~MoleculesObservable();
 
-			virtual Observable * clone();
+			virtual Observable * clone() override;
 
-			virtual int isObservable(Molecule *m) const;
-			virtual int isObservable(Complex *c) const;
+			virtual int isObservable(Molecule *m) const override;
+			virtual int isObservable(Complex *c) const override;
 			int isObservableMembers(const list<Molecule *> &members) const;
-			virtual bool usesComplexTracking() const;
+			virtual bool usesComplexTracking() const override;
 
 			// Marks the templates read from a {MatchOnce} pattern, one flag
 			// per template. Such a pattern is read as a single template, and
 			// counts a complex at most once (issue #163).
 			void setMatchOnce(const vector <bool> &matchOncePerTemplate);
-			virtual bool countsPerComplex() const { return hasMatchOncePattern; }
+			virtual bool countsPerComplex() const override { return hasMatchOncePattern; }
 
 			// Matches in a complex with these members: each template counts
 			// every member it matches, except that a {MatchOnce} template
@@ -240,10 +240,10 @@ namespace NFcore
 
 			virtual ~SpeciesObservable();
 
-			virtual Observable * clone();
+			virtual Observable * clone() override;
 
-			virtual int isObservable(Molecule *m) const;
-			virtual int isObservable(Complex *c) const;
+			virtual int isObservable(Molecule *m) const override;
+			virtual int isObservable(Complex *c) const override;
 			int isObservableMembers(const list<Molecule *> &members) const;
 
 		protected:

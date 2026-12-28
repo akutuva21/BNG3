@@ -557,8 +557,6 @@ double LocalFunction::evaluateOn(Molecule *m, int scope) {
 	} else {
 		throw std::runtime_error("Internal error in LocalFunction::evaluateOn(): unknown scope");
 	}
-
-	return -1;
 }
 
 double LocalFunction::evaluateOn(Molecule *m, const list <Molecule *> &members) {

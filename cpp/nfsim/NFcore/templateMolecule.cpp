@@ -2939,12 +2939,6 @@ bool TemplateMolecule::checkSymmetryAroundBond(TemplateMolecule *tm1, TemplateMo
 	// If we got here, somehow, then we couldn't find the bond!  this means we have problems.
 	cerr<<"Internal error when checking symmetry around a bond for unbinding."<<endl;
 	throw std::runtime_error("NFsim runtime error in NFcore/templateMolecule.cpp:2623");
-
-
-
-
-
-	return true;
 }
 
 bool TemplateMolecule::isMoleculeTypeAndComponentPresent(MoleculeType * mt, int cIndex) {

@@ -207,7 +207,6 @@ bool NFinput::parseSequence(string numString, vector <double> &outputTimes)
 		outputTimes.insert(outputTimes.end(), generated.begin(), generated.end());
 		return true;
 	}
-	return true;
 }
 
 

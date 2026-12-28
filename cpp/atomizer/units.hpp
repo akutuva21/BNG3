@@ -7,7 +7,6 @@
 #include <vector>
 
 #include "atomizer/ir.hpp"
-#include <stdexcept>
 
 namespace bng::atomizer {
 

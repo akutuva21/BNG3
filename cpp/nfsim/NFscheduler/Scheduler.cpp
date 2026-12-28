@@ -10,10 +10,10 @@ using namespace std;
 static int safe_stoi(const std::string& str, int default_val = 0) {
 	try {
 		return std::stoi(str);
-	} catch (const std::invalid_argument& e) {
+	} catch (const std::invalid_argument&) {
 		std::cerr << "Warning: invalid argument to stoi for: " << str << ", defaulting to " << default_val << std::endl;
 		return default_val;
-	} catch (const std::out_of_range& e) {
+	} catch (const std::out_of_range&) {
 		std::cerr << "Warning: out of range value for stoi for: " << str << ", defaulting to " << default_val << std::endl;
 		return default_val;
 	}
@@ -22,10 +22,10 @@ static int safe_stoi(const std::string& str, int default_val = 0) {
 static double safe_stod(const std::string& str, double default_val = 0.0) {
 	try {
 		return std::stod(str);
-	} catch (const std::invalid_argument& e) {
+	} catch (const std::invalid_argument&) {
 		std::cerr << "Warning: invalid argument to stod for: " << str << ", defaulting to " << default_val << std::endl;
 		return default_val;
-	} catch (const std::out_of_range& e) {
+	} catch (const std::out_of_range&) {
 		std::cerr << "Warning: out of range value for stod for: " << str << ", defaulting to " << default_val << std::endl;
 		return default_val;
 	}
@@ -49,8 +49,8 @@ vector<job*> parseJobsFile (string buffer) {
 	vector<job*> joblist;
 	vector<string>* lines = stringToStrings(buffer,"\n",true);
 
-	bool inBlock;
-	int currentJobID;
+	bool inBlock = false;
+	int currentJobID = -1;
 	scan* currentScan = NULL;
 	model* currentModel = NULL;
 	for (int m=0; m < int(lines->size()); m++) {
@@ -536,7 +536,7 @@ void DynamicParallel (map<string, string> argMap,int rank,int size) {
 		master_init(size);
 		// Calling the job file parser to get unrolled list of jobs
 		jobQueue = parseJobsFile (argMap["jobfile"]);
-		job* pjob;
+		job* pjob = NULL;
 		job jnow;
 		int jcount = 0;
 		bool done = false;

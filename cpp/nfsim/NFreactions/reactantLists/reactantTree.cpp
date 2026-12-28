@@ -7,7 +7,6 @@
 
 #include "reactantTree.hh"
 #include <stdexcept>
-#define DEBUG_MESSAGE 0
 #include <math.h>
 
 

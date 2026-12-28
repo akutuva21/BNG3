@@ -308,3 +308,39 @@ Tracks strictly behavior-preserving C++ and Python code-health, compiler-warning
 - Hosted profile build (`-DBNG3_BUILD_HOSTED=ON -DBNG3_HOSTED_ONLY=ON`): `bng_hosted_core` and `bng_interchange_hosted_core` built cleanly (`0` errors).
 - Python architecture & affected suites (`test_architecture_dependencies.py`, `test_atomizer_sbml_citations.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_audit_wave2_ode_ssa.py`, `test_h_r1_parser_core.py`, `test_h_r2_writers_io.py`, `test_xml_writer_molecule_deletion.py`): **70 passed, 15 skipped, 0 failed**.
 - `git diff --check`: clean; license/IP grep: 0 matches.
+
+---
+
+## 2026-12-28 (`chore/daily-code-health-2026-12-28`, base: `chore/daily-code-health-2026-12-27` / PR `#43`)
+
+### Summary
+- **First-party strict compiler warnings (`-Wall -Wextra -Woverloaded-virtual -Wnon-virtual-dtor -Wredundant-move -Wpessimizing-move -Wunreachable-code -Wshadow -Wdeprecated-copy -Wunused-member-function -Wsuggest-override -Wconditional-uninitialized -Wimplicit-int-float-conversion -Wunused-exception-parameter -Wunreachable-code-return -Wunused-macros` across all 313 unblocked first-party TUs)**: **344 -> 12** (**-332 unique warnings / -96.5%**).
+  - **`-Wsuggest-override`**: **272 -> 0** (**-100%**) across 10 files (`cpp/core/BNGcore.hpp`, 7 `cpp/nfsim` headers, `legacy/nfcore2/nfsim_native_reader.hh`, `tests/architecture_contracts/nfcore2/test_nfsim_system_reader.cpp`).
+  - **`-Wimplicit-int-float-conversion`**: **25 -> 0** (**-100%**) across 8 files.
+  - **`-Wunused-exception-parameter`**: **20 -> 0** (**-100%**) across 5 `cpp/nfsim` files.
+  - **`-Wunreachable-code-return`**: **9 -> 0** (**-100%**) across 6 `cpp/nfsim` files.
+  - **`-Wconditional-uninitialized`**: **4 -> 0** (**-100%**) in `cpp/nfsim/NFcore/complex.cpp` and `cpp/nfsim/NFscheduler/Scheduler.cpp`.
+  - **`-Wunused-macros` (first-party non-fixture)**: **2 -> 0** (**-100%**; removed dead `PSA_ALWAYS_INLINE` in `cpp/engine/PsaSimulator.cpp` and `DEBUG_MESSAGE` in `cpp/nfsim/NFreactions/reactantLists/reactantTree.cpp`).
+  - Sole remaining 12 are the 6 intentional legacy SUNDIALS compatibility `#define`s in `tests/cpp/localfunc_test.cpp` plus the 6 previously documented upstream/fixture warnings (`cpp/core/Map.cpp:127`, `cpp/nfsim/NFinput/parseSymRxns.cpp:396`, and 4 in `tests/validation/Validate/DAT_validate/localfunc_mex_cvode.c`). Default Release build remains at **0** first-party warnings (39 total third-party/GNU-ld archive-cycle warnings).
+- **Dead code & macro removal**: deleted 9 dead unreachable `return` statements across 6 `cpp/nfsim` files and 2 unused macros (`PSA_ALWAYS_INLINE`, `DEBUG_MESSAGE`).
+- **Header fan-out & compile-time decoupling**:
+  - Removed 6 dead headers (including all ANTLR4 headers: `parser/antlr_compat.hpp`, `<antlr4-runtime.h>`, `generated/BNGLexer.h`, `generated/BNGParser.h`, `parser/PatternGraphBuilder.hpp`, and `core/Ullmann.hpp`) from `cpp/io/LatexWriter.cpp`, and migrated `cpp/io/PythonExportWriter.cpp` and `tests/cpp/test_analysis_math.cpp` off ANTLR-including `parser/BNGAstVisitor.hpp` onto zero-ANTLR `parser/ParseBngl.hpp`.
+  - Decoupled `cpp/nfnext/include/nfnext/validator.hpp` from `nfnext/nfir.hpp` via forward declaration `struct ModelIR;` (adding direct `nfir.hpp` include to `cpp/nfnext/src/validator.cpp`).
+  - Decoupled 5 atomizer headers (`multi.hpp`, `annotation.hpp`, `arrays.hpp`, `metadata.hpp`, `mathml.hpp`) from `atomizer/xml_dom.hpp` / `TinyXML/tinyxml.h` via forward declarations (`class TiXmlElement;`, `class XmlDocument;`), adding direct `atomizer/xml_dom.hpp` includes to their corresponding `.cpp` files, and removed unused `<stdexcept>` from `cpp/atomizer/units.hpp` and `cpp/atomizer/bng_xml.hpp`.
+  - Preprocessed line reductions (`clang++ -E`): `nfnext/validator.hpp` **69,916 -> 51,974** (**-17,942 / -25.7%**), `PythonExportWriter.cpp` **127,518 -> 113,154** (**-14,364 / -11.3%**), `test_analysis_math.cpp` **131,099 -> 116,742** (**-14,357 / -11.0%**), `LatexWriter.cpp` **120,283 -> 106,468** (**-13,815 / -11.5%**), and **-1,521 to -1,523 lines (-2.0%)** across each of the 5 decoupled atomizer headers.
+  - Clean full-tree Release build (`cmake --build build --clean-first` across 664 objects): baseline `79.69s` wall / `939.3s` aggregate `.o` compile time; post-change `79.80s` wall / `935.7s` aggregate `.o` compile time (**-3.6s** aggregate `.o` compile time). Hosted profile targets (`bng_hosted_core`, `bng_interchange_hosted_core`) also verified clean.
+- **Open-PR conflict hygiene**: 0 overlapping files across all 17 open non-health PRs (`#28`–`#31`, `#34`–`#38`, `#40`–`#42`, `#44`–`#48`).
+
+### Changes
+1. **`chore(cpp): decouple atomizer xml_dom, nfnext validator, and remove dead ANTLR includes`**
+   - Forward-declared `TiXmlElement` / `XmlDocument` across `cpp/atomizer/{multi,annotation,arrays,metadata,mathml}.hpp` and `ModelIR` in `cpp/nfnext/include/nfnext/validator.hpp`; removed unused `<stdexcept>` from `units.hpp` and `bng_xml.hpp`; removed 6 dead ANTLR4/Ullmann includes from `cpp/io/LatexWriter.cpp` and migrated `cpp/io/PythonExportWriter.cpp` and `tests/cpp/test_analysis_math.cpp` to `parser/ParseBngl.hpp`.
+2. **`chore(cpp): add missing override specifiers across BNGcore, nfsim, and nfcore2`**
+   - Added 272 missing `override` specifiers across `cpp/core/BNGcore.hpp` (88), `cpp/nfsim/NFreactions/reactions/reaction.hh` (86), `cpp/nfsim/NFreactions/transformations/transformation.hh` (51), `cpp/nfsim/NFcore/reactionSelector/reactionSelector.hh` (12), `cpp/nfsim/NFcore/observable.hh` (8), `legacy/nfcore2/nfsim_native_reader.hh` (8), `cpp/nfsim/NFreactions/reactantLists/{reactantList,reactantTree}.hh` (6 each), `tests/architecture_contracts/nfcore2/test_nfsim_system_reader.cpp` (6), and `cpp/nfsim/NFcore/NFcore.hh` (1).
+3. **`chore(cpp): fix conditional-uninitialized, unreachable-return, implicit-int-float, and unused-exception/macro warnings`**
+   - Initialized conditionally uninitialized locals (`prev_node`, `inBlock`, `currentJobID`, `pjob`) in `cpp/nfsim/NFcore/complex.cpp` and `cpp/nfsim/NFscheduler/Scheduler.cpp`; removed 9 unreachable `return` statements across 6 `cpp/nfsim` files; omitted 20 unused `catch` exception parameter names across 5 `cpp/nfsim` files; removed 2 unused macros (`PSA_ALWAYS_INLINE`, `DEBUG_MESSAGE`); added explicit `static_cast<double>` on 25 intentional `size_t`/`uint64_t`-to-`double` conversions across 8 files.
+
+### Verification
+- Full C++ CTest: **1053/1053 passed** (`10.67s`), including `architecture_layer_dependencies`.
+- Hosted profile build (`-DBNG3_BUILD_HOSTED=ON -DBNG3_HOSTED_ONLY=ON`): `bng_hosted_core` and `bng_interchange_hosted_core` built cleanly (`0` errors).
+- Python architecture & affected suites (`test_architecture_dependencies.py`, `test_atomizer_sbml_citations.py`, `test_bionetgen.py`, `test_bng_parsing.py`, `test_nfsim_fixed_xml.py`, `test_nfsim_rnf_action.py`, `test_audit_wave2_ode_ssa.py`, `test_h_r1_parser_core.py`, `test_h_r2_writers_io.py`, `test_xml_writer_molecule_deletion.py`, `test_cpu_batch_ssa_moments.py`, `test_gpu_batch_ssa_expansion.py`, `test_stochastic_direct_batch_parity.py`): **82 passed, 15 skipped, 0 failed** (`2.39s`).
+- `git diff --check`: clean; license/IP grep: 0 matches.

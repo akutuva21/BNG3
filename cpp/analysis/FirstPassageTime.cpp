@@ -154,7 +154,7 @@ FirstPassageTimeResult FirstPassageTime::analyze(
     }
 
     res.absorbedCount = res.hittingTimes.size();
-    res.absorbedFraction = static_cast<double>(res.absorbedCount) / options.numTrajectories;
+    res.absorbedFraction = static_cast<double>(res.absorbedCount) / static_cast<double>(options.numTrajectories);
 
     std::vector<double> sorted = res.hittingTimes;
     std::sort(sorted.begin(), sorted.end());

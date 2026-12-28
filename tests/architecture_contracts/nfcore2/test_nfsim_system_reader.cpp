@@ -7,14 +7,14 @@ class FakeReader : public NFsimSystemReader {
 public:
     std::vector<NativeMoleculeTypeSnapshot> mts;
     std::vector<NativeReactionSnapshot> rxns;
-    virtual std::size_t moleculeTypeCount() const { return mts.size(); }
-    virtual NativeMoleculeTypeSnapshot moleculeType(std::size_t i) const { return mts.at(i); }
-    virtual std::size_t reactionCount() const { return rxns.size(); }
-    virtual NativeReactionHeader reactionHeader(std::size_t i) const {
+    virtual std::size_t moleculeTypeCount() const override { return mts.size(); }
+    virtual NativeMoleculeTypeSnapshot moleculeType(std::size_t i) const override { return mts.at(i); }
+    virtual std::size_t reactionCount() const override { return rxns.size(); }
+    virtual NativeReactionHeader reactionHeader(std::size_t i) const override {
         NativeReactionHeader h; const NativeReactionSnapshot&r=rxns.at(i);h.name=r.name;h.base_rate=r.base_rate;h.parameter_index=r.parameter_index;h.coordinate=r.coordinate;h.uses_local_function=r.uses_local_function;h.uses_connected_to=r.uses_connected_to;h.reactant_types=r.reactant_types;return h;
     }
-    virtual void collectDependencies(std::size_t i,std::vector<NativeDependencySnapshot>&out) const { out=rxns.at(i).dependencies; }
-    virtual void collectTransforms(std::size_t i,std::vector<NativeTransformSnapshot>&out) const { out=rxns.at(i).transforms; }
+    virtual void collectDependencies(std::size_t i,std::vector<NativeDependencySnapshot>&out) const override { out=rxns.at(i).dependencies; }
+    virtual void collectTransforms(std::size_t i,std::vector<NativeTransformSnapshot>&out) const override { out=rxns.at(i).transforms; }
 };
 NativeMoleculeTypeSnapshot mt(const char*n,unsigned c){NativeMoleculeTypeSnapshot x;x.name=n;x.component_count=c;return x;}
 NativeReactionSnapshot rr(const char*n,double rate){NativeReactionSnapshot r;r.name=n;r.base_rate=rate;return r;}
