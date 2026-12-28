@@ -5,6 +5,7 @@
 #include "../NFreactions.hh"
 #include <algorithm>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -425,6 +426,7 @@ namespace NFcore
 
 			void addExcludeReactant(int reactantIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
 			void addIncludeReactant(int reactantIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates, int clauseId = -1);
+			bool copyReactantFiltersFrom(const TransformationSet *other, const vector<int> &newIndexOf);
 			bool hasReactantFilters() const { return !reactantFilters.empty(); }
 			bool checkReactantFilters(int reactantIndex, Molecule *mol) const;
 
@@ -506,6 +508,19 @@ namespace NFcore
 
 			/*!	A vector that holds the actual Transformation objects	*/
 			vector <Transformation *> *transformations;
+
+			/*! Precomputed phase-ordered transform entries built in finalize() so
+			    transform() executes removals/unbindings before bindings and moves
+			    regardless of reactant order (fixes issues #22 and #218). */
+			struct ScheduledTransform {
+				unsigned int reactantIndex;
+				unsigned int transformIndex;
+				Transformation *transform;
+			};
+			std::vector<ScheduledTransform> removeTransforms;
+			std::vector<ScheduledTransform> preBindTransforms;
+			std::vector<ScheduledTransform> bindTransforms;
+			std::vector<ScheduledTransform> postBindTransforms;
 
 			/* Reactant indices that are pure context, recorded before finalize()
 			 * appends placeholder EMPTY transformations. */

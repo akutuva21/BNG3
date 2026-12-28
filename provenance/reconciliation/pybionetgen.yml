@@ -3,7 +3,7 @@
   "schema_version": 1,
   "source": "pybionetgen",
   "represented_revision": "43b09a5346402986d48b1defba5eaec0ae2f7802",
-  "cutoff_revision": "cbfa145819765a9eb758bc4086576951d9a2e16b",
+  "cutoff_revision": "01317703770509e2b5070cb7f0a4fa2e58c95a5c",
   "owner": "akutuva21",
   "entries": [
     {
@@ -75,6 +75,75 @@
       "tests": [],
       "reviewer": "Antigravity technical reconciliation",
       "rationale": "Merge commit recording PR #119; parent commits are classified individually."
+    },
+    {
+      "source_revision": "daa0c8c6a3d0a92c272adcc42ba0db22dbd31125",
+      "capability": "Adopt bug-fix-only maintenance policy documentation in upstream RuleWorld/PyBioNetGen (#123)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/pybionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Repository-specific issue templates and maintenance policy redirecting new development to BNG3; no API/runtime change."
+    },
+    {
+      "source_revision": "edc5c62a94dea442911b5fc40fe8be39a446a695",
+      "capability": "Triage batch of PyBioNetGen bug fixes and cleanup (#122)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "python/bionetgen/core/defaults.py; python/bionetgen/core/tools/cli.py; python/bionetgen/core/tools/info.py; python/bionetgen/core/tools/result.py; python/bionetgen/modelapi/blocks.py; python/bionetgen/modelapi/bngfile.py; python/bionetgen/modelapi/bngparser.py; python/bionetgen/modelapi/pattern.py; python/bionetgen/modelapi/xmlparsers.py",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_pybng_triage_fixes_122"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Ported get_nfsim_version(), BNGResult primary ordering and ragged .cdat fallback (_load_ragged_dat), ModelBlock._recompile and _set_item_attribute deduplication, extensionless file kind detection (_detect_model_file_kind), os.path.splitext in BNGFile, and Component.__eq__ documentation; independent XML rule modifier checks and ActionList empty {} were already present in BNG3."
+    },
+    {
+      "source_revision": "61656d0f9151c3c1da1bdf717c42247f56aab37a",
+      "capability": "Fix CWE-95 code execution via sympy.sympify() in atomizer (#125 / #124)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "python/bionetgen/core/utils/safe_expr.py; python/bionetgen/atomizer/utils/util.py; python/bionetgen/atomizer/sbml2bngl.py",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_pybng_safe_sympify_blocks_cwe95_and_validates_sbml_sid",
+        "tests/python/test_safe_expr.py::test_import_payload_is_not_executed",
+        "tests/python/test_audit_wave3_sbml_security.py::test_sec01_safe_sympify_blocks_rce_and_allows_math"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Upgraded core/utils/safe_expr.py to pure AST-based safe_sympify() and is_valid_sbml_sid() without eval/sympy.sympify, delegated atomizer/utils/util.py safe_sympify() to it, and added SBML SId validation in SBML2BNGL.find_all_symbols()."
+    },
+    {
+      "source_revision": "5e03d23da413ee96608136ce87431f1230feda5a",
+      "capability": "Bump bundled BioNetGen release to 2.9.6 and Windows DLL packaging in PyBioNetGen (#126)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/pybionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Upstream PyBioNetGen bundled BioNetGen-2.9.6 tarball/ghapi.json metadata and Cygwin DLL packaging; BNG3 executes models via its native C++ backend and pins upstream BioNetGen directly in provenance/upstreams.lock.yml."
+    },
+    {
+      "source_revision": "83ba291bdd2926c03ef080bbaf3069750c57eb33",
+      "capability": "Release PyBioNetGen 0.8.8 metadata and changelog (#127)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/pybionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Upstream PyBioNetGen 0.8.8 version bump and changelog only."
+    },
+    {
+      "source_revision": "ccb23ee06b08eb15a16fd11c60d5362e48a4faf9",
+      "capability": "Release PyBioNetGen 0.8.9 (BioNetGen 2.9.7 / NFsim 2.0.3) metadata (#128)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/pybionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Upstream PyBioNetGen 0.8.9 version/bundle metadata and test_tfun.bngl seed adjustment; BNG3 pins BioNetGen 2.9.7 and NFsim 2.0.3 directly."
+    },
+    {
+      "source_revision": "01317703770509e2b5070cb7f0a4fa2e58c95a5c",
+      "capability": "Fix Read the Docs configuration and README CI badge (#129)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/pybionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Upstream PyBioNetGen Read the Docs build config and badge URL only."
     }
   ]
 }

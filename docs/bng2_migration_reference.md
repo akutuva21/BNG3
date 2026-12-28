@@ -6,9 +6,9 @@ This is the searchable, family-by-family reference of user-visible differences, 
 
 | Reference / Target | Exact Revision / Version | Source Pin |
 | --- | --- | --- |
-| **BNG2 (`RuleWorld/bionetgen`)** | `a2770c3af8d249fec2ba0b4c99012c2049e8646b` (v2.9.5 + #364–#381, on `main`); `9601746f8884ed19ab2acea49fe87fc4660ace46` (at `v3.0.0a1`) | [`provenance/upstreams.lock.yml`](../provenance/upstreams.lock.yml) |
-| **NFsim (`RuleWorld/NFsim`)** | `a0a586be736afdeca8c47318066fe3125a68b586` (v2.0.1 + #160–#191, on `main`); `8c449bbccc4a0c54586ae562f46f4955e65fe876` (at `v3.0.0a1`) | [`provenance/upstreams.lock.yml`](../provenance/upstreams.lock.yml) |
-| **PyBioNetGen (`RuleWorld/PyBioNetGen`)** | `cbfa145819765a9eb758bc4086576951d9a2e16b` (v0.8.7 + #118–#120, on `main`); `28bf351a9bbfc197e19487c26dedda683716bb64` (at `v3.0.0a1`) | [`provenance/upstreams.lock.yml`](../provenance/upstreams.lock.yml) |
+| **BNG2 (`RuleWorld/bionetgen`)** | `49f75488eab748cf6bbec85b6924a07e9d4c1078` (v2.9.7 + #398, on `main`); `9601746f8884ed19ab2acea49fe87fc4660ace46` (at `v3.0.0a1`) | [`provenance/upstreams.lock.yml`](../provenance/upstreams.lock.yml) |
+| **NFsim (`RuleWorld/NFsim`)** | `e28dfa6d438192777a506247e460bcf43b3fe908` (v2.0.3 + #218, on `main`); `8c449bbccc4a0c54586ae562f46f4955e65fe876` (at `v3.0.0a1`) | [`provenance/upstreams.lock.yml`](../provenance/upstreams.lock.yml) |
+| **PyBioNetGen (`RuleWorld/PyBioNetGen`)** | `01317703770509e2b5070cb7f0a4fa2e58c95a5c` (v0.8.9 + #129, on `main`); `28bf351a9bbfc197e19487c26dedda683716bb64` (at `v3.0.0a1`) | [`provenance/upstreams.lock.yml`](../provenance/upstreams.lock.yml) |
 | **BNG3 published pre-release** | `v3.0.0a1` (commit `8482215cf0117895f792b1be7d8cf14d2dcb1fcc`) | [GitHub Release `v3.0.0a1`](https://github.com/RuleWorld/BNG3/releases/tag/v3.0.0a1) |
 | **BNG3 source `main`** | `9d6d532158eb4ee5b7a52827f5fced7259bc6a04` | `origin/main` |
 

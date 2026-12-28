@@ -4421,7 +4421,9 @@ bool addObservablesFromAst(const bng::ast::Model& model, System* s,
         std::vector<TemplateMolecule*> templates;
         std::vector<std::string> relations;
         std::vector<int> quantities;
+        std::vector<int> termGroupIds;
         bool hasDisjointSets = false;
+        int patternIndex = 0;
         for (const auto& patternText : observable.getPatterns()) {
             ParsedObservablePattern parsed;
             std::string diagnostic;
@@ -4432,8 +4434,9 @@ bool addObservablesFromAst(const bng::ast::Model& model, System* s,
             }
 
             std::vector<std::vector<TemplateMolecule*>> builds;
+            const bool expandSymmetry = moleculesObservable || !parsed.relation.empty();
             if (!buildTemplatePatterns(parsed.graph, parsed.compartment, s,
-                                        moleculesObservable, builds, hasDisjointSets,
+                                        expandSymmetry, builds, hasDisjointSets,
                                         suggestedTraversalLimit, diagnostic)) {
                 std::cerr << "[nfsim/ast] cannot map observable '" << observable.getName()
                           << "': " << diagnostic << "\n";
@@ -4453,7 +4456,9 @@ bool addObservablesFromAst(const bng::ast::Model& model, System* s,
                 templates.push_back(build.front());
                 relations.push_back(parsed.relation);
                 quantities.push_back(parsed.quantity);
+                termGroupIds.push_back(patternIndex);
             }
+            ++patternIndex;
         }
         if (templates.empty()) return false;
 
@@ -4474,6 +4479,7 @@ bool addObservablesFromAst(const bng::ast::Model& model, System* s,
             } else {
                 created = new MoleculesObservable(observable.getName(), templates);
             }
+            static_cast<MoleculesObservable*>(created)->setTermGroupIds(termGroupIds);
             // Match the legacy XML loader: register only the root template's
             // molecule type.  Connected members are reached through that root
             // during observable matching.
@@ -4485,8 +4491,10 @@ bool addObservablesFromAst(const bng::ast::Model& model, System* s,
                 }
             }
         } else {
-            created = new SpeciesObservable(observable.getName(), templates,
-                                            relations, quantities);
+            auto* speciesObs = new SpeciesObservable(observable.getName(), templates,
+                                                     relations, quantities);
+            speciesObs->setTermGroupIds(termGroupIds);
+            created = speciesObs;
         }
         s->addObservableForOutput(created);
         if (verbose) {

@@ -44,7 +44,7 @@ from sympy import Function
 from sympy.abc import _clash
 from sympy.printing.str import StrPrinter
 from sympy.core.sympify import SympifyError
-from bionetgen.atomizer.utils.util import safe_sympify
+from bionetgen.core.utils.safe_expr import is_valid_sbml_sid, safe_sympify
 
 
 from bionetgen.atomizer.utils.sbml_math import (
@@ -655,6 +655,14 @@ class SBML2BNGL:
                             "At least one reactions kinetic law is using the time function. The time functionality in BNG might not work as expected and throw off the translation.",
                         )
             if name is not None:
+                if not is_valid_sbml_sid(name):
+                    logMess(
+                        "ERROR:SYMP001",
+                        f"Invalid SBML identifier in math expression: {name!r}",
+                    )
+                    raise TranslationException(
+                        f"ERROR:SYMP001: Invalid SBML identifier in math expression: {name!r}"
+                    )
                 if name not in curr_keys:
                     self.all_syms[name] = sympy.symbols(name)
         # let's parse the formula and get non-numerical symbols

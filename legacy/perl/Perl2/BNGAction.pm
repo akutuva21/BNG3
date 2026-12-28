@@ -274,6 +274,22 @@ sub simulate
 
     printf "ACTION: simulate( method=>\"%s\" )\n", $method;
 
+    if ($method ne 'psa')
+    {
+        if (exists $params->{poplevel}) {
+            send_warning(
+                "'poplevel' is only used with method=>\"psa\" (or simulate_psa) and is ignored for method=>\"$method\". "
+                . "Prior to BioNetGen 2.9.4, setting 'poplevel' switched simulate() to PSA automatically; "
+                . "use method=>\"psa\" to run the partial scaling algorithm."
+            );
+        }
+        if (exists $params->{check_product_scale}) {
+            send_warning(
+                "'check_product_scale' is only used with method=>\"psa\" (or simulate_psa) and is ignored for method=>\"$method\"."
+            );
+        }
+    }
+
     #if the method is ode or ssa or pla, check if the reaction network has been generated, and if not, generate it.
     if ($method =~ /^(cvode|ssa|pla|psa)$/)
     {
@@ -380,7 +396,7 @@ sub simulate
     {
         if (!exists $params->{poplevel}) {
             $params->{poplevel} = "100";
-            send_warning("'poplevel' not defined, using default scaling targert: $params->{poplevel}");
+            send_warning("'poplevel' not defined, using default scaling target: $params->{poplevel}");
         }
         if ($params->{poplevel} =~ /^-/) {
             return "Security Error: Parameter injection detected. 'poplevel' cannot start with '-'";
@@ -394,6 +410,15 @@ sub simulate
         }
     }
     # SSA has no special arguments
+
+    # Enable on-the-fly edgepop stdin/stdout handshake only when BNG2.pl is driving
+    # run_network with reaction rules available for expansion (issue #394).
+    if ( ($method eq 'ssa' || $method eq 'psa')
+         && $model->SpeciesList && @{$model->SpeciesList->Array} > 0
+         && $model->RxnRules && @{$model->RxnRules} )
+    {
+        push @command, "--on-the-fly";
+    }
 
     # add method options
     {

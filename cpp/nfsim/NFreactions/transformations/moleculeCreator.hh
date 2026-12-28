@@ -45,18 +45,18 @@ namespace NFcore
 			// get the type created by this transformation
 			MoleculeType * getMoleculeType () const { return molecule_type; };
 
+			// explicit product compartment, or NULL when the creator inherits
+			// the reaction compartment at transformation time
+			Compartment * getCompartment () const { return compartment; };
+
+			// non-default component index / state index pairs
+			const vector < pair<int,int> > & getComponentStates () const { return component_states; };
+
 			// check if this is a population type
 			bool isPopulationType () const { return population_type; }
 
 			// get pointer to population molecule (NULL if molecule is a particle)
 			Molecule * get_population_pointer() const;
-
-			// explicit product compartment, or NULL when the creator inherits
-			// the reaction compartment at transformation time
-			Compartment * getCompartment() const { return compartment; };
-
-			// non-default component index / state index pairs
-			const vector < pair<int,int> > & getComponentStates() const { return component_states; };
 
 		protected:
 

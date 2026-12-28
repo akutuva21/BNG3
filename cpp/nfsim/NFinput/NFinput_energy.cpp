@@ -382,6 +382,9 @@ bool applyConstraintsToTemplates(
                     }
                     auto &pStates = boundPartnerAppliedStates[siteKey];
                     for (const auto &ps : cc.partnerStates) {
+                        if (partnerMT->isEquivalentComponent(ps.first)) {
+                            return false;
+                        }
                         if (pStates.insert(ps).second) {
                             partnerTM->addComponentConstraint(ps.first, ps.second);
                         }
@@ -402,6 +405,11 @@ bool applyConstraintsToTemplates(
                 } else {
                     MoleculeType *partnerMT = s->getMoleculeTypeByName(cc.partnerType);
                     if (partnerMT == nullptr) return false;
+                    for (const auto &ps : cc.partnerStates) {
+                        if (partnerMT->isEquivalentComponent(ps.first)) {
+                            return false;
+                        }
+                    }
                     Compartment *partnerComp = cc.partnerCompartment.empty()
                         ? nullptr : s->getCompartment(cc.partnerCompartment);
                     if (!cc.partnerCompartment.empty() && partnerComp == nullptr) return false;
@@ -660,6 +668,44 @@ void addSymmetricExpandedEnergyPattern(
     }
 }
 
+static void collectSitesThatCanBind(
+    TiXmlElement *el,
+    const string &molName,
+    map<string, pair<string, string> > &siteById,
+    set<string> &bondSiteIds,
+    set<pair<string, string> > &canBind)
+{
+    for (TiXmlElement *c = el->FirstChildElement(); c != 0; c = c->NextSiblingElement()) {
+        const string tag = c->Value() ? c->Value() : "";
+        string childMol = molName;
+        if (tag == "Molecule") childMol = c->Attribute("name") ? c->Attribute("name") : "";
+        if (tag == "Component" && !molName.empty() && c->Attribute("name")) {
+            const pair<string, string> site(molName, c->Attribute("name"));
+            if (c->Attribute("id")) siteById[c->Attribute("id")] = site;
+            const string numBonds = c->Attribute("numberOfBonds") ? c->Attribute("numberOfBonds") : "";
+            if (!numBonds.empty() && numBonds != "0" && numBonds != "?") canBind.insert(site);
+        }
+        if (tag == "Bond" || tag == "AddBond" || tag == "DeleteBond") {
+            if (c->Attribute("site1")) bondSiteIds.insert(c->Attribute("site1"));
+            if (c->Attribute("site2")) bondSiteIds.insert(c->Attribute("site2"));
+        }
+        collectSitesThatCanBind(c, childMol, siteById, bondSiteIds, canBind);
+    }
+}
+
+set<pair<string, string> > sitesThatCanBind(TiXmlElement *pModel)
+{
+    map<string, pair<string, string> > siteById;
+    set<string> bondSiteIds;
+    set<pair<string, string> > canBind;
+    if (pModel) collectSitesThatCanBind(pModel, "", siteById, bondSiteIds, canBind);
+    for (const auto &id : bondSiteIds) {
+        auto found = siteById.find(id);
+        if (found != siteById.end()) canBind.insert(found->second);
+    }
+    return canBind;
+}
+
 bool parseEnergyPatterns(
     TiXmlElement *pModel,
     System *s,
@@ -680,6 +726,7 @@ bool parseEnergyPatterns(
     if (parameter.find("phi") != parameter.end())
         phi = parameter.find("phi")->second;
     EnergyFunction *ef = new EnergyFunction(phi, RT);
+    const set<pair<string, string> > canBind = sitesThatCanBind(pModel);
 
     TiXmlElement *pEP = pList ? pList->FirstChildElement("EnergyPattern") : 0;
     for (; pEP != 0; pEP = pEP->NextSiblingElement("EnergyPattern"))
@@ -776,6 +823,16 @@ bool parseEnergyPatterns(
                     epInfo.molecules[bond.mol2].components[bond.comp2].isWildcardBound = false;
                     epInfo.molecules[bond.mol1].components[bond.comp1].isUnbound = false;
                     epInfo.molecules[bond.mol2].components[bond.comp2].isUnbound = false;
+                }
+            }
+        }
+        // bngsim: "free" on a site nothing can bind always holds; drop it, so
+        // that a state written on such a site (y~P, which BioNetGen writes as
+        // free) next to the reaction center asks for the state alone.
+        for (auto &mol : epInfo.molecules) {
+            for (auto &comp : mol.components) {
+                if (comp.isUnbound && canBind.count(make_pair(mol.typeName, comp.name)) == 0) {
+                    comp.isUnbound = false;
                 }
             }
         }
@@ -953,11 +1010,39 @@ bool createExpandedBindingReactions(
         }
     };
 
+    // bngsim: a binding of a site to the same site of the same type, where
+    // the type has that site more than once (A(a,a) + A(a,a), or A(a) + A(a)
+    // on A(a,a)), bound and unbound at about 1.5 times BioNetGen's rate after
+    // the expansion, with no energy context needed; the same rule with a
+    // plain rate law runs right.
+    auto siteClassName = [](MoleculeType *mt, const string &site) -> string {
+        if (!mt) return site;
+        try {
+            int idx = mt->getCompIndexFromName(site);
+            if (idx >= 0 && mt->isEquivalentComponent(idx))
+                return mt->getEquivalenceClassComponentNameFromComponentIndex(idx);
+        } catch (...) {}
+        return site;
+    };
+    const string siteClass1 = siteClassName(molType1, bindSite1);
+    if (mt1Name == mt2Name && siteClass1 == siteClassName(molType2, bindSite2) &&
+        (isEquivalentSite(molType1, bindSite1) || isEquivalentSite(molType2, bindSite2))) {
+        cerr << "Error: Arrhenius rule " << rxnName << " joins or separates two molecules of type "
+             << mt1Name << " at site " << siteClass1 << ", which " << mt1Name
+             << " has more than once; the energy expansion counts those pairs wrong." << endl;
+        return false;
+    }
+
     EnergyBindingContext compactContext;
     bool useCompact = ef->getBindingContext(
         mt1Name, energyBindSite1, mt2Name, energyBindSite2, compactContext);
     if (mt1Name == mt2Name) useCompact = false;
     if (!ruleContext.siteConstraints.empty()) useCompact = false;
+    if (ruleContext.reactantCompartments[0] != nullptr ||
+        ruleContext.reactantCompartments[1] != nullptr) useCompact = false;
+    if (ruleContext.isIntramolecularBinding) useCompact = false;
+    if (includeReverse && (ruleContext.keepsProductsConnected || !ruleContext.separatesProducts))
+        useCompact = false;
     if (energyBindSite1 != bindSite1 || energyBindSite2 != bindSite2) useCompact = false;
     if (isEquivalentSite(molType1, bindSite1) || isEquivalentSite(molType2, bindSite2)) useCompact = false;
 
@@ -1029,7 +1114,9 @@ bool createExpandedBindingReactions(
 
             TransformationSet *ts = new TransformationSet(templates);
             if (isForward) ts->addBindingTransform(t1, bindSite1, t2, bindSite2);
-            else ts->addUnbindingTransform(t1, bindSite1, t2, bindSite2, true);
+            else ts->addUnbindingTransform(
+                t1, bindSite1, t2, bindSite2,
+                ruleContext.separatesProducts, ruleContext.keepsProductsConnected);
             ts->setComplexBookkeeping(blockSameComplexBinding);
             ts->finalize();
 
@@ -1138,6 +1225,10 @@ bool createExpandedBindingReactions(
             if (rule.isForward) {
                 t1->addEmptyComponent(bindSite1);
                 t2->addEmptyComponent(bindSite2);
+                if (ruleContext.isIntramolecularBinding) {
+                    t1->addConnectedTo(t2, 0, true);
+                    t2->addConnectedTo(t1, 0, true);
+                }
             } else {
                 TemplateMolecule::bind(t1, bindSite1, "", t2, bindSite2, "");
             }
@@ -1145,16 +1236,24 @@ bool createExpandedBindingReactions(
             // MoleculeType::allTemplates owns every constructed TemplateMolecule
             // via TemplateMolecule::TemplateMolecule(); do not delete them here.
             if (!applyConstraintsToTemplates(rule, ruleContext, t1, t2, s, mapCompName)) {
+                cerr << "Error: Arrhenius rule variant " << rule.name
+                     << " has a context NFsim cannot put on its reactant templates"
+                     << " (a condition on one of two sites of one name, or"
+                     << " compartments that conflict)." << endl;
                 return false;
             }
 
             vector<TemplateMolecule *> templates;
             templates.push_back(t1);
-            if (rule.isForward) templates.push_back(t2);
+            if (rule.isForward && !ruleContext.isIntramolecularBinding) {
+                templates.push_back(t2);
+            }
 
             ts = new TransformationSet(templates);
             if (rule.isForward) ts->addBindingTransform(t1, bindSite1, t2, bindSite2);
-            else ts->addUnbindingTransform(t1, bindSite1, t2, bindSite2, true);
+            else ts->addUnbindingTransform(
+                t1, bindSite1, t2, bindSite2,
+                ruleContext.separatesProducts, ruleContext.keepsProductsConnected);
             if (isSymmetricHomodimer) {
                 ts->setSymmetryFactor(0.5);
             }
@@ -1265,6 +1364,10 @@ bool createExpandedStateChangeReactions(
             // MoleculeType::allTemplates owns every constructed TemplateMolecule
             // via TemplateMolecule::TemplateMolecule(); do not delete them here.
             if (!applyConstraintsToTemplates(rule, ruleContext, t, nullptr, s, mapCompName)) {
+                cerr << "Error: Arrhenius rule variant " << rule.name
+                     << " has a context NFsim cannot put on its reactant template"
+                     << " (a condition on one of two sites of one name, or"
+                     << " compartments that conflict)." << endl;
                 return false;
             }
 

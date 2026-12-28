@@ -673,6 +673,8 @@ static void applyPopulationCompartmentMove(Molecule *primaryMol, Compartment *ne
 			break;
 		}
 	}
+	System *system = mt->getSystem();
+	bool createdDest = false;
 	if (destMol == nullptr) {
 		destMol = mt->genDefaultMolecule(newCompartment);
 		for (int c = 0; c < nComps; ++c) {
@@ -680,11 +682,19 @@ static void applyPopulationCompartmentMove(Molecule *primaryMol, Compartment *ne
 		}
 		destMol->setPopulation(0);
 		mt->addMoleculeToRunningSystem(destMol);
+		createdDest = true;
+	}
+	const bool trackComplex = (system != nullptr && system->isUsingComplex() && destMol->getComplexID() >= 0);
+	if (trackComplex && !createdDest) {
+		system->removeComplexFromSpeciesObservables(destMol->getComplex());
 	}
 	primaryMol->decrementPopulation();
 	destMol->removeFromObservables();
 	destMol->incrementPopulation();
 	destMol->addToObservables();
+	if (trackComplex) {
+		system->addComplexToSpeciesObservables(destMol->getComplex());
+	}
 	mt->updateRxnMembership(destMol);
 }
 

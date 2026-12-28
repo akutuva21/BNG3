@@ -201,11 +201,13 @@ int NFcore::countDistinctComplexes(ReactantList *rl, const System *sys)
 {
 	if (!rl->mayShareComplexes()) return rl->size();
 	uint64_t topoGen = sys ? sys->getComplexTopologyGeneration() : 0;
-	int cached = 0;
-	if (sys && rl->getCachedDistinctComplexCount(topoGen, cached))
-		return cached;
-	int count = distinctComplexesOf(rl, rl->size());
-	if (sys) rl->setCachedDistinctComplexCount(topoGen, count);
+	int count = 0;
+	if (!(sys && rl->getCachedDistinctComplexCount(topoGen, count))) {
+		count = distinctComplexesOf(rl, rl->size());
+		if (sys) rl->setCachedDistinctComplexCount(topoGen, count);
+	}
+	// bngsim: every match in a complex of its own; see mayShareComplexes()
+	if (sys && count == rl->size()) rl->noteDistinctComplexes(topoGen);
 	return count;
 }
 
@@ -213,11 +215,13 @@ int NFcore::countDistinctComplexes(ReactantTree *tree, const System *sys)
 {
 	if (!tree->mayShareComplexes()) return tree->size();
 	uint64_t topoGen = sys ? sys->getComplexTopologyGeneration() : 0;
-	int cached = 0;
-	if (sys && tree->getCachedDistinctComplexCount(topoGen, cached))
-		return cached;
-	int count = distinctComplexesOf(tree, tree->size());
-	if (sys) tree->setCachedDistinctComplexCount(topoGen, count);
+	int count = 0;
+	if (!(sys && tree->getCachedDistinctComplexCount(topoGen, count))) {
+		count = distinctComplexesOf(tree, tree->size());
+		if (sys) tree->setCachedDistinctComplexCount(topoGen, count);
+	}
+	// bngsim: every match in a complex of its own; see mayShareComplexes()
+	if (sys && count == tree->size()) tree->noteDistinctComplexes(topoGen);
 	return count;
 }
 
@@ -1017,6 +1021,44 @@ void HillRxnClass::printDetails() const {
         cout << "      -" << this->reactantTemplates[r]->getMoleculeTypeName();
         cout << "\t(count=" << this->getReactantCount(r) << ")." << endl;
     }
+}
+
+
+void NFcore::pickOncePerComplex(ReactantList *rl, MappingSet *&ms, System *sys)
+{
+	// countDistinctComplexes() is cached on the topology and on the list, and
+	// update_a() has just asked it, so a list whose matches each sit in a
+	// complex of their own costs nothing more than pickRandom().
+	if (countDistinctComplexes(rl, sys) < rl->size()) {
+		static thread_local std::vector<MappingSet*> reps;
+		collectReactantRepresentatives(rl, true, reps);
+		if (!reps.empty()) {
+			ms = reps[sys->getRNG().random_int(0, (int)reps.size())];
+			return;
+		}
+	}
+	rl->pickRandom(ms, sys->getRNG());
+}
+
+MappingSet *NFcore::pickFromTreeOncePerComplex(ReactantTree *tree, double value)
+{
+	// The same walk and the same terms as perComplexRateFactorSum().
+	static thread_local std::unordered_set<int> seen;
+	seen.clear();
+	MappingSet *last = 0;
+	double cum = 0.0;
+	int size = tree->size();
+	for (int i = 0; i < size; ++i) {
+		MappingSet *ms = tree->getMappingSetByIndex(i);
+		if (!ms || ms->getNumOfMappings() == 0) continue;
+		Mapping *mapping = ms->get(0);
+		if (!mapping || !mapping->getMolecule()) continue;
+		if (!seen.insert(mapping->getMolecule()->getComplexID()).second) continue;
+		last = ms;
+		cum += tree->getRateFactor(i);
+		if (value < cum) return ms;
+	}
+	return last;
 }
 
 
@@ -2143,6 +2185,9 @@ void BasicRxnClass::pickMappingSets(double random_A_number) const
 			reactantLists[i]->pickRandomFromPopulation(mappingSet[i], rng);
 		} else if (nonlinearCountsOncePerComplex(i)) {
 			pickRandomPerComplex(reactantLists[i], mappingSet[i], rng);
+		} else if (contextCountsPerComplex[i]) {
+			// bngsim: once per complex, as getCorrectedReactantCount() counts it
+			pickOncePerComplex(reactantLists[i], mappingSet[i], system);
 		} else {
 			reactantLists[i]->pickRandom(mappingSet[i], rng);
 		}

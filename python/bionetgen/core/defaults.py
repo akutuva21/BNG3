@@ -1,4 +1,4 @@
-import platform, os, subprocess
+import platform, os, shutil, subprocess
 
 try:
     from cement import init_defaults
@@ -11,6 +11,43 @@ except Exception:
 
 
 from .version import get_version
+
+
+def get_nfsim_version(bngpath=None):
+    """Return the version string reported by the bundled or PATH NFsim binary."""
+    candidates = []
+    if bngpath:
+        candidates.extend(
+            [
+                os.path.join(bngpath, "bin", "NFsim"),
+                os.path.join(bngpath, "bin", "NFsim.exe"),
+                os.path.join(bngpath, "NFsim"),
+                os.path.join(bngpath, "NFsim.exe"),
+            ]
+        )
+    on_path = shutil.which("NFsim")
+    if on_path:
+        candidates.append(on_path)
+
+    nfsim_bin = next((p for p in candidates if p and os.path.isfile(p)), None)
+    if nfsim_bin is None:
+        return "not found"
+
+    try:
+        proc = subprocess.run(
+            [nfsim_bin, "-v"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=5,
+        )
+        for line in (proc.stdout or "").splitlines():
+            stripped = line.strip()
+            if stripped:
+                return stripped
+    except Exception:
+        pass
+    return "UNKNOWN"
 
 
 def get_latest_bng_version():
@@ -128,8 +165,13 @@ class BNGDefaults:
         self.lib_path = lib_path
         # version banner
         VERSION_BANNER = (
-            "BioNetGen simple command line interface {}\nBioNetGen version: {}\n{}\n"
-        ).format(get_version(), get_latest_bng_version(), get_version_banner())
+            "BioNetGen simple command line interface {}\nBioNetGen version: {}\nNFsim version: {}\n{}\n"
+        ).format(
+            get_version(),
+            get_latest_bng_version(),
+            get_nfsim_version(self.bng_path),
+            get_version_banner(),
+        )
         # set attributes
         self.banner = VERSION_BANNER
         # stdout

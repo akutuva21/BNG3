@@ -2349,7 +2349,8 @@ std::string XmlWriter::writeReactionRules(const ast::Model& model, bool retainRa
                                const std::string& rrId,
                                const ast::Expression* rate,
                                const compile::CompiledRuleDirection& direction,
-                               const std::vector<compile::Diagnostic>& diagnostics) {
+                               const std::vector<compile::Diagnostic>& diagnostics,
+                               bool isReverse = false) {
         const bool isArrheniusRate =
             rate != nullptr && rate->kind() == ast::ExpressionKind::Function &&
             lowercase(rate->name()) == "arrhenius" && rate->args().size() >= 2;
@@ -2830,6 +2831,9 @@ std::string XmlWriter::writeReactionRules(const ast::Model& model, bool retainRa
                 }
             }
         }
+        if (isReverse) {
+            xml << " direction=\"-1\"";
+        }
         if (permutationFactor != 1.0) {
             xml << " symmetry_factor=\"" << std::setprecision(17)
                 << permutationFactor << "\"";
@@ -3230,7 +3234,7 @@ std::string XmlWriter::writeReactionRules(const ast::Model& model, bool retainRa
             }
             writeRule(reverse, rule.getRuleName(), rrId + "r",
                       &reverse.getRates().front(), *compiledRule.reverse(),
-                      scopeDiagnostics);
+                      scopeDiagnostics, /*isReverse=*/true);
         }
     }
 

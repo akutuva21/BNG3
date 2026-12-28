@@ -2312,13 +2312,13 @@ InMemoryPhaseResult InMemoryActionExecutor::runFiniteSimulationAction(
     auto& network = *state_->network;
     const std::string backendArg = stripQuotes(readArgument(action, "backend", ""));
 
-    double poplevel = 0.0;
+    double poplevel = 100.0;
     const bool pScaleChecker = checkProductScaleSpecified ? (opts.checkProductScale != 0.0) : true;
     if (opts.method == "psa") {
         if (compiledOptions != nullptr && compiledOptions->poplevelDiagnostic.has_value()) {
             throw std::runtime_error(compiledOptions->poplevelDiagnostic->message);
         }
-        double defaultPoplevel = 0.0;
+        double defaultPoplevel = 100.0;
         if (compiledOptions != nullptr && compiledOptions->poplevel.has_value()) {
             defaultPoplevel = *compiledOptions->poplevel;
         }

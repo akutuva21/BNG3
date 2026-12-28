@@ -86,6 +86,23 @@ class BNGParser:
         if self.to_parse_actions:
             self.parse_actions(model_obj)
 
+    @staticmethod
+    def _detect_model_file_kind(model_file: str) -> str:
+        """Detect whether ``model_file`` is BNGL or BNG-XML without requiring a specific extension."""
+        lower = model_file.lower()
+        if lower.endswith(".bngl"):
+            return "bngl"
+        if lower.endswith(".xml"):
+            return "xml"
+        try:
+            with open(model_file, "r", encoding="utf-8", errors="replace") as f:
+                head = f.read(1024).lstrip()
+        except OSError:
+            return "bngl"
+        if head.startswith("<"):
+            return "xml"
+        return "bngl"
+
     def _parse_model_bngpl(self, model_obj) -> None:
         """
         Uses BNG2.pl to generate the BNG-XML file and passes that
@@ -97,9 +114,20 @@ class BNGParser:
         # get file path
         model_input = self.bngfile.path
 
+        # Support existing files of any extension by sniffing content when needed
+        kind = (
+            self._detect_model_file_kind(model_input)
+            if isinstance(model_input, str)
+            and (
+                model_input.lower().endswith((".bngl", ".xml"))
+                or os.path.isfile(model_input)
+            )
+            else None
+        )
+
         # this route runs BNG2.pl on the bngl and parses
         # the XML instead
-        if model_input.endswith(".bngl"):
+        if kind == "bngl":
             # TODO: Add verbosity option to the library
             # print("Attempting to generate XML")
             with TemporaryFile("w+") as xml_file:
@@ -114,7 +142,7 @@ class BNGParser:
                     raise BNGModelError(
                         self.bngfile.path, message="XML file couldn't be generated"
                     )
-        elif model_input.endswith(".xml"):
+        elif kind == "xml":
             with open(model_input, "r") as f:
                 xml_str = f.read()
             # < is not a valid XML character, we need to replace it
