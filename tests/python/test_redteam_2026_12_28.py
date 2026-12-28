@@ -37,7 +37,9 @@ def _run_python_export(
     bionetgen.load(str(src)).execute()
     py_path = tmp_path / "m_py_pyode.py"
     assert py_path.is_file()
-    spec = importlib.util.spec_from_file_location(f"m_py_{abs(hash(str(py_path)))}", py_path)
+    spec = importlib.util.spec_from_file_location(
+        f"m_py_{abs(hash(str(py_path)))}", py_path
+    )
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -185,8 +187,12 @@ end model
     src.write_text(bngl, encoding="utf-8")
     model = bionetgen.load(str(src))
 
-    ode_res = model.simulate(method="ode", t_end=2.0, n_steps=20, rtol=1e-10, atol=1e-12)
-    assert float(ode_res.observables["Atot"][-1]) == pytest.approx(exact_a, rel=1e-6, abs=1e-7)
+    ode_res = model.simulate(
+        method="ode", t_end=2.0, n_steps=20, rtol=1e-10, atol=1e-12
+    )
+    assert float(ode_res.observables["Atot"][-1]) == pytest.approx(
+        exact_a, rel=1e-6, abs=1e-7
+    )
 
     py_obs = _run_python_export(tmp_path / f"py_{label}", bngl, t_end=2.0, n_steps=20)
     assert float(py_obs[-1, 0]) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
@@ -262,8 +268,12 @@ end model
     src.write_text(bngl, encoding="utf-8")
     model = bionetgen.load(str(src))
 
-    ode_res = model.simulate(method="ode", t_end=1.0, n_steps=10, rtol=1e-10, atol=1e-12)
-    assert float(ode_res.observables["Atot"][-1]) == pytest.approx(exact_a, rel=1e-6, abs=1e-7)
+    ode_res = model.simulate(
+        method="ode", t_end=1.0, n_steps=10, rtol=1e-10, atol=1e-12
+    )
+    assert float(ode_res.observables["Atot"][-1]) == pytest.approx(
+        exact_a, rel=1e-6, abs=1e-7
+    )
 
     py_dir = tmp_path / f"py_direct_{label}"
     py_dir.mkdir()
@@ -341,12 +351,20 @@ end model
     src.write_text(bngl, encoding="utf-8")
     model = bionetgen.load(str(src))
 
-    ode_res = model.simulate(method="ode", t_end=t_end, n_steps=10, rtol=1e-10, atol=1e-12)
-    assert float(ode_res.observables["Atot"][-1]) == pytest.approx(exact_a, rel=1e-6, abs=1e-7)
+    ode_res = model.simulate(
+        method="ode", t_end=t_end, n_steps=10, rtol=1e-10, atol=1e-12
+    )
+    assert float(ode_res.observables["Atot"][-1]) == pytest.approx(
+        exact_a, rel=1e-6, abs=1e-7
+    )
 
     # SSA ensemble check (fixed seeds, well separated from buggy ~9.46)
     ssa_vals = [
-        float(model.simulate(method="ssa", t_end=t_end, n_steps=10, seed=100 + i).observables["Atot"][-1])
+        float(
+            model.simulate(
+                method="ssa", t_end=t_end, n_steps=10, seed=100 + i
+            ).observables["Atot"][-1]
+        )
         for i in range(40)
     ]
     ssa_mean = float(np.mean(ssa_vals))
@@ -388,8 +406,14 @@ end model
         encoding="utf-8",
     )
     bionetgen.load(str(rt_bngl)).execute()
-    gdat_lines = [l.strip() for l in (tmp_path / f"{label}_rt.gdat").read_text().splitlines() if l.strip()]
-    assert float(gdat_lines[-1].split()[1]) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
+    gdat_lines = [
+        line.strip()
+        for line in (tmp_path / f"{label}_rt.gdat").read_text().splitlines()
+        if line.strip()
+    ]
+    assert float(gdat_lines[-1].split()[1]) == pytest.approx(
+        exact_a, rel=1e-5, abs=1e-6
+    )
 
     # JAX ODE parity (if jax/jaxlib installed)
     try:
@@ -400,7 +424,9 @@ end model
     if jax is not None:
         with jax.enable_x64(True):
             r_jax = simulate_jax_ode(model, t_end=t_end, n_steps=200)
-        assert float(r_jax["concentrations"][-1, 0]) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
+        assert float(r_jax["concentrations"][-1, 0]) == pytest.approx(
+            exact_a, rel=1e-5, abs=1e-6
+        )
 
 
 def test_direct_top_level_sat3_two_reactant_macro_preserved(tmp_path: Path) -> None:
@@ -435,8 +461,10 @@ end model
     a = 5.0
     dt = 1e-4
     for _ in range(10000):
+
         def rhs(x: float) -> float:
             return -2.0 * (x / (3.0 + x)) * (x / (4.0 + x))
+
         k1 = rhs(a)
         k2 = rhs(a + 0.5 * dt * k1)
         k3 = rhs(a + 0.5 * dt * k2)
@@ -447,10 +475,16 @@ end model
     src = tmp_path / "direct_sat3.bngl"
     src.write_text(bngl, encoding="utf-8")
     model = bionetgen.load(str(src))
-    ode_res = model.simulate(method="ode", t_end=1.0, n_steps=10, rtol=1e-10, atol=1e-12)
-    assert float(ode_res.observables["Atot"][-1]) == pytest.approx(exact_a, rel=1e-6, abs=1e-7)
+    ode_res = model.simulate(
+        method="ode", t_end=1.0, n_steps=10, rtol=1e-10, atol=1e-12
+    )
+    assert float(ode_res.observables["Atot"][-1]) == pytest.approx(
+        exact_a, rel=1e-6, abs=1e-7
+    )
 
-    py_obs = _run_python_export(tmp_path / "py_direct_sat3", bngl, t_end=1.0, n_steps=10)
+    py_obs = _run_python_export(
+        tmp_path / "py_direct_sat3", bngl, t_end=1.0, n_steps=10
+    )
     assert float(py_obs[-1, 0]) == pytest.approx(exact_a, rel=1e-5, abs=1e-6)
 
     roadrunner = pytest.importorskip("roadrunner")
@@ -470,4 +504,112 @@ end model
     if jax is not None:
         with jax.enable_x64(True):
             r_jax = simulate_jax_ode(model, t_end=1.0, n_steps=10)
-        assert float(r_jax["concentrations"][-1, 0]) == pytest.approx(exact_a, rel=1e-4, abs=1e-5)
+        assert float(r_jax["concentrations"][-1, 0]) == pytest.approx(
+            exact_a, rel=1e-4, abs=1e-5
+        )
+
+
+@pytest.mark.parametrize(
+    "label,params_blk,funcs_blk",
+    [
+        (
+            "step_tfun",
+            "",
+            '  pulse() = tfun([0, 0.5, 0.55, 2.0], [0, 100, 0, 0], time, method=>"step")\n'
+            "  f() = delay(pulse(), 0.5)\n",
+        ),
+        (
+            "affine_step_tfun",
+            "",
+            '  pulse() = tfun([0, 1.0, 1.1, 4.0], [0, 100, 0, 0], 2.0 * time, method=>"step")\n'
+            "  f() = delay(pulse(), 0.5)\n",
+        ),
+        (
+            "param_step_tfun",
+            '  p_pulse tfun([0, 0.5, 0.55, 2.0], [0, 100, 0, 0], time, method=>"step")\n',
+            "  f() = delay(p_pulse, 0.5)\n",
+        ),
+        (
+            "nested_delay_step_tfun",
+            "",
+            '  pulse() = tfun([0, 0.5, 0.55, 2.0], [0, 100, 0, 0], time, method=>"step")\n'
+            "  f() = delay(delay(pulse(), 0.2), 0.3)\n",
+        ),
+        (
+            "clock_if_pulse",
+            "",
+            "  pulse() = if(time >= 0.5 && time < 0.55, 100.0, 0.0)\n"
+            "  f() = delay(pulse(), 0.5)\n",
+        ),
+    ],
+)
+def test_delay_preserves_inner_clock_step_tfun_and_piecewise_pulses(
+    tmp_path: Path, label: str, params_blk: str, funcs_blk: str
+) -> None:
+    """RT-2026-12-28-03a: delay(expr, tau) must shift inner clock step-TFUN knots and comparisons by +tau."""
+    bngl = f"""
+begin model
+begin parameters
+{params_blk}end parameters
+begin molecule types
+  B()
+end molecule types
+begin seed species
+  B() 0.0
+end seed species
+begin observables
+  Molecules Btot B()
+end observables
+begin functions
+{funcs_blk}end functions
+begin reaction rules
+  0 -> B() f()
+end reaction rules
+end model
+"""
+    src = tmp_path / f"delay_{label}.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    model = bionetgen.load(str(src))
+    res = model.simulate(method="ode", t_end=2.0, n_steps=4, rtol=1e-10, atol=1e-12)
+    assert float(res.observables["Btot"][-1]) == pytest.approx(5.0, rel=1e-5, abs=1e-6)
+
+
+def test_delay_preserves_inner_state_if_pulse_without_cvode_failure(
+    tmp_path: Path,
+) -> None:
+    """RT-2026-12-28-03b: delay(if(Atot >= 5.0 && Atot < 5.05, ...), 0.5) must localize delayed state roots."""
+    bngl = """
+begin model
+begin parameters
+  k 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10.0
+  B() 0.0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin functions
+  spulse() = if(Atot >= 5.0 && Atot < 5.05, 100.0, 0.0)
+  f() = delay(spulse(), 0.5)
+end functions
+begin reaction rules
+  A() -> 0 k
+  0 -> B() f()
+end reaction rules
+end model
+"""
+    exact_b = 100.0 * math.log(5.05 / 5.0)
+    src = tmp_path / "delay_state_if.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    model = bionetgen.load(str(src))
+    res = model.simulate(method="ode", t_end=2.0, n_steps=4, rtol=1e-10, atol=1e-12)
+    assert float(res.observables["Btot"][-1]) == pytest.approx(
+        exact_b, rel=1e-4, abs=1e-5
+    )
