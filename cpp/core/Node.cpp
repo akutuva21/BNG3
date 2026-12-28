@@ -16,6 +16,32 @@ using namespace BNGcore;
 namespace {
 
 inline void appendInt(std::string& out, int value) {
+    if (value >= 0) {
+        if (value < 10) {
+            out.push_back(static_cast<char>('0' + value));
+            return;
+        }
+        static constexpr char kDigits[201] =
+            "0001020304050607080910111213141516171819"
+            "2021222324252627282930313233343536373839"
+            "4041424344454647484950515253545556575859"
+            "6061626364656667686970717273747576777879"
+            "8081828384858687888990919293949596979899";
+        if (value < 100) {
+            out.append(kDigits + value * 2, 2);
+            return;
+        }
+        if (value < 1000) {
+            char buf[3];
+            const int hi = value / 100;
+            const int lo = value - hi * 100;
+            buf[0] = static_cast<char>('0' + hi);
+            buf[1] = kDigits[lo * 2];
+            buf[2] = kDigits[lo * 2 + 1];
+            out.append(buf, 3);
+            return;
+        }
+    }
     char buf[16];
     auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value);
     if (ec == std::errc()) {
@@ -451,18 +477,110 @@ Node::validate_typing ( bool instance ) const
 
 namespace {
 
-int findLinkIndex(const std::vector<std::pair<const Node*, int>>& link_index, const Node* node) {
-    for (const auto& entry : link_index) {
-        if (entry.first == node) return entry.second;
+inline int findLinkIndex(const std::vector<std::pair<const Node*, int>>& link_index, const Node* node) {
+    const size_t n = link_index.size();
+    const auto* data = link_index.data();
+    for (size_t i = 0; i < n; ++i) {
+        if (data[i].first == node) return data[i].second;
     }
     return -1;
 }
 
+inline void appendStateBNG2Fast(std::string& out, const State& st) {
+    if (&st.get_type() == &NULL_STATE_TYPE) return;
+    if (st.isExactLabelState()) {
+        out.push_back('~');
+        out += static_cast<const LabelState&>(st).raw_value();
+        return;
+    }
+    st.append_BNG2_string(out);
+}
+
+inline void appendLinkBNG2Fast(std::string& out,
+                               const Node* lnk,
+                               std::vector<std::pair<const Node*, int>>& link_index,
+                               int& next_bond) {
+    const State& st = lnk->get_state();
+    if (&st == &UNBOUND_STATE) return;
+    if (&st == &BOUND_STATE) {
+        if (lnk->in_degree() < 2) {
+            out.append("!+", 2);
+            return;
+        }
+        const int existing = findLinkIndex(link_index, lnk);
+        if (existing < 0) {
+            link_index.emplace_back(lnk, next_bond);
+            out.push_back('!');
+            appendInt(out, next_bond);
+            ++next_bond;
+        } else {
+            out.push_back('!');
+            appendInt(out, existing);
+        }
+        return;
+    }
+    if (st.is_wildcard()) {
+        out.append("!?", 2);
+    } else if (st == BOUND_STATE) {
+        if (lnk->in_degree() < 2) {
+            out.append("!+", 2);
+        } else {
+            const int existing = findLinkIndex(link_index, lnk);
+            if (existing < 0) {
+                link_index.emplace_back(lnk, next_bond);
+                out.push_back('!');
+                appendInt(out, next_bond);
+                ++next_bond;
+            } else {
+                out.push_back('!');
+                appendInt(out, existing);
+            }
+        }
+    }
+}
+
 struct ChildSortEntry {
     Node* node;
+    const NodeType* type;
+    const State* state;
+    uint32_t name_prefix;
     int bonds;
     int min_bond;
+    int index;
+    bool is_entity;
 };
+
+inline uint32_t loadNamePrefix4(const std::string& s) noexcept {
+    const size_t n = s.size();
+    uint32_t v = 0;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(s.data());
+    if (n >= 4) {
+        return (static_cast<uint32_t>(p[0]) << 24) |
+               (static_cast<uint32_t>(p[1]) << 16) |
+               (static_cast<uint32_t>(p[2]) << 8)  |
+               static_cast<uint32_t>(p[3]);
+    }
+    for (size_t i = 0; i < n; ++i)
+        v |= static_cast<uint32_t>(p[i]) << (24 - 8 * i);
+    return v;
+}
+
+inline bool childSortLess(const ChildSortEntry& a, const ChildSortEntry& b) {
+    if (a.type != b.type) {
+        if (a.name_prefix != b.name_prefix) return a.name_prefix < b.name_prefix;
+        const int typeCmp = compare_node_types_strict(*a.type, *b.type);
+        if (typeCmp != 0) return typeCmp < 0;
+    }
+    if (a.state != b.state) {
+        const int stateCmp = compare_states_strict(*a.state, *b.state);
+        if (stateCmp != 0) return stateCmp < 0;
+    }
+    if (a.is_entity) {
+        if (a.bonds != b.bonds) return a.bonds > b.bonds;
+        if (a.min_bond != b.min_bond) return a.min_bond < b.min_bond;
+    }
+    return a.index < b.index;
+}
 
 } // namespace
 
@@ -471,87 +589,91 @@ Node::append_BNG2_string ( std::string & out,
                            std::vector<std::pair<const Node*, int>> & link_index,
                            int & next_bond ) const
 {
-    if ( get_type().is_link_subtype() )
-    {   // handle a link node
-        if ( get_state().is_wildcard() )
-        {
-            out += "!?";
-        }
-        else if ( get_state() == BOUND_STATE && edges_in.size() < 2 )
-        {
-            out += "!+";
-        }
-        else if ( get_state() == BOUND_STATE )
-        {
-            const int existing = findLinkIndex( link_index, this );
-            if ( existing < 0 )
-            {
-                link_index.emplace_back( this, next_bond );
-                out.push_back('!');
-                appendInt( out, next_bond );
-                ++next_bond;
-            }
-            else
-            {
-                out.push_back('!');
-                appendInt( out, existing );
-            }
-        }
+    const NodeType& nt = *type;
+    if ( nt.is_link_subtype() )
+    {
+        appendLinkBNG2Fast( out, this, link_index, next_bond );
         return;
     }
 
     // add type_name
-    if ( !get_type().is_bond_type() ) {
-        out += get_type().get_type_name();
+    if ( !nt.is_bond_type() ) {
+        out += nt.get_type_name();
     }
-    if ( get_type().is_entity_subtype() && !get_label_tag().empty() ) {
+    if ( nt.is_entity_subtype() && !labelTag_.empty() ) {
         out.push_back('%');
-        out += get_label_tag();
+        out += labelTag_;
     }
     // add state
-    get_state().append_BNG2_string( out );
+    appendStateBNG2Fast( out, *state );
 
     bool has_entity_parent = false;
-    for ( const Node* parent : edges_in )
+    if ( !edges_in.empty() )
     {
-        if ( parent->get_type().is_entity_subtype() )
+        for ( const Node* parent : edges_in )
         {
-            has_entity_parent = true;
-            break;
+            if ( parent->get_type().is_entity_subtype() )
+            {
+                has_entity_parent = true;
+                break;
+            }
         }
     }
 
-    if ( edges_out.empty() )
+    const size_t nChildren = edges_out.size();
+    if ( nChildren == 0 )
     {
-        if ( !has_entity_parent ) out += "()";
+        if ( !has_entity_parent ) out.append("()", 2);
         return;
     }
 
-    if ( edges_out.size() == 1 )
+    if ( nChildren == 1 )
     {
-        Node* child_node = edges_out[0];
-        if ( child_node->get_type().is_entity_subtype() )
+        const Node* child_node = edges_out[0];
+        const NodeType& ct = child_node->get_type();
+        if ( ct.is_entity_subtype() )
         {
             out.push_back('(');
-            child_node->append_BNG2_string( out, link_index, next_bond );
+            const size_t chOut = child_node->edges_out.size();
+            if ( chOut == 0 )
+            {
+                if ( !ct.is_bond_type() ) out += ct.get_type_name();
+                if ( !child_node->labelTag_.empty() ) {
+                    out.push_back('%');
+                    out += child_node->labelTag_;
+                }
+                appendStateBNG2Fast( out, *child_node->state );
+            }
+            else if ( chOut == 1 && child_node->edges_out[0]->type->is_link_subtype() )
+            {
+                if ( !ct.is_bond_type() ) out += ct.get_type_name();
+                if ( !child_node->labelTag_.empty() ) {
+                    out.push_back('%');
+                    out += child_node->labelTag_;
+                }
+                appendStateBNG2Fast( out, *child_node->state );
+                appendLinkBNG2Fast( out, child_node->edges_out[0], link_index, next_bond );
+            }
+            else
+            {
+                child_node->append_BNG2_string( out, link_index, next_bond );
+            }
             out.push_back(')');
         }
         else
         {
-            if ( child_node->get_type().is_link_subtype() )
-                child_node->append_BNG2_string( out, link_index, next_bond );
-            if ( !has_entity_parent ) out += "()";
+            if ( ct.is_link_subtype() )
+                appendLinkBNG2Fast( out, child_node, link_index, next_bond );
+            if ( !has_entity_parent ) out.append("()", 2);
         }
         return;
     }
 
     // Precompute bond count and min assigned bond number once per entity child
     // before sorting, avoiding repeated scans inside the comparator.
-    // Use a stack buffer for the common case (<= 16 children) to avoid heap allocations.
     constexpr size_t kChildStackMax = 16;
     ChildSortEntry childStack[kChildStackMax];
     std::vector<ChildSortEntry> childHeap;
-    const size_t nChildren = edges_out.size();
     ChildSortEntry* childrenData = childStack;
     if ( nChildren > kChildStackMax )
     {
@@ -562,52 +684,65 @@ Node::append_BNG2_string ( std::string & out,
     size_t childIdx = 0;
     bool has_link_child = false;
     bool has_entity_child = false;
+    const bool has_assigned_links = !link_index.empty();
     for ( Node* child : edges_out )
     {
+        const NodeType& ct = *child->type;
+        const bool is_ent = ct.is_entity_subtype();
         int bonds = 0;
         int min_bond = INT_MAX;
-        if ( child->get_type().is_entity_subtype() )
+        if ( is_ent )
         {
             has_entity_child = true;
             for ( const Node* link : child->edges_out )
             {
-                if ( link->get_type().is_link_subtype() &&
-                     !link->get_state().is_wildcard() &&
-                     link->get_state() == BOUND_STATE )
+                if ( !link->type->is_link_subtype() ) continue;
+                const State& lst = *link->state;
+                bool is_bound = (&lst == &BOUND_STATE);
+                if ( !is_bound && &lst != &UNBOUND_STATE && !lst.is_wildcard() && lst == BOUND_STATE )
+                    is_bound = true;
+                if ( is_bound )
                 {
                     ++bonds;
-                    const int bi = findLinkIndex( link_index, link );
-                    if ( bi >= 0 && bi < min_bond ) min_bond = bi;
+                    if ( has_assigned_links )
+                    {
+                        const int bi = findLinkIndex( link_index, link );
+                        if ( bi >= 0 && bi < min_bond ) min_bond = bi;
+                    }
                 }
             }
         }
-        else if ( child->get_type().is_link_subtype() )
+        else if ( ct.is_link_subtype() )
         {
             has_link_child = true;
         }
-        childrenData[childIdx++] = { child, bonds, min_bond };
+        childrenData[childIdx++] = { child, &ct, child->state, loadNamePrefix4(ct.get_type_name()), bonds, min_bond, child->index, is_ent };
     }
 
-    std::sort( childrenData, childrenData + nChildren,
-        []( const ChildSortEntry& a, const ChildSortEntry& b ) -> bool {
-            const int typeCmp = compare_node_types_strict( a.node->get_type(), b.node->get_type() );
-            if ( typeCmp != 0 ) return typeCmp < 0;
-            const int stateCmp = compare_states_strict( a.node->get_state(), b.node->get_state() );
-            if ( stateCmp != 0 ) return stateCmp < 0;
-            if ( a.node->get_type().is_entity_subtype() )
+    if ( nChildren == 2 )
+    {
+        if ( childSortLess( childrenData[1], childrenData[0] ) )
+            std::swap( childrenData[0], childrenData[1] );
+    }
+    else if ( nChildren <= 12 )
+    {
+        for ( size_t i = 1; i < nChildren; ++i )
+        {
+            ChildSortEntry key = childrenData[i];
+            size_t j = i;
+            while ( j > 0 && childSortLess( key, childrenData[j - 1] ) )
             {
-                if ( a.bonds != b.bonds ) return a.bonds > b.bonds;
-                if ( a.min_bond != b.min_bond ) return a.min_bond < b.min_bond;
+                childrenData[j] = childrenData[j - 1];
+                --j;
             }
-            return a.node->index < b.node->index;
-        } );
+            childrenData[j] = key;
+        }
+    }
+    else
+    {
+        std::sort( childrenData, childrenData + nChildren, childSortLess );
+    }
 
-    // Emit link children first (directly onto `out`), and entity children inside `(...)`.
-    // Note: in the original loop, entity children were collected into `t` while link
-    // children were appended to `s`, then `s += "(" + t + ")"` — meaning all link
-    // children precede `(...)` AND bond numbering follows `children` order!
-    // Check if any link child exists; if none (the common molecule case), stream
-    // entity children directly into `out` without allocating `t`.
     if ( !has_link_child )
     {
         if ( has_entity_child )
@@ -616,18 +751,43 @@ Node::append_BNG2_string ( std::string & out,
             bool first = true;
             for ( size_t i = 0; i < nChildren; ++i )
             {
-                if ( childrenData[i].node->get_type().is_entity_subtype() )
+                if ( !childrenData[i].is_entity ) continue;
+                if ( !first ) out.push_back(',');
+                first = false;
+                const Node* ch = childrenData[i].node;
+                const size_t chOut = ch->edges_out.size();
+                if ( chOut == 0 )
                 {
-                    if ( !first ) out.push_back(',');
-                    childrenData[i].node->append_BNG2_string( out, link_index, next_bond );
-                    first = false;
+                    // Inline leaf component emission (parent is an entity node).
+                    const NodeType& cht = *ch->type;
+                    if ( !cht.is_bond_type() ) out += cht.get_type_name();
+                    if ( !ch->labelTag_.empty() ) {
+                        out.push_back('%');
+                        out += ch->labelTag_;
+                    }
+                    appendStateBNG2Fast( out, *ch->state );
+                }
+                else if ( chOut == 1 && ch->edges_out[0]->type->is_link_subtype() )
+                {
+                    const NodeType& cht = *ch->type;
+                    if ( !cht.is_bond_type() ) out += cht.get_type_name();
+                    if ( !ch->labelTag_.empty() ) {
+                        out.push_back('%');
+                        out += ch->labelTag_;
+                    }
+                    appendStateBNG2Fast( out, *ch->state );
+                    appendLinkBNG2Fast( out, ch->edges_out[0], link_index, next_bond );
+                }
+                else
+                {
+                    ch->append_BNG2_string( out, link_index, next_bond );
                 }
             }
             out.push_back(')');
         }
         else if ( !has_entity_parent )
         {
-            out += "()";
+            out.append("()", 2);
         }
         return;
     }
@@ -637,16 +797,16 @@ Node::append_BNG2_string ( std::string & out,
     for ( size_t i = 0; i < nChildren; ++i )
     {
         const auto& entry = childrenData[i];
-        Node* child_node = entry.node;
-        if ( child_node->get_type().is_entity_subtype() )
+        const Node* child_node = entry.node;
+        if ( entry.is_entity )
         {
             if ( found_entity_child ) t.push_back(',');
             child_node->append_BNG2_string( t, link_index, next_bond );
             found_entity_child = true;
         }
-        else if ( child_node->get_type().is_link_subtype() )
+        else if ( entry.type->is_link_subtype() )
         {
-            child_node->append_BNG2_string( out, link_index, next_bond );
+            appendLinkBNG2Fast( out, child_node, link_index, next_bond );
         }
     }
     if ( found_entity_child )
@@ -657,7 +817,7 @@ Node::append_BNG2_string ( std::string & out,
     }
     else if ( !has_entity_parent )
     {
-        out += "()";
+        out.append("()", 2);
     }
 }
 
