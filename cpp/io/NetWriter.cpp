@@ -4483,19 +4483,11 @@ std::optional<ast::Expression> expandSingleSaturatingMacro(
         }
         consumedReactants = true;
         if (args.size() >= 4) {
-            ast::Expression res = ast::Expression::function(
+            return ast::Expression::function(
                 "MM", {args[0], args[1], args[2], args[3]});
-            for (std::size_t ri = 1; ri < reactants.size(); ++ri) {
-                res = ast::Expression::binary("*", std::move(res), makeSpeciesRef(reactants[ri]));
-            }
-            return res;
         }
         if (args.size() >= 3) {
-            ast::Expression res = ast::Expression::function("Sat", {args[0], args[1], args[2]});
-            for (std::size_t ri = 1; ri < reactants.size(); ++ri) {
-                res = ast::Expression::binary("*", std::move(res), makeSpeciesRef(reactants[ri]));
-            }
-            return res;
+            return ast::Expression::function("Sat", {args[0], args[1], args[2]});
         }
         if (reactants.size() >= 2) {
             ast::Expression etExpr = makeSpeciesRef(reactants[1]);
@@ -4513,16 +4505,19 @@ std::optional<ast::Expression> expandSingleSaturatingMacro(
             return std::nullopt;
         }
         consumedReactants = true;
+        const bool explicitSubstrate = (args.size() >= 4);
         const auto nExpr = (args.size() >= 3) ? args[2] : ast::Expression::number(1.0);
-        const auto sExpr = (args.size() >= 4) ? args[3] : makeSpeciesRef(reactants[0]);
+        const auto sExpr = explicitSubstrate ? args[3] : makeSpeciesRef(reactants[0]);
         auto rawHill = ast::Expression::function(
             "Hill", {args[0], args[1], nExpr, sExpr});
         ast::Expression res = ast::Expression::function(
             "if", {ast::Expression::binary(">", sExpr, ast::Expression::number(0.0)),
                    std::move(rawHill),
                    ast::Expression::number(0.0)});
-        for (std::size_t ri = 1; ri < reactants.size(); ++ri) {
-            res = ast::Expression::binary("*", std::move(res), makeSpeciesRef(reactants[ri]));
+        if (!explicitSubstrate) {
+            for (std::size_t ri = 1; ri < reactants.size(); ++ri) {
+                res = ast::Expression::binary("*", std::move(res), makeSpeciesRef(reactants[ri]));
+            }
         }
         return res;
     }
@@ -4855,12 +4850,19 @@ ast::Expression expandTopLevelRateExpression(
     const std::unordered_map<std::string, std::size_t>& obsIndex,
     bool& consumedReactants) {
     consumedReactants = false;
+    bool isDirectTopLevelMacro = false;
+    if (rawExpr.kind() == ast::ExpressionKind::Function && !rawExpr.args().empty()) {
+        const std::string lower = toLowerAscii(rawExpr.name());
+        isDirectTopLevelMacro = (lower == "sat" || lower == "mm" || lower == "hill");
+    }
     const ast::Expression inlined = inlineModelFunctions(
         rawExpr, functions, paramIndex, obsIndex);
-    if (auto topExpanded = expandSingleSaturatingMacro(
-            inlined, rxn.getReactants(), true, consumedReactants);
-        topExpanded.has_value()) {
-        return *topExpanded;
+    if (isDirectTopLevelMacro) {
+        if (auto topExpanded = expandSingleSaturatingMacro(
+                inlined, rxn.getReactants(), true, consumedReactants);
+            topExpanded.has_value()) {
+            return *topExpanded;
+        }
     }
     return lowerCompoundSaturatingMacros(inlined, rxn.getReactants(), consumedReactants);
 }
