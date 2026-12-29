@@ -945,6 +945,18 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
     return write(model, network, options);
 }
 
+bool SbmlWriter::hasActionPhaseEvents(const ast::Model& model, const Options& options) {
+    if (!options.exportActionPhaseEvents || !options.sourceMetadata.empty()) {
+        return false;
+    }
+    for (const auto& event : model.getEvents()) {
+        if (!isInternalPiecewiseBreakpointEvent(event, model)) {
+            return false;
+        }
+    }
+    return !collectActionPhaseEvents(model, options.startTime).empty();
+}
+
 std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNetwork* network, const Options& options) {
     requireNoEnergySemantics(model, "SBML");
     ScopedTfunPathContext scopedTfunPaths(model.getSourcePath(), options.tfunBaseDir);

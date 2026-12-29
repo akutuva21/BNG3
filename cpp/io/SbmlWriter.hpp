@@ -76,6 +76,11 @@ public:
         const Options& options
     );
 
+    static bool hasActionPhaseEvents(
+        const ast::Model& model,
+        const Options& options
+    );
+
 private:
     friend class SbmlMultiWriter;
 
