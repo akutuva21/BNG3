@@ -281,9 +281,30 @@ std::string trimAndStripActionQuotes(const std::string& raw) {
     return out;
 }
 
-std::vector<ActionPhaseEvent> collectActionPhaseEvents(const ast::Model& model, double startTime) {
+std::vector<ActionPhaseEvent> collectActionPhaseEvents(
+    const ast::Model& model,
+    double startTime,
+    const ast::ParameterList* initialParameters = nullptr) {
     std::vector<ActionPhaseEvent> events;
-    const auto parseActionDouble = [&](const std::string& raw, double& out) -> bool {
+    const ast::ParameterList& baselineParams =
+        initialParameters ? *initialParameters : model.getParameters();
+    const auto formatParamDouble = [](double val) -> std::string {
+        std::ostringstream oss;
+        oss << std::setprecision(17) << val;
+        return oss.str();
+    };
+    std::unordered_map<std::string, std::string> activeParams;
+    std::unordered_map<std::string, double> activeNumericParams;
+    for (const auto& param : baselineParams.all()) {
+        activeParams[param.getName()] = formatParamDouble(param.getValue());
+        activeNumericParams[param.getName()] = param.getValue();
+    }
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> savedParamSnapshots;
+    std::unordered_map<std::string, std::unordered_map<std::string, double>> savedNumericSnapshots;
+    savedParamSnapshots["default"] = activeParams;
+    savedNumericSnapshots["default"] = activeNumericParams;
+
+    const auto evalWithActiveParams = [&](const std::string& raw, double& out) -> bool {
         const std::string cleaned = trimAndStripActionQuotes(raw);
         try {
             std::size_t consumed = 0;
@@ -295,8 +316,13 @@ std::vector<ActionPhaseEvent> collectActionPhaseEvents(const ast::Model& model, 
         }
         try {
             const auto expr = parser::parseExpression(cleaned);
-            const double evaluated = expr.evaluate(
-                [&](const std::string& name) { return model.getParameters().evaluate(name); });
+            const double evaluated = expr.evaluate([&](const std::string& name) {
+                if (const auto it = activeNumericParams.find(name);
+                    it != activeNumericParams.end()) {
+                    return it->second;
+                }
+                return baselineParams.evaluate(name);
+            });
             if (std::isfinite(evaluated)) {
                 out = evaluated;
                 return true;
@@ -321,20 +347,91 @@ std::vector<ActionPhaseEvent> collectActionPhaseEvents(const ast::Model& model, 
             pending.clear();
         }
     };
+    const auto readLabel = [](const ast::Action& action) -> std::string {
+        const auto it = action.arguments.find("value");
+        if (it == action.arguments.end()) return "default";
+        const std::string lbl = trimAndStripActionQuotes(it->second);
+        return lbl.empty() ? "default" : lbl;
+    };
+    const auto isContinueSimulate = [](const ast::Action& action) -> bool {
+        const auto it = action.arguments.find("continue");
+        if (it == action.arguments.end()) return false;
+        std::string v = trimAndStripActionQuotes(it->second);
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return v == "1" || v == "true";
+    };
     for (const auto& action : model.getActions()) {
         if (action.name == "simulate" || action.name == "simulate_ode" ||
             action.name == "simulate_ssa" || action.name == "simulate_pla" ||
             action.name == "simulate_nf" || action.name == "simulate_rm") {
-            flushPending();
+            if (sawSimulate && !pending.empty()) {
+                if (!isContinueSimulate(action)) {
+                    throw std::runtime_error(
+                        "SBML export cannot represent a non-continuing multi-phase "
+                        "simulate protocol (continue=>0 resets simulation time while "
+                        "retaining species concentrations); pass continue=>1 or disable "
+                        "exportActionPhaseEvents");
+                }
+                flushPending();
+            } else {
+                pending.clear();
+            }
             sawSimulate = true;
             if (const auto it = action.arguments.find("t_end"); it != action.arguments.end()) {
                 double tEnd = currentTime;
-                if (parseActionDouble(it->second, tEnd)) {
+                if (evalWithActiveParams(it->second, tEnd)) {
                     currentTime = tEnd;
                 }
             }
+        } else if (action.name == "saveparameters") {
+            const std::string lbl = readLabel(action);
+            savedParamSnapshots[lbl] = activeParams;
+            savedNumericSnapshots[lbl] = activeNumericParams;
+        } else if (action.name == "resetparameters") {
+            const std::string lbl = readLabel(action);
+            const auto snapIt = savedParamSnapshots.find(lbl);
+            if (snapIt != savedParamSnapshots.end()) {
+                const auto numIt = savedNumericSnapshots.find(lbl);
+                for (const auto& param : baselineParams.all()) {
+                    const std::string& pName = param.getName();
+                    const auto savedValIt = snapIt->second.find(pName);
+                    if (savedValIt == snapIt->second.end()) continue;
+                    const auto curIt = activeParams.find(pName);
+                    const bool changed = (curIt == activeParams.end() || curIt->second != savedValIt->second);
+                    activeParams[pName] = savedValIt->second;
+                    if (numIt != savedNumericSnapshots.end()) {
+                        if (const auto nv = numIt->second.find(pName); nv != numIt->second.end()) {
+                            activeNumericParams[pName] = nv->second;
+                        }
+                    }
+                    if (sawSimulate && changed) {
+                        pending.push_back(ActionPhaseAssignment{
+                            "setparameter", pName, savedValIt->second});
+                    }
+                }
+            }
+        } else if (action.name == "setparameter") {
+            const auto tIt = action.arguments.find("target");
+            const auto vIt = action.arguments.find("value");
+            if (tIt != action.arguments.end() && vIt != action.arguments.end()) {
+                const std::string target = trimAndStripActionQuotes(tIt->second);
+                const std::string rawVal = trimAndStripActionQuotes(vIt->second);
+                double numVal = 0.0;
+                if (evalWithActiveParams(rawVal, numVal)) {
+                    activeParams[target] = formatParamDouble(numVal);
+                    activeNumericParams[target] = numVal;
+                } else {
+                    activeParams[target] = rawVal;
+                }
+                if (sawSimulate) {
+                    pending.push_back(ActionPhaseAssignment{
+                        "setparameter", target, rawVal});
+                }
+            }
         } else if (sawSimulate &&
-                   (action.name == "setconcentration" || action.name == "setparameter" ||
+                   (action.name == "setconcentration" ||
                     action.name == "addconcentration" || action.name == "setvolume")) {
             const auto tIt = action.arguments.find("target");
             const auto vIt = action.arguments.find("value");
@@ -346,7 +443,6 @@ std::vector<ActionPhaseEvent> collectActionPhaseEvents(const ast::Model& model, 
             }
         }
     }
-    flushPending();
     return events;
 }
 
@@ -945,6 +1041,19 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
     return write(model, network, options);
 }
 
+bool SbmlWriter::hasActionPhaseEvents(const ast::Model& model, const Options& options) {
+    if (!options.exportActionPhaseEvents || !options.sourceMetadata.empty()) {
+        return false;
+    }
+    for (const auto& event : model.getEvents()) {
+        if (!isInternalPiecewiseBreakpointEvent(event, model)) {
+            return false;
+        }
+    }
+    const ast::ParameterList* initParams = options.initialParameters;
+    return !collectActionPhaseEvents(model, options.startTime, initParams).empty();
+}
+
 std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNetwork* network, const Options& options) {
     requireNoEnergySemantics(model, "SBML");
     ScopedTfunPathContext scopedTfunPaths(model.getSourcePath(), options.tfunBaseDir);
@@ -1027,10 +1136,13 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
     // Species
     sbml << writeSpecies(model, network, symbolIds, compiled, options.level);
 
+    const ast::ParameterList* initParams = options.initialParameters;
+
     // Keep parameters after species and rules before reactions.  This order
     // is accepted by both SBML L2 and L3 and keeps generated documents stable.
     sbml << writeParameters(
-        model, groups, symbolIds, compiled, algebraicResidualFunctions, emitActionPhaseEvents);
+        model, groups, symbolIds, compiled, algebraicResidualFunctions,
+        emitActionPhaseEvents, initParams);
 
     ScopedSbmlTarget scopedTarget(options.level, options.version);
 
@@ -1050,7 +1162,7 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
         hasTimeDependentParam || !options.algebraicRules.empty()) {
         sbml << writeAssignmentRules(
             model, groups, symbolIds, options.networksExport ? network : nullptr,
-            options.algebraicRules, algebraicResidualFunctions, emitActionPhaseEvents);
+            options.algebraicRules, algebraicResidualFunctions, emitActionPhaseEvents, initParams);
     }
 
     // Reactions
@@ -1061,12 +1173,12 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
 
     // Events
     const auto actionPhaseEvents = emitActionPhaseEvents
-        ? collectActionPhaseEvents(model, options.startTime)
+        ? collectActionPhaseEvents(model, options.startTime, initParams)
         : std::vector<ActionPhaseEvent>{};
     if (model.getEventFormatVersion().has_value() || !actionPhaseEvents.empty()) {
         sbml << writeEvents(
             model, groups, symbolIds, network, options.level, options.startTime,
-            emitActionPhaseEvents);
+            emitActionPhaseEvents, initParams);
     }
 
     sbml << "  </model>\n";
@@ -1174,7 +1286,8 @@ std::string SbmlWriter::writeParameters(
     const SymbolIds& symbolIds,
     const compile::CompiledModel& compiled,
     const std::unordered_set<std::string>& algebraicResidualFunctions,
-    bool exportActionPhaseEvents) {
+    bool exportActionPhaseEvents,
+    const ast::ParameterList* initialParameters) {
     std::ostringstream sbml;
     sbml << std::setprecision(17);
     bool hasParameters = !groups.empty();
@@ -1208,7 +1321,7 @@ std::string SbmlWriter::writeParameters(
         }
     }
     if (exportActionPhaseEvents) {
-        for (const auto& phaseEv : collectActionPhaseEvents(model, 0.0)) {
+        for (const auto& phaseEv : collectActionPhaseEvents(model, 0.0, initialParameters)) {
             for (const auto& assignment : phaseEv.assignments) {
                 if (assignment.kind == "setparameter") {
                     eventParameters.insert(assignment.target);
@@ -1391,7 +1504,8 @@ std::string SbmlWriter::writeAssignmentRules(
     const engine::GeneratedNetwork* network,
     const std::vector<std::pair<std::string, std::string>>& algebraicRules,
     const std::unordered_set<std::string>& algebraicResidualFunctions,
-    bool exportActionPhaseEvents) {
+    bool exportActionPhaseEvents,
+    const ast::ParameterList* initialParameters) {
     std::ostringstream sbml;
     sbml << std::setprecision(17);
 
@@ -1405,7 +1519,7 @@ std::string SbmlWriter::writeAssignmentRules(
 
     std::unordered_set<std::string> eventAssignedCompartments;
     if (exportActionPhaseEvents) {
-        for (const auto& phaseEv : collectActionPhaseEvents(model, 0.0)) {
+        for (const auto& phaseEv : collectActionPhaseEvents(model, 0.0, initialParameters)) {
             for (const auto& assignment : phaseEv.assignments) {
                 if (assignment.kind == "setvolume") {
                     eventAssignedCompartments.insert(assignment.target);
@@ -1604,7 +1718,8 @@ std::string SbmlWriter::writeEvents(
     const engine::GeneratedNetwork* network,
     int level,
     double startTime,
-    bool exportActionPhaseEvents) {
+    bool exportActionPhaseEvents,
+    const ast::ParameterList* initialParameters) {
     const auto& allEvents = model.getEvents();
     std::vector<const ast::Event*> exportedEvents;
     exportedEvents.reserve(allEvents.size());
@@ -1616,7 +1731,7 @@ std::string SbmlWriter::writeEvents(
     // Only synthesize SBML events from multi-phase BNGL actions when requested
     // and the model does not already carry explicit SBML events.
     const auto phaseEvents = (exportActionPhaseEvents && exportedEvents.empty())
-        ? collectActionPhaseEvents(model, startTime)
+        ? collectActionPhaseEvents(model, startTime, initialParameters)
         : std::vector<ActionPhaseEvent>{};
     if (exportedEvents.empty() && phaseEvents.empty()) return {};
 
@@ -1890,6 +2005,95 @@ std::string SbmlWriter::writeEvents(
                     if (matchesComp(seed.getPattern(), seed.getCompartment(), seed.getPattern())) {
                         return {"S" + std::to_string(i + 1), i};
                     }
+                }
+            }
+            if (network && target.find('(') != std::string::npos) {
+                try {
+                    bool explicitConstant = false;
+                    std::string cleanPattern = target;
+                    if (!cleanPattern.empty() && cleanPattern.front() == '@') {
+                        const auto doubleColon = cleanPattern.find("::");
+                        const auto singleColon = cleanPattern.find(':');
+                        const auto firstMolToken = cleanPattern.find_first_of(".(", 1);
+                        if (doubleColon != std::string::npos && doubleColon > 1 &&
+                            (firstMolToken == std::string::npos || doubleColon < firstMolToken)) {
+                            if (doubleColon + 2 < cleanPattern.size() &&
+                                cleanPattern[doubleColon + 2] == '$') {
+                                explicitConstant = true;
+                                cleanPattern.erase(doubleColon + 2, 1);
+                            }
+                            cleanPattern.replace(doubleColon, 2, ":");
+                        } else if (singleColon != std::string::npos && singleColon > 1 &&
+                                   (firstMolToken == std::string::npos || singleColon < firstMolToken)) {
+                            if (singleColon + 1 < cleanPattern.size() &&
+                                cleanPattern[singleColon + 1] == '$') {
+                                explicitConstant = true;
+                                cleanPattern.erase(singleColon + 1, 1);
+                            }
+                        }
+                    }
+                    if (!cleanPattern.empty() && cleanPattern.front() == '$') {
+                        explicitConstant = true;
+                        cleanPattern.erase(cleanPattern.begin());
+                    }
+
+                    ast::Model scratchModel;
+                    for (const auto& mt : model.getMoleculeTypes()) {
+                        scratchModel.addMoleculeType(mt);
+                    }
+                    for (const auto& comp : model.getCompartments()) {
+                        scratchModel.addCompartment(comp);
+                    }
+                    parser::SpeciesPatternParseOptions parseOpts;
+                    parseOpts.treatUnspecifiedBondAsWildcard = false;
+                    parseOpts.reportSyntaxErrors = false;
+                    parseOpts.requireFullInput = true;
+                    if (auto parsed = parser::parseSpeciesPattern(cleanPattern, scratchModel, parseOpts);
+                        parsed.has_value()) {
+                        std::string targetComp = parsed->compartment;
+                        ast::SpeciesGraph targetSg(std::move(parsed->graph), targetComp);
+                        if (targetComp.empty() && !model.getCompartments().empty()) {
+                            targetComp = targetSg.inferCompartment(model.getCompartments());
+                            targetSg.setCompartment(targetComp);
+                        }
+                        const std::string targetCanon = targetSg.toString();
+                        const std::string targetDedup = targetSg.toStringForDedup();
+                        const bool hasPerMolComp =
+                            targetDedup.find('@', targetComp.empty() ? 0 : targetComp.size() + 3) !=
+                            std::string::npos;
+
+                        const auto matchLoop = [&](bool requireExactConst, bool allowUnscopedComp)
+                            -> std::optional<std::size_t> {
+                            for (std::size_t i = 0; i < network->species.size(); ++i) {
+                                const auto& sp = network->species.get(i);
+                                if (requireExactConst && sp.isConstant() != explicitConstant) {
+                                    continue;
+                                }
+                                if (!targetComp.empty()) {
+                                    if (sp.getCompartment() != targetComp) continue;
+                                } else if (!allowUnscopedComp && !sp.getCompartment().empty()) {
+                                    continue;
+                                }
+                                if (sp.getSpeciesGraph().toStringForDedup() == targetDedup) {
+                                    return i;
+                                }
+                                if (!hasPerMolComp &&
+                                    sp.getSpeciesGraph().toString() == targetCanon) {
+                                    return i;
+                                }
+                            }
+                            return std::nullopt;
+                        };
+                        if (const auto idx = matchLoop(explicitConstant, false); idx.has_value()) {
+                            return {"S" + std::to_string(*idx + 1), *idx};
+                        }
+                        if (targetComp.empty()) {
+                            if (const auto idx = matchLoop(explicitConstant, true); idx.has_value()) {
+                                return {"S" + std::to_string(*idx + 1), *idx};
+                            }
+                        }
+                    }
+                } catch (...) {
                 }
             }
             return {symbolForTarget(target), std::nullopt};

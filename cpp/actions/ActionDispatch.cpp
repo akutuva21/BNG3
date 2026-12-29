@@ -3292,6 +3292,31 @@ void executeActionsWithState(ast::Model& model,
         activeNumericOverrides.assign(network->species.size(), true);
     };
 
+    const ast::ParameterList preActionParameters = model.getParameters();
+    struct PreFirstSimulateSnapshot {
+        ast::ParameterList parameters;
+        std::vector<ast::Compartment> compartments;
+        std::vector<double> speciesAmounts;
+    };
+    std::optional<PreFirstSimulateSnapshot> preFirstSimSnapshot;
+    const auto capturePreFirstSimSnapshot = [&]() {
+        if (preFirstSimSnapshot.has_value()) {
+            return;
+        }
+        PreFirstSimulateSnapshot snap;
+        snap.parameters = stagedParameters.has_value()
+            ? *stagedParameters
+            : model.getParameters();
+        snap.compartments = model.getCompartments();
+        if (network.has_value()) {
+            snap.speciesAmounts.reserve(network->species.size());
+            for (std::size_t i = 0; i < network->species.size(); ++i) {
+                snap.speciesAmounts.push_back(network->species.get(i).getAmount());
+            }
+        }
+        preFirstSimSnapshot = std::move(snap);
+    };
+
     const auto captureConcentrationSnapshot = [&]() -> ConcentrationSnapshot {
         ConcentrationSnapshot snap;
         if (network.has_value()) {
@@ -3399,6 +3424,60 @@ void executeActionsWithState(ast::Model& model,
                 net.species.get(i).setAmount(0.0);
             }
         }
+    };
+
+    const auto writeSbmlWithPreSimSnapshot = [&](const io::SbmlWriter::Options& sbmlOpts) -> std::string {
+        io::SbmlWriter::Options effectiveOpts = sbmlOpts;
+        if (effectiveOpts.initialParameters == nullptr) {
+            effectiveOpts.initialParameters = &preActionParameters;
+        }
+        if (!preFirstSimSnapshot.has_value() ||
+            !io::SbmlWriter::hasActionPhaseEvents(model, effectiveOpts)) {
+            return io::SbmlWriter::write(model, &(*network), effectiveOpts);
+        }
+        const auto liveParams = model.getParameters();
+        const auto liveComps = model.getCompartments();
+        std::vector<double> liveAmounts;
+        liveAmounts.reserve(network->species.size());
+        for (std::size_t i = 0; i < network->species.size(); ++i) {
+            liveAmounts.push_back(network->species.get(i).getAmount());
+        }
+        struct RestoreGuard {
+            ast::Model& m;
+            engine::GeneratedNetwork& n;
+            const ast::ParameterList& p;
+            const std::vector<ast::Compartment>& c;
+            const std::vector<double>& a;
+            ~RestoreGuard() {
+                m.updateParameters(p);
+                m.getCompartments() = c;
+                for (std::size_t i = 0; i < a.size() && i < n.species.size(); ++i) {
+                    n.species.get(i).setAmount(a[i]);
+                }
+            }
+        } guard{model, *network, liveParams, liveComps, liveAmounts};
+        model.updateParameters(preFirstSimSnapshot->parameters);
+        model.getCompartments() = preFirstSimSnapshot->compartments;
+        if (preFirstSimSnapshot->speciesAmounts.size() == network->species.size()) {
+            for (std::size_t i = 0; i < network->species.size(); ++i) {
+                network->species.get(i).setAmount(preFirstSimSnapshot->speciesAmounts[i]);
+            }
+        } else if (preFirstSimSnapshot->speciesAmounts.empty()) {
+            const compile::CompiledModel currentModel(model);
+            for (std::size_t i = 0; i < network->species.size(); ++i) {
+                if (i < currentModel.seeds().size()) {
+                    try {
+                        network->species.get(i).setAmount(
+                            normalizedSeedAmount(currentModel, i));
+                    } catch (const std::exception&) {
+                        network->species.get(i).setAmount(0.0);
+                    }
+                } else {
+                    network->species.get(i).setAmount(0.0);
+                }
+            }
+        }
+        return io::SbmlWriter::write(model, &(*network), effectiveOpts);
     };
 
     const auto captureLoadedNetCompartmentVolumes = [&]() {
@@ -5426,6 +5505,7 @@ void executeActionsWithState(ast::Model& model,
                         }
                     }
                 }
+                capturePreFirstSimSnapshot();
                 runNfSimulation(actualAction);
                 continue;
             }
@@ -5454,6 +5534,7 @@ void executeActionsWithState(ast::Model& model,
                         actualAction.arguments["continue"] = "1";
                     }
                 }
+                capturePreFirstSimSnapshot();
                 const bool phaseTruncated = runSimulation(
                     model, actualAction, sourcePath, inputSourcePath,
                     state.inputRootBaseDir, state.inputReadPolicy,
@@ -6175,6 +6256,7 @@ void executeActionsWithState(ast::Model& model,
 
         if (actionName == "simulate_nf" || actionName == "simulate_rm" ||
             (actionName == "simulate" && isNetworkFreeMethod(resolveSimulationMethod(action)))) {
+            capturePreFirstSimSnapshot();
             runNfSimulation(action);
             continue;
         }
@@ -6194,6 +6276,7 @@ void executeActionsWithState(ast::Model& model,
             resetNfStages();
             // Don't re-write .net file - already written by generate_network
             // Re-writing would cause duplicate parameters and corrupt stat factors
+            capturePreFirstSimSnapshot();
             const bool phaseTruncated = runSimulation(
                 model, actualAction, sourcePath, inputSourcePath,
                 state.inputRootBaseDir, state.inputReadPolicy,
@@ -7445,7 +7528,7 @@ void executeActionsWithState(ast::Model& model,
                     options.networksExport = true;
                     options.startTime = parseScalarValue(
                         readArgument(action, "t_start", "0"), model);
-                    content = io::SbmlWriter::write(model, &(*network), options);
+                    content = writeSbmlWithPreSimSnapshot(options);
                 } else if (format == "bngl") {
                     io::BnglWriter::Options options;
                     options.evaluateExpressions = evaluateExpressions;
@@ -7796,7 +7879,7 @@ void executeActionsWithState(ast::Model& model,
                 suffix.empty() ? prefix : prefix + "_" + suffix;
             const auto outputPath = resolveConfinedOutputPath(
                 sourcePath, outputStem + ".xml", "writeSBML");
-            const auto sbmlContent = io::SbmlWriter::write(model, &(*network), sbmlOpts);
+            const auto sbmlContent = writeSbmlWithPreSimSnapshot(sbmlOpts);
             std::ofstream outFile(outputPath);
             if (!outFile) {
                 throw std::runtime_error("Failed to open " + outputPath.string() + " for writing");
