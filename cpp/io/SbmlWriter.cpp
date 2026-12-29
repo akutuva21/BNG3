@@ -2007,6 +2007,95 @@ std::string SbmlWriter::writeEvents(
                     }
                 }
             }
+            if (network && target.find('(') != std::string::npos) {
+                try {
+                    bool explicitConstant = false;
+                    std::string cleanPattern = target;
+                    if (!cleanPattern.empty() && cleanPattern.front() == '@') {
+                        const auto doubleColon = cleanPattern.find("::");
+                        const auto singleColon = cleanPattern.find(':');
+                        const auto firstMolToken = cleanPattern.find_first_of(".(", 1);
+                        if (doubleColon != std::string::npos && doubleColon > 1 &&
+                            (firstMolToken == std::string::npos || doubleColon < firstMolToken)) {
+                            if (doubleColon + 2 < cleanPattern.size() &&
+                                cleanPattern[doubleColon + 2] == '$') {
+                                explicitConstant = true;
+                                cleanPattern.erase(doubleColon + 2, 1);
+                            }
+                            cleanPattern.replace(doubleColon, 2, ":");
+                        } else if (singleColon != std::string::npos && singleColon > 1 &&
+                                   (firstMolToken == std::string::npos || singleColon < firstMolToken)) {
+                            if (singleColon + 1 < cleanPattern.size() &&
+                                cleanPattern[singleColon + 1] == '$') {
+                                explicitConstant = true;
+                                cleanPattern.erase(singleColon + 1, 1);
+                            }
+                        }
+                    }
+                    if (!cleanPattern.empty() && cleanPattern.front() == '$') {
+                        explicitConstant = true;
+                        cleanPattern.erase(cleanPattern.begin());
+                    }
+
+                    ast::Model scratchModel;
+                    for (const auto& mt : model.getMoleculeTypes()) {
+                        scratchModel.addMoleculeType(mt);
+                    }
+                    for (const auto& comp : model.getCompartments()) {
+                        scratchModel.addCompartment(comp);
+                    }
+                    parser::SpeciesPatternParseOptions parseOpts;
+                    parseOpts.treatUnspecifiedBondAsWildcard = false;
+                    parseOpts.reportSyntaxErrors = false;
+                    parseOpts.requireFullInput = true;
+                    if (auto parsed = parser::parseSpeciesPattern(cleanPattern, scratchModel, parseOpts);
+                        parsed.has_value()) {
+                        std::string targetComp = parsed->compartment;
+                        ast::SpeciesGraph targetSg(std::move(parsed->graph), targetComp);
+                        if (targetComp.empty() && !model.getCompartments().empty()) {
+                            targetComp = targetSg.inferCompartment(model.getCompartments());
+                            targetSg.setCompartment(targetComp);
+                        }
+                        const std::string targetCanon = targetSg.toString();
+                        const std::string targetDedup = targetSg.toStringForDedup();
+                        const bool hasPerMolComp =
+                            targetDedup.find('@', targetComp.empty() ? 0 : targetComp.size() + 3) !=
+                            std::string::npos;
+
+                        const auto matchLoop = [&](bool requireExactConst, bool allowUnscopedComp)
+                            -> std::optional<std::size_t> {
+                            for (std::size_t i = 0; i < network->species.size(); ++i) {
+                                const auto& sp = network->species.get(i);
+                                if (requireExactConst && sp.isConstant() != explicitConstant) {
+                                    continue;
+                                }
+                                if (!targetComp.empty()) {
+                                    if (sp.getCompartment() != targetComp) continue;
+                                } else if (!allowUnscopedComp && !sp.getCompartment().empty()) {
+                                    continue;
+                                }
+                                if (sp.getSpeciesGraph().toStringForDedup() == targetDedup) {
+                                    return i;
+                                }
+                                if (!hasPerMolComp &&
+                                    sp.getSpeciesGraph().toString() == targetCanon) {
+                                    return i;
+                                }
+                            }
+                            return std::nullopt;
+                        };
+                        if (const auto idx = matchLoop(explicitConstant, false); idx.has_value()) {
+                            return {"S" + std::to_string(*idx + 1), *idx};
+                        }
+                        if (targetComp.empty()) {
+                            if (const auto idx = matchLoop(explicitConstant, true); idx.has_value()) {
+                                return {"S" + std::to_string(*idx + 1), *idx};
+                            }
+                        }
+                    }
+                } catch (...) {
+                }
+            }
             return {symbolForTarget(target), std::nullopt};
         };
         struct ResolvedPhaseAssignment {

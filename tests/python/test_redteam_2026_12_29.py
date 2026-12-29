@@ -335,7 +335,9 @@ end actions
     t_end = float(gdat[-1, 0])
     assert float(gdat[-1, 1]) == pytest.approx(exact_a, rel=1e-4)
 
-    rr_res = _simulate_sbml_roadrunner(tmp_path / f"{case_name}_sbml.xml", t_end, hdr[1:])
+    rr_res = _simulate_sbml_roadrunner(
+        tmp_path / f"{case_name}_sbml.xml", t_end, hdr[1:]
+    )
     assert float(rr_res[-1, 1]) == pytest.approx(exact_a, rel=1e-4)
     assert float(rr_res[-1, 2]) == pytest.approx(10.0 - exact_a, rel=1e-4)
 
@@ -390,7 +392,9 @@ end actions
     hdr, gdat = _read_gdat(tmp_path / "reset_vol_param.gdat")
     assert float(gdat[-1, 1]) == pytest.approx(2.5, rel=1e-4)
 
-    rr_res = _simulate_sbml_roadrunner(tmp_path / "reset_vol_param_sbml.xml", 2.0, hdr[1:])
+    rr_res = _simulate_sbml_roadrunner(
+        tmp_path / "reset_vol_param_sbml.xml", 2.0, hdr[1:]
+    )
     assert float(rr_res[-1, 1]) == pytest.approx(2.5, rel=1e-4)
     assert float(rr_res[-1, 2]) == pytest.approx(3.75, rel=1e-4)
 
@@ -458,7 +462,10 @@ end actions
 @pytest.mark.parametrize(
     "case_name,second_sim",
     [
-        ("explicit_continue_0", 'simulate({method=>"ode",t_end=>2.0,n_steps=>10,continue=>0})'),
+        (
+            "explicit_continue_0",
+            'simulate({method=>"ode",t_end=>2.0,n_steps=>10,continue=>0})',
+        ),
         ("omitted_continue", 'simulate({method=>"ode",t_end=>2.0,n_steps=>10})'),
     ],
 )
@@ -540,3 +547,125 @@ end actions
     xml_path = tmp_path / "ode_then_ssa.xml"
     bionetgen.load(str(src)).write_sbml(str(xml_path))
     assert "__bng_phase_" not in xml_path.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# RT-2026-12-29-04: SbmlWriter must resolve setConcentration / addConcentration
+#                   targets by canonical SpeciesGraph isomorphism (reordered
+#                   molecules/components, renumbered bonds, compartments)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "case_name,phase_mutation",
+    [
+        ("reordered_complex_and_sites", 'setConcentration("B(a!1).A(s~0,b!1)", 15)'),
+        ("renumbered_bond_addConc", 'addConcentration("B(a!7).A(s~0,b!7)", 6)'),
+        ("reordered_monomer_sites", 'setConcentration("A(s~0,b)", 25)'),
+    ],
+)
+def test_sbml_writer_resolves_non_canonical_species_targets_in_phase_actions(
+    tmp_path: Path, case_name: str, phase_mutation: str
+):
+    """SbmlWriter must match setConcentration()/addConcentration() targets via
+    canonical SpeciesGraph isomorphism, matching ActionDispatch semantics for
+    reordered molecules, reordered components, and renumbered bond indices."""
+    bngl = f"""
+begin model
+begin parameters
+  kf 0.05
+  kr 0.2
+end parameters
+begin molecule types
+  A(b,s~0~1)
+  B(a)
+end molecule types
+begin seed species
+  A(b,s~0) 10
+  B(a) 10
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules A0 A(b,s~0)
+end observables
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) kf, kr
+end reaction rules
+end model
+begin actions
+  generate_network({{overwrite=>1}})
+  simulate({{method=>"ode",t_end=>1.0,n_steps=>10}})
+  {phase_mutation}
+  simulate({{method=>"ode",t_end=>2.0,n_steps=>10,continue=>1}})
+  writeSBML({{}})
+end actions
+"""
+    src = tmp_path / f"{case_name}.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    bionetgen.load(str(src)).execute()
+
+    hdr, gdat = _read_gdat(tmp_path / f"{case_name}.gdat")
+    obs_names = hdr[1:]
+    rr_res = _simulate_sbml_roadrunner(
+        tmp_path / f"{case_name}_sbml.xml", 2.0, obs_names, n_points=21
+    )
+    for idx, obs in enumerate(obs_names):
+        assert float(rr_res[-1, 1 + idx]) == pytest.approx(
+            float(gdat[-1, 1 + idx]), rel=1e-4, abs=1e-5
+        )
+
+
+def test_sbml_writer_resolves_non_canonical_compartmental_complex_target(
+    tmp_path: Path,
+):
+    """Canonical SpeciesGraph resolution must also preserve prefix/suffix
+    compartments on multi-compartment complexes (e.g., R(l!2)@PM.L(r!2)@EC)."""
+    bngl = """
+begin model
+begin parameters
+  kf 0.05
+  kr 0.2
+  V_ec 2.0
+  V_pm 1.5
+end parameters
+begin compartments
+  EC 3 V_ec
+  PM 2 V_pm EC
+end compartments
+begin molecule types
+  L(r)
+  R(l,s~0~1)
+end molecule types
+begin seed species
+  @EC:L(r) 10
+  @PM:R(l,s~0) 12
+end seed species
+begin observables
+  Molecules LR L(r!1).R(l!1)
+  Molecules Lfree @EC:L(r)
+end observables
+begin reaction rules
+  L(r)@EC + R(l)@PM <-> L(r!1)@EC.R(l!1)@PM kf, kr
+end reaction rules
+end model
+begin actions
+  generate_network({overwrite=>1})
+  simulate({method=>"ode",t_end=>1.0,n_steps=>10})
+  setConcentration("@PM:R(s~0,l!3)@PM.L(r!3)@EC", 8)
+  simulate({method=>"ode",t_end=>2.0,n_steps=>10,continue=>1})
+  writeSBML({})
+end actions
+"""
+    src = tmp_path / "comp_noncanon.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    bionetgen.load(str(src)).execute()
+
+    hdr, gdat = _read_gdat(tmp_path / "comp_noncanon.gdat")
+    obs_names = hdr[1:]
+    rr_res = _simulate_sbml_roadrunner(
+        tmp_path / "comp_noncanon_sbml.xml", 2.0, obs_names, n_points=21
+    )
+    for idx, obs in enumerate(obs_names):
+        assert float(rr_res[-1, 1 + idx]) == pytest.approx(
+            float(gdat[-1, 1 + idx]), rel=1e-4, abs=1e-5
+        )
