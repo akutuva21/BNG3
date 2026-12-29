@@ -44,7 +44,7 @@
 #include "io/SbmlWriter.hpp"
 #include "io/SedmlWriter.hpp"
 #include "io/XppOdeWriter.hpp"
-#include "parser/BNGAstVisitor.hpp"
+#include "parser/ParseBngl.hpp"
 
 using Catch::Approx;
 

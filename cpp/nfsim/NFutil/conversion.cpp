@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <cstdlib>
 #include <cerrno>
 #include <climits>

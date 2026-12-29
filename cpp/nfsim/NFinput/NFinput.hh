@@ -2,7 +2,6 @@
 #define NFINPUT_HH_
 
 #include "speciesStream.hh"
-#include <iostream>
 #include <map>
 #include <vector>
 #include <stdio.h>

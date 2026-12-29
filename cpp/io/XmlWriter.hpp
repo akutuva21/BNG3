@@ -2,7 +2,6 @@
 
 #include <string>
 #include "ast/Model.hpp"
-#include <vector>
 
 namespace bng::engine { struct GeneratedNetwork; }
 

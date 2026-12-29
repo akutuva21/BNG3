@@ -4,9 +4,10 @@
 #include <string>
 
 #include "Expression.hpp"
-#include "ReactionRule.hpp"
 
 namespace bng::ast {
+
+class ReactionRule;
 
 // A barrier pattern contributes to the transition state of every rule whose
 // reaction center it matches. It does not change the free energy of either

@@ -1,4 +1,5 @@
 #include "nfnext/cache.hpp"
+#include "nfnext/nfir.hpp"
 
 #include <algorithm>
 #include <cstring>

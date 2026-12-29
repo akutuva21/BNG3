@@ -30,10 +30,8 @@
 #include <string>
 #include <vector>
 #include <map>
-#include <set>
 #include <tuple>
 #include <cstdint>
-#include <cmath>
 #include <functional>
 
 #include "compile/energy/BarrierTable.hpp"

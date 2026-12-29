@@ -1,4 +1,5 @@
 #include "BarrierPattern.hpp"
+#include "ReactionRule.hpp"
 
 #include <utility>
 

@@ -1,10 +1,10 @@
 #pragma once
 
-#include "nfnext/nfir.hpp"
-
 #include <string>
 
 namespace nfnext {
+
+struct ModelIR;
 
 class ModelCache {
 public:

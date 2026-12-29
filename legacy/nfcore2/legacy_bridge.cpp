@@ -8,7 +8,7 @@
 #include <limits>
 #include <functional>
 #include <unordered_map>
-#include "parser/BNGAstVisitor.hpp"
+#include "parser/ParseBngl.hpp"
 
 namespace NFcore2 {
 
