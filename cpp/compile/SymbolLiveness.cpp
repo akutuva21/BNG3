@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "ast/Model.hpp"
+#include "core/IdentityContract.hpp"
 #include "engine/NetworkGenerator.hpp"
 #include "io/BnglWriter.hpp"
 #include "parser/ParseBngl.hpp"
@@ -93,6 +94,28 @@ void collectPatternMoleculesAndCompartments(
     flush();
 }
 
+void collectSpeciesGraphMoleculesAndCompartments(
+    const ast::SpeciesGraph& sg,
+    std::unordered_set<std::string>& mols,
+    std::unordered_set<std::string>& comps) {
+    const auto& nodes = sg.getGraph().node_vector();
+    if (!nodes.empty()) {
+        for (const BNGcore::Node* node : nodes) {
+            if (node != nullptr && bng::identity::isMoleculeNode(*node)) {
+                const std::string& mname = node->get_type().get_type_name();
+                if (!mname.empty() && mname != "0") {
+                    mols.insert(mname);
+                }
+            }
+        }
+    } else {
+        collectPatternMoleculesAndCompartments(sg.toString(), mols, comps);
+    }
+    if (!sg.getCompartment().empty()) {
+        comps.insert(sg.getCompartment());
+    }
+}
+
 void collectExprDeps(const ast::Expression& expr, std::unordered_set<std::string>& out) {
     for (const auto& dep : expr.getDependencies()) {
         out.insert(dep);
@@ -168,12 +191,10 @@ SymbolLivenessReport SymbolLiveness::analyze(
 
     for (const auto& rule : model.getReactionRules()) {
         for (const auto& rp : rule.getReactantPatterns()) {
-            collectPatternMoleculesAndCompartments(rp.toString(), rootMols, rootComps);
-            if (!rp.getCompartment().empty()) rootComps.insert(rp.getCompartment());
+            collectSpeciesGraphMoleculesAndCompartments(rp, rootMols, rootComps);
         }
         for (const auto& pp : rule.getProductPatterns()) {
-            collectPatternMoleculesAndCompartments(pp.toString(), rootMols, rootComps);
-            if (!pp.getCompartment().empty()) rootComps.insert(pp.getCompartment());
+            collectSpeciesGraphMoleculesAndCompartments(pp, rootMols, rootComps);
         }
         for (const auto& rate : rule.getRates()) {
             collectExprDeps(rate, rootExprSymbols);
