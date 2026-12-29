@@ -12,6 +12,7 @@
 
 namespace bng::ast {
 class Model;
+class ParameterList;
 class Rxn;
 } // namespace bng::ast
 namespace bng::compile { class CompiledModel; }
@@ -63,6 +64,10 @@ public:
         // (simulate -> setParameter/setConcentration/addConcentration -> simulate)
         // when no explicit model events or SBML sourceMetadata are present.
         bool exportActionPhaseEvents = true;
+        // Optional pre-action parameter list used as the baseline when
+        // replaying saveParameters()/resetParameters() actions after earlier
+        // pre-simulate mutations have already updated `model`.
+        const ast::ParameterList* initialParameters = nullptr;
     };
 
     static std::string write(
@@ -147,7 +152,8 @@ private:
         const SymbolIds& symbolIds,
         const compile::CompiledModel& compiled,
         const std::unordered_set<std::string>& algebraicResidualFunctions = {},
-        bool exportActionPhaseEvents = true);
+        bool exportActionPhaseEvents = true,
+        const ast::ParameterList* initialParameters = nullptr);
     static std::string writeSpecies(
         const ast::Model& model, const engine::GeneratedNetwork* network,
         const SymbolIds& symbolIds, const compile::CompiledModel& compiled, int level);
@@ -159,7 +165,8 @@ private:
         const engine::GeneratedNetwork* network,
         const std::vector<std::pair<std::string, std::string>>& algebraicRules = {},
         const std::unordered_set<std::string>& algebraicResidualFunctions = {},
-        bool exportActionPhaseEvents = true);
+        bool exportActionPhaseEvents = true,
+        const ast::ParameterList* initialParameters = nullptr);
     static std::string writeReactions(
         const engine::GeneratedNetwork& network,
         const ast::Model& model,
@@ -176,7 +183,8 @@ private:
         const engine::GeneratedNetwork* network,
         int level,
         double startTime,
-        bool exportActionPhaseEvents = true);
+        bool exportActionPhaseEvents = true,
+        const ast::ParameterList* initialParameters = nullptr);
 
     static std::vector<ObservableGroup> computeObservableGroups(
         const ast::Model& model, const engine::GeneratedNetwork& network);

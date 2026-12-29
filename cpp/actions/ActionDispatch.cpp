@@ -3292,6 +3292,7 @@ void executeActionsWithState(ast::Model& model,
         activeNumericOverrides.assign(network->species.size(), true);
     };
 
+    const ast::ParameterList preActionParameters = model.getParameters();
     struct PreFirstSimulateSnapshot {
         ast::ParameterList parameters;
         std::vector<ast::Compartment> compartments;
@@ -3426,9 +3427,13 @@ void executeActionsWithState(ast::Model& model,
     };
 
     const auto writeSbmlWithPreSimSnapshot = [&](const io::SbmlWriter::Options& sbmlOpts) -> std::string {
+        io::SbmlWriter::Options effectiveOpts = sbmlOpts;
+        if (effectiveOpts.initialParameters == nullptr) {
+            effectiveOpts.initialParameters = &preActionParameters;
+        }
         if (!preFirstSimSnapshot.has_value() ||
-            !io::SbmlWriter::hasActionPhaseEvents(model, sbmlOpts)) {
-            return io::SbmlWriter::write(model, &(*network), sbmlOpts);
+            !io::SbmlWriter::hasActionPhaseEvents(model, effectiveOpts)) {
+            return io::SbmlWriter::write(model, &(*network), effectiveOpts);
         }
         const auto liveParams = model.getParameters();
         const auto liveComps = model.getCompartments();
@@ -3472,7 +3477,7 @@ void executeActionsWithState(ast::Model& model,
                 }
             }
         }
-        return io::SbmlWriter::write(model, &(*network), sbmlOpts);
+        return io::SbmlWriter::write(model, &(*network), effectiveOpts);
     };
 
     const auto captureLoadedNetCompartmentVolumes = [&]() {

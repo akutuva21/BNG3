@@ -231,3 +231,165 @@ end actions
     rr_res = _simulate_sbml_roadrunner(tmp_path / "mid_write_sbml.xml", 3.0, hdr[1:])
     assert float(rr_res[-1, 1]) == pytest.approx(exact_a, rel=1e-4)
     assert float(rr_res[-1, 2]) == pytest.approx(exact_b, rel=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# RT-2026-12-29-02: SbmlWriter must preserve saveParameters / resetParameters
+#                   in multi-phase protocols (default, named, mid-phase, vol)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "case_name,actions_block,exact_a",
+    [
+        (
+            "named_save_reset_param",
+            """
+  saveParameters("p0")
+  simulate({method=>"ode",t_end=>1.0,n_steps=>10})
+  setParameter("k", 2.0)
+  simulate({method=>"ode",t_end=>2.0,n_steps=>10,continue=>1})
+  resetParameters("p0")
+  simulate({method=>"ode",t_end=>3.0,n_steps=>10,continue=>1})
+""",
+            10.0 * math.exp(-0.4 * 1.0 - 2.0 * 1.0 - 0.4 * 1.0),
+        ),
+        (
+            "default_label_save_and_reset",
+            """
+  saveParameters()
+  simulate({method=>"ode",t_end=>1.0,n_steps=>10})
+  setParameter("k", 2.0)
+  simulate({method=>"ode",t_end=>2.0,n_steps=>10,continue=>1})
+  resetParameters()
+  simulate({method=>"ode",t_end=>3.0,n_steps=>10,continue=>1})
+""",
+            10.0 * math.exp(-0.4 * 1.0 - 2.0 * 1.0 - 0.4 * 1.0),
+        ),
+        (
+            "mid_phase_save_and_reset",
+            """
+  simulate({method=>"ode",t_end=>1.0,n_steps=>10})
+  setParameter("k", 1.5)
+  saveParameters("mid")
+  simulate({method=>"ode",t_end=>2.0,n_steps=>10,continue=>1})
+  setParameter("k", 0.1)
+  simulate({method=>"ode",t_end=>3.0,n_steps=>10,continue=>1})
+  resetParameters("mid")
+  simulate({method=>"ode",t_end=>4.0,n_steps=>10,continue=>1})
+""",
+            10.0 * math.exp(-0.4 * 1.0 - 1.5 * 1.0 - 0.1 * 1.0 - 1.5 * 1.0),
+        ),
+        (
+            "presim_mutation_saved_and_restored",
+            """
+  setParameter("k", 0.8)
+  saveParameters("p_init")
+  simulate({method=>"ode",t_end=>1.0,n_steps=>10})
+  setParameter("k", 2.5)
+  simulate({method=>"ode",t_end=>2.0,n_steps=>10,continue=>1})
+  resetParameters("p_init")
+  simulate({method=>"ode",t_end=>3.0,n_steps=>10,continue=>1})
+""",
+            10.0 * math.exp(-0.8 * 1.0 - 2.5 * 1.0 - 0.8 * 1.0),
+        ),
+    ],
+)
+def test_sbml_writer_preserves_save_and_reset_parameters(
+    tmp_path: Path, case_name: str, actions_block: str, exact_a: float
+):
+    """SbmlWriter must track saveParameters()/resetParameters() snapshots across
+    phases so parameter resets emit SBML phase events matching BNG3 & exact ODEs."""
+    bngl = f"""
+begin model
+begin parameters
+  k 0.4
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+  B() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin reaction rules
+  A() -> B() k
+end reaction rules
+end model
+begin actions
+  generate_network({{overwrite=>1}})
+{actions_block}
+  writeSBML({{}})
+end actions
+"""
+    src = tmp_path / f"{case_name}.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    bionetgen.load(str(src)).execute()
+
+    hdr, gdat = _read_gdat(tmp_path / f"{case_name}.gdat")
+    t_end = float(gdat[-1, 0])
+    assert float(gdat[-1, 1]) == pytest.approx(exact_a, rel=1e-4)
+
+    rr_res = _simulate_sbml_roadrunner(tmp_path / f"{case_name}_sbml.xml", t_end, hdr[1:])
+    assert float(rr_res[-1, 1]) == pytest.approx(exact_a, rel=1e-4)
+    assert float(rr_res[-1, 2]) == pytest.approx(10.0 - exact_a, rel=1e-4)
+
+
+def test_sbml_writer_preserves_reset_parameters_on_compartment_volume_param(
+    tmp_path: Path,
+):
+    """resetParameters() restoring a compartment volume parameter (V_ec) after
+    a pre-simulate setParameter('V_ec', 4.0) must mark the compartment dynamic
+    and restore V_ec in the exported SBML event."""
+    bngl = """
+begin model
+begin parameters
+  k 0.4
+  Vc 2.0
+end parameters
+begin compartments
+  C 3 Vc
+end compartments
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  @C:A() 10
+  @C:B() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin reaction rules
+  @C:A() + @C:A() -> @C:B() k
+end reaction rules
+end model
+begin actions
+  generate_network({overwrite=>1})
+  saveParameters()
+  setParameter("Vc", 4.0)
+  simulate({method=>"ode",t_end=>1.0,n_steps=>10})
+  resetParameters()
+  simulate({method=>"ode",t_end=>2.0,n_steps=>10,continue=>1})
+  writeSBML({})
+end actions
+"""
+    src = tmp_path / "reset_vol_param.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    bionetgen.load(str(src)).execute()
+
+    # Phase 1 (t in [0, 1], Vc=4): dA/dt = -(0.4/4)*A^2 = -0.1*A^2 -> A(1) = 10/(1+1) = 5.0
+    # Phase 2 (t in [1, 2], Vc=2): dA/dt = -(0.4/2)*A^2 = -0.2*A^2 -> A(2) = 5/(1+1) = 2.5
+    hdr, gdat = _read_gdat(tmp_path / "reset_vol_param.gdat")
+    assert float(gdat[-1, 1]) == pytest.approx(2.5, rel=1e-4)
+
+    rr_res = _simulate_sbml_roadrunner(tmp_path / "reset_vol_param_sbml.xml", 2.0, hdr[1:])
+    assert float(rr_res[-1, 1]) == pytest.approx(2.5, rel=1e-4)
+    assert float(rr_res[-1, 2]) == pytest.approx(3.75, rel=1e-4)

@@ -281,9 +281,30 @@ std::string trimAndStripActionQuotes(const std::string& raw) {
     return out;
 }
 
-std::vector<ActionPhaseEvent> collectActionPhaseEvents(const ast::Model& model, double startTime) {
+std::vector<ActionPhaseEvent> collectActionPhaseEvents(
+    const ast::Model& model,
+    double startTime,
+    const ast::ParameterList* initialParameters = nullptr) {
     std::vector<ActionPhaseEvent> events;
-    const auto parseActionDouble = [&](const std::string& raw, double& out) -> bool {
+    const ast::ParameterList& baselineParams =
+        initialParameters ? *initialParameters : model.getParameters();
+    const auto formatParamDouble = [](double val) -> std::string {
+        std::ostringstream oss;
+        oss << std::setprecision(17) << val;
+        return oss.str();
+    };
+    std::unordered_map<std::string, std::string> activeParams;
+    std::unordered_map<std::string, double> activeNumericParams;
+    for (const auto& param : baselineParams.all()) {
+        activeParams[param.getName()] = formatParamDouble(param.getValue());
+        activeNumericParams[param.getName()] = param.getValue();
+    }
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> savedParamSnapshots;
+    std::unordered_map<std::string, std::unordered_map<std::string, double>> savedNumericSnapshots;
+    savedParamSnapshots["default"] = activeParams;
+    savedNumericSnapshots["default"] = activeNumericParams;
+
+    const auto evalWithActiveParams = [&](const std::string& raw, double& out) -> bool {
         const std::string cleaned = trimAndStripActionQuotes(raw);
         try {
             std::size_t consumed = 0;
@@ -295,8 +316,13 @@ std::vector<ActionPhaseEvent> collectActionPhaseEvents(const ast::Model& model, 
         }
         try {
             const auto expr = parser::parseExpression(cleaned);
-            const double evaluated = expr.evaluate(
-                [&](const std::string& name) { return model.getParameters().evaluate(name); });
+            const double evaluated = expr.evaluate([&](const std::string& name) {
+                if (const auto it = activeNumericParams.find(name);
+                    it != activeNumericParams.end()) {
+                    return it->second;
+                }
+                return baselineParams.evaluate(name);
+            });
             if (std::isfinite(evaluated)) {
                 out = evaluated;
                 return true;
@@ -321,6 +347,12 @@ std::vector<ActionPhaseEvent> collectActionPhaseEvents(const ast::Model& model, 
             pending.clear();
         }
     };
+    const auto readLabel = [](const ast::Action& action) -> std::string {
+        const auto it = action.arguments.find("value");
+        if (it == action.arguments.end()) return "default";
+        const std::string lbl = trimAndStripActionQuotes(it->second);
+        return lbl.empty() ? "default" : lbl;
+    };
     for (const auto& action : model.getActions()) {
         if (action.name == "simulate" || action.name == "simulate_ode" ||
             action.name == "simulate_ssa" || action.name == "simulate_pla" ||
@@ -329,12 +361,57 @@ std::vector<ActionPhaseEvent> collectActionPhaseEvents(const ast::Model& model, 
             sawSimulate = true;
             if (const auto it = action.arguments.find("t_end"); it != action.arguments.end()) {
                 double tEnd = currentTime;
-                if (parseActionDouble(it->second, tEnd)) {
+                if (evalWithActiveParams(it->second, tEnd)) {
                     currentTime = tEnd;
                 }
             }
+        } else if (action.name == "saveparameters") {
+            const std::string lbl = readLabel(action);
+            savedParamSnapshots[lbl] = activeParams;
+            savedNumericSnapshots[lbl] = activeNumericParams;
+        } else if (action.name == "resetparameters") {
+            const std::string lbl = readLabel(action);
+            const auto snapIt = savedParamSnapshots.find(lbl);
+            if (snapIt != savedParamSnapshots.end()) {
+                const auto numIt = savedNumericSnapshots.find(lbl);
+                for (const auto& param : baselineParams.all()) {
+                    const std::string& pName = param.getName();
+                    const auto savedValIt = snapIt->second.find(pName);
+                    if (savedValIt == snapIt->second.end()) continue;
+                    const auto curIt = activeParams.find(pName);
+                    const bool changed = (curIt == activeParams.end() || curIt->second != savedValIt->second);
+                    activeParams[pName] = savedValIt->second;
+                    if (numIt != savedNumericSnapshots.end()) {
+                        if (const auto nv = numIt->second.find(pName); nv != numIt->second.end()) {
+                            activeNumericParams[pName] = nv->second;
+                        }
+                    }
+                    if (sawSimulate && changed) {
+                        pending.push_back(ActionPhaseAssignment{
+                            "setparameter", pName, savedValIt->second});
+                    }
+                }
+            }
+        } else if (action.name == "setparameter") {
+            const auto tIt = action.arguments.find("target");
+            const auto vIt = action.arguments.find("value");
+            if (tIt != action.arguments.end() && vIt != action.arguments.end()) {
+                const std::string target = trimAndStripActionQuotes(tIt->second);
+                const std::string rawVal = trimAndStripActionQuotes(vIt->second);
+                double numVal = 0.0;
+                if (evalWithActiveParams(rawVal, numVal)) {
+                    activeParams[target] = formatParamDouble(numVal);
+                    activeNumericParams[target] = numVal;
+                } else {
+                    activeParams[target] = rawVal;
+                }
+                if (sawSimulate) {
+                    pending.push_back(ActionPhaseAssignment{
+                        "setparameter", target, rawVal});
+                }
+            }
         } else if (sawSimulate &&
-                   (action.name == "setconcentration" || action.name == "setparameter" ||
+                   (action.name == "setconcentration" ||
                     action.name == "addconcentration" || action.name == "setvolume")) {
             const auto tIt = action.arguments.find("target");
             const auto vIt = action.arguments.find("value");
@@ -954,7 +1031,8 @@ bool SbmlWriter::hasActionPhaseEvents(const ast::Model& model, const Options& op
             return false;
         }
     }
-    return !collectActionPhaseEvents(model, options.startTime).empty();
+    const ast::ParameterList* initParams = options.initialParameters;
+    return !collectActionPhaseEvents(model, options.startTime, initParams).empty();
 }
 
 std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNetwork* network, const Options& options) {
@@ -1039,10 +1117,13 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
     // Species
     sbml << writeSpecies(model, network, symbolIds, compiled, options.level);
 
+    const ast::ParameterList* initParams = options.initialParameters;
+
     // Keep parameters after species and rules before reactions.  This order
     // is accepted by both SBML L2 and L3 and keeps generated documents stable.
     sbml << writeParameters(
-        model, groups, symbolIds, compiled, algebraicResidualFunctions, emitActionPhaseEvents);
+        model, groups, symbolIds, compiled, algebraicResidualFunctions,
+        emitActionPhaseEvents, initParams);
 
     ScopedSbmlTarget scopedTarget(options.level, options.version);
 
@@ -1062,7 +1143,7 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
         hasTimeDependentParam || !options.algebraicRules.empty()) {
         sbml << writeAssignmentRules(
             model, groups, symbolIds, options.networksExport ? network : nullptr,
-            options.algebraicRules, algebraicResidualFunctions, emitActionPhaseEvents);
+            options.algebraicRules, algebraicResidualFunctions, emitActionPhaseEvents, initParams);
     }
 
     // Reactions
@@ -1073,12 +1154,12 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
 
     // Events
     const auto actionPhaseEvents = emitActionPhaseEvents
-        ? collectActionPhaseEvents(model, options.startTime)
+        ? collectActionPhaseEvents(model, options.startTime, initParams)
         : std::vector<ActionPhaseEvent>{};
     if (model.getEventFormatVersion().has_value() || !actionPhaseEvents.empty()) {
         sbml << writeEvents(
             model, groups, symbolIds, network, options.level, options.startTime,
-            emitActionPhaseEvents);
+            emitActionPhaseEvents, initParams);
     }
 
     sbml << "  </model>\n";
@@ -1186,7 +1267,8 @@ std::string SbmlWriter::writeParameters(
     const SymbolIds& symbolIds,
     const compile::CompiledModel& compiled,
     const std::unordered_set<std::string>& algebraicResidualFunctions,
-    bool exportActionPhaseEvents) {
+    bool exportActionPhaseEvents,
+    const ast::ParameterList* initialParameters) {
     std::ostringstream sbml;
     sbml << std::setprecision(17);
     bool hasParameters = !groups.empty();
@@ -1220,7 +1302,7 @@ std::string SbmlWriter::writeParameters(
         }
     }
     if (exportActionPhaseEvents) {
-        for (const auto& phaseEv : collectActionPhaseEvents(model, 0.0)) {
+        for (const auto& phaseEv : collectActionPhaseEvents(model, 0.0, initialParameters)) {
             for (const auto& assignment : phaseEv.assignments) {
                 if (assignment.kind == "setparameter") {
                     eventParameters.insert(assignment.target);
@@ -1403,7 +1485,8 @@ std::string SbmlWriter::writeAssignmentRules(
     const engine::GeneratedNetwork* network,
     const std::vector<std::pair<std::string, std::string>>& algebraicRules,
     const std::unordered_set<std::string>& algebraicResidualFunctions,
-    bool exportActionPhaseEvents) {
+    bool exportActionPhaseEvents,
+    const ast::ParameterList* initialParameters) {
     std::ostringstream sbml;
     sbml << std::setprecision(17);
 
@@ -1417,7 +1500,7 @@ std::string SbmlWriter::writeAssignmentRules(
 
     std::unordered_set<std::string> eventAssignedCompartments;
     if (exportActionPhaseEvents) {
-        for (const auto& phaseEv : collectActionPhaseEvents(model, 0.0)) {
+        for (const auto& phaseEv : collectActionPhaseEvents(model, 0.0, initialParameters)) {
             for (const auto& assignment : phaseEv.assignments) {
                 if (assignment.kind == "setvolume") {
                     eventAssignedCompartments.insert(assignment.target);
@@ -1616,7 +1699,8 @@ std::string SbmlWriter::writeEvents(
     const engine::GeneratedNetwork* network,
     int level,
     double startTime,
-    bool exportActionPhaseEvents) {
+    bool exportActionPhaseEvents,
+    const ast::ParameterList* initialParameters) {
     const auto& allEvents = model.getEvents();
     std::vector<const ast::Event*> exportedEvents;
     exportedEvents.reserve(allEvents.size());
@@ -1628,7 +1712,7 @@ std::string SbmlWriter::writeEvents(
     // Only synthesize SBML events from multi-phase BNGL actions when requested
     // and the model does not already carry explicit SBML events.
     const auto phaseEvents = (exportActionPhaseEvents && exportedEvents.empty())
-        ? collectActionPhaseEvents(model, startTime)
+        ? collectActionPhaseEvents(model, startTime, initialParameters)
         : std::vector<ActionPhaseEvent>{};
     if (exportedEvents.empty() && phaseEvents.empty()) return {};
 
