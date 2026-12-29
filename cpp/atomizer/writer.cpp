@@ -6175,6 +6175,14 @@ int lower_bounded_event_state_delays(SBMLModel& model, double t_end) {
             if (!var.empty()) event_targets.insert(var);
         }
     }
+    std::set<std::string> algebraic_rule_symbols;
+    for (const auto& r : model.rules) {
+        if (r.type != "algebraic" || r.math.empty()) continue;
+        for (const auto& sym : expression_identifiers(r.math)) {
+            algebraic_rule_symbols.insert(sym);
+            algebraic_rule_symbols.insert(standardize_name(sym));
+        }
+    }
     std::set<std::string> initial_assignment_targets;
     std::set<std::string> time_dependent_ia_targets;
     for (const auto& ia : model.initial_assignments) {
@@ -6501,8 +6509,9 @@ int lower_bounded_event_state_delays(SBMLModel& model, double t_end) {
             if (slope.has_value()) return std::make_pair(*initial, *slope);
             return std::nullopt;
         }
-        for (const auto* r : target_rules) {
-            if (r->type == "algebraic") return std::nullopt;
+        if (algebraic_rule_symbols.count(target) > 0 ||
+            algebraic_rule_symbols.count(standardize_name(target)) > 0) {
+            return std::nullopt;
         }
         if (model.parameters.contains(target)) {
             return std::make_pair(*initial, 0.0);

@@ -2560,6 +2560,37 @@ std::string strip_rate_of_marker(std::string s) {
     return s;
 }
 
+std::string zero_rate_of_marker(std::string_view expr) {
+    const std::string_view marker(kRateOfMarker);
+    std::string out;
+    out.reserve(expr.size());
+    std::size_t i = 0;
+    while (i < expr.size()) {
+        if (i + marker.size() < expr.size() &&
+            (i == 0 || !is_ident_cont(expr[i - 1])) &&
+            expr.substr(i, marker.size()) == marker) {
+            std::size_t j = i + marker.size();
+            while (j < expr.size() && std::isspace(static_cast<unsigned char>(expr[j]))) ++j;
+            if (j < expr.size() && expr[j] == '(') {
+                int depth = 1;
+                std::size_t k = j + 1;
+                while (k < expr.size() && depth > 0) {
+                    if (expr[k] == '(') ++depth;
+                    else if (expr[k] == ')') --depth;
+                    ++k;
+                }
+                if (depth == 0) {
+                    out.push_back('0');
+                    i = k;
+                    continue;
+                }
+            }
+        }
+        out.push_back(expr[i++]);
+    }
+    return out;
+}
+
 std::unordered_set<std::string> delayed_read_symbols(const SBMLModel& model) {
     std::vector<std::string> exprs;
     for (const auto& r : model.rules) exprs.push_back(r.math);
@@ -2643,10 +2674,16 @@ void lower_delays_of_static_expressions(SBMLModel& model) {
 
     std::unordered_map<std::string, double> static_symbols;
     for (const auto& [pid, p] : model.parameters) {
-        if (p.constant || controlled.count(standardize_name(pid)) == 0) static_symbols[pid] = p.value;
+        const std::string pn = standardize_name(pid);
+        if (p.constant || (controlled.count(pn) == 0 && algebraic_symbols.count(pn) == 0)) {
+            static_symbols[pid] = p.value;
+        }
     }
     for (const auto& [cid, c] : model.compartments) {
-        if (c.constant || controlled.count(standardize_name(cid)) == 0) static_symbols[cid] = c.size;
+        const std::string cn = standardize_name(cid);
+        if (c.constant || (controlled.count(cn) == 0 && algebraic_symbols.count(cn) == 0)) {
+            static_symbols[cid] = c.size;
+        }
     }
 
     std::unordered_map<std::string, std::string> assignment_exprs;
@@ -3046,6 +3083,31 @@ void lower_delays_of_static_expressions(SBMLModel& model) {
                     if (ep != second.c_str() && *ep == '\0' && d == 0.0) zero_delay = true;
                 }
 
+                std::optional<std::string> rate_of_body;
+                {
+                    std::string ft = trim_copy(first);
+                    std::string m(kRateOfMarker);
+                    if (ft.rfind(m, 0) == 0) {
+                        std::string body = trim_copy(ft.substr(m.size()));
+                        if (body.size() >= 2 && body.front() == '(' && body.back() == ')') {
+                            int bdepth = 0;
+                            bool spans_whole = true;
+                            for (std::size_t bi = 0; bi + 1 < body.size(); ++bi) {
+                                if (body[bi] == '(') ++bdepth;
+                                else if (body[bi] == ')') --bdepth;
+                                if (bdepth == 0) {
+                                    spans_whole = false;
+                                    break;
+                                }
+                            }
+                            if (spans_whole) {
+                                rate_of_body = body.substr(1, body.size() - 2);
+                            }
+                        }
+                    }
+                }
+                const bool has_rate_of_marker = (first.find(kRateOfMarker) != std::string::npos);
+
                 std::optional<std::string> shifted;
                 auto delay_syms = static_symbols;
                 for (const auto& [k, v] : extra_symbols) delay_syms[k] = v;
@@ -3054,17 +3116,6 @@ void lower_delays_of_static_expressions(SBMLModel& model) {
                 if (!zero_delay &&
                     ((delay_val.has_value() && *delay_val >= 0.0) || nonneg_time_delay) &&
                     (is_static(second, extra_static) || nonneg_time_delay)) {
-                    std::optional<std::string> rate_of_body;
-                    {
-                        std::string ft = trim_copy(first);
-                        std::string m(kRateOfMarker);
-                        if (ft.rfind(m, 0) == 0) {
-                            std::string body = trim_copy(ft.substr(m.size()));
-                            if (body.size() >= 2 && body.front() == '(' && body.back() == ')') {
-                                rate_of_body = body.substr(1, body.size() - 2);
-                            }
-                        }
-                    }
                     std::string delayed_expr = rate_of_body.has_value() ? *rate_of_body : first;
                     std::unordered_set<std::string> delayed_syms;
                     for (const auto& id : find_identifiers(delayed_expr)) delayed_syms.insert(standardize_name(id));
@@ -3120,10 +3171,30 @@ void lower_delays_of_static_expressions(SBMLModel& model) {
                     }
                 }
                 result.append(expression, cursor, found - cursor);
-                if (zero_delay || is_static(first, extra_static)) {
+                if (zero_delay) {
                     result += first;
                 } else if (shifted.has_value()) {
                     result += *shifted;
+                } else if (has_rate_of_marker) {
+                    if (rate_of_body.has_value()) {
+                        const std::string body_clean = strip_rate_of_marker(*rate_of_body);
+                        const std::string post_branch = is_static(body_clean, extra_static)
+                            ? ("(" + body_clean + ")")
+                            : ("delay(" + body_clean + ", " + second + ")");
+                        result += "if(time < (" + second + "), 0, " + post_branch + ")";
+                    } else {
+                        const std::string pre_raw = zero_rate_of_marker(first);
+                        const std::string post_raw = strip_rate_of_marker(first);
+                        const std::string pre_branch = is_static(pre_raw, extra_static)
+                            ? ("(" + pre_raw + ")")
+                            : ("delay(" + pre_raw + ", " + second + ")");
+                        const std::string post_branch = is_static(post_raw, extra_static)
+                            ? ("(" + post_raw + ")")
+                            : ("delay(" + post_raw + ", " + second + ")");
+                        result += "if(time < (" + second + "), " + pre_branch + ", " + post_branch + ")";
+                    }
+                } else if (is_static(first, extra_static)) {
+                    result += first;
                 } else {
                     result += "delay(" + first + ", " + second + ")";
                 }
