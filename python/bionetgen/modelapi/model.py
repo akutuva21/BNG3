@@ -573,7 +573,7 @@ class bngmodel:
         for block in self.active_blocks:
             getattr(self, block).reset_compilation_tags()
 
-    def add_action(self, action_type, action_args={}):
+    def add_action(self, action_type, action_args=None):
         """
         Adds an action to the actions block of the model object.
         If an actions block doesn't exist, this will make an empty
@@ -587,6 +587,8 @@ class bngmodel:
             a dictionary where the key is the argument type and the value
             is the value of that argument.
         """
+        if action_args is None:
+            action_args = {}
         # add actions block and to active list
         if not hasattr(self, "actions"):
             self.actions = ActionBlock()

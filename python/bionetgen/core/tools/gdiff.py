@@ -38,6 +38,14 @@ class BNGGdiff:
         diff mode, currently available modes are "matrix" and "union"
     """
 
+    @staticmethod
+    def _default_diff_colors() -> dict:
+        return {
+            "g1": ["#dadbfd", "#e6e7fe", "#f3f3ff"],
+            "g2": ["#c4ed9e", "#d9f4be", "#ecf9df"],
+            "intersect": ["#c4ed9e", "#d9f4be", "#ecf9df"],
+        }
+
     def __init__(
         self,
         inp1,
@@ -45,11 +53,7 @@ class BNGGdiff:
         out=None,
         out2=None,
         mode="matrix",
-        colors={
-            "g1": ["#dadbfd", "#e6e7fe", "#f3f3ff"],
-            "g2": ["#ff9e81", "#ffbfaa", "#ffdfd4"],
-            "intersect": ["#c4ed9e", "#d9f4be", "#ecf9df"],
-        },
+        colors=None,
         app=None,
     ) -> None:
         self.app = app
@@ -100,11 +104,7 @@ class BNGGdiff:
         self,
         g1,
         g2,
-        colors={
-            "g1": ["#dadbfd", "#e6e7fe", "#f3f3ff"],
-            "g2": ["#c4ed9e", "#d9f4be", "#ecf9df"],
-            "intersect": ["#c4ed9e", "#d9f4be", "#ecf9df"],
-        },
+        colors=None,
     ):
         """
         Given two XML dictionaries (using xmltodict) of two graphml
@@ -141,6 +141,8 @@ class BNGGdiff:
             `xmltodict` function `unparse`. Each key in the dictionary returned by
             this function is the intended file name for that graph.
         """
+        if colors is None:
+            colors = self._default_diff_colors()
         self.logger.debug(
             "Calculating diff for graphs", loc=f"{__file__} : BNGGdiff.diff_graphs()"
         )
@@ -202,11 +204,7 @@ class BNGGdiff:
         g1,
         g2,
         dg=None,
-        colors={
-            "g1": ["#dadbfd", "#e6e7fe", "#f3f3ff"],
-            "g2": ["#c4ed9e", "#d9f4be", "#ecf9df"],
-            "intersect": ["#c4ed9e", "#d9f4be", "#ecf9df"],
-        },
+        colors=None,
     ):
         """
         Usage: diff_graphs(g1_dict, g2_dict)
@@ -235,6 +233,8 @@ class BNGGdiff:
             A dictionary for the XML file of the difference graph. Can be converted
             back to an XML file using `xmltodict` function `unparse`.
         """
+        if colors is None:
+            colors = self._default_diff_colors()
         self.logger.debug(
             "Calculating union diff", loc=f"{__file__} : BNGGdiff._find_diff_union()"
         )
@@ -310,12 +310,10 @@ class BNGGdiff:
         g1,
         g2,
         dg=None,
-        colors={
-            "g1": ["#dadbfd", "#e6e7fe", "#f3f3ff"],
-            "g2": ["#c4ed9e", "#d9f4be", "#ecf9df"],
-            "intersect": ["#c4ed9e", "#d9f4be", "#ecf9df"],
-        },
+        colors=None,
     ):
+        if colors is None:
+            colors = self._default_diff_colors()
         self.logger.debug("Calculating diff", loc=f"{__file__} : BNGGdiff._find_diff()")
         if dg is None:
             dg = copy.deepcopy(g1)
@@ -617,7 +615,9 @@ class BNGGdiff:
     def _get_id_str(self, id_list) -> str:
         return "::".join([f"n{i}" for i in id_list])
 
-    def _add_node_to_graph(self, node, dg, names, colors=None, rmap={}) -> dict:
+    def _add_node_to_graph(self, node, dg, names, colors=None, rmap=None) -> dict:
+        if rmap is None:
+            rmap = {}
         node_to_add_to = self._get_node_from_names(dg, names[:-1])
         copied_node = copy.deepcopy(node)
         if colors is not None:
