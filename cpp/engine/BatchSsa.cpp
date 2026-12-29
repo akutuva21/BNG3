@@ -1271,7 +1271,7 @@ FlattenedReactionNetwork FlattenedReactionNetwork::fromModelAndNetwork(
             }
 
             if (requireNormalFloat32Rates) {
-                if (rxn.rateConstant > std::numeric_limits<float>::max()) {
+                if (rxn.rateConstant > static_cast<double>(std::numeric_limits<float>::max())) {
                     throw std::runtime_error(
                         "Batch SSA: rate constant for reaction " + std::to_string(r)
                         + " is outside normal float32 range");

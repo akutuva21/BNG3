@@ -94,7 +94,7 @@ void bind_analysis(py::module_& m) {
                 bng::analysis::ExperimentalTimePoint pt;
                 pt.time = ptDict["time"].cast<double>();
                 const auto obsDict = ptDict["observables"].cast<py::dict>();
-                for (const auto& kv : obsDict) {
+                for (const auto kv : obsDict) {
                     pt.observables[kv.first.cast<std::string>()] = kv.second.cast<double>();
                 }
                 expPoints.push_back(std::move(pt));

@@ -164,12 +164,12 @@ detail::NfnextUnaryStatePlan compileUnaryStatePlan(
         for (const auto& [destination, rate] : outgoing) {
             plan.transitionDestinations.push_back(destination);
             plan.transitionRates.push_back(rate);
-            sum += rate;
+            sum += static_cast<double>(rate);
             deviceSum += rate;
             if (!std::isfinite(deviceSum))
                 refuse("outgoing rate sum exceeds finite Metal single precision");
         }
-        if (!std::isfinite(sum) || sum > std::numeric_limits<float>::max())
+        if (!std::isfinite(sum) || sum > static_cast<double>(std::numeric_limits<float>::max()))
             refuse("outgoing rate sum exceeds finite Metal single precision");
     }
     plan.transitionOffsets.push_back(static_cast<std::uint32_t>(plan.transitionRates.size()));

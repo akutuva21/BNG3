@@ -206,7 +206,7 @@ end reaction rules
         double gpuMeanR2 = 0.0;
         const std::size_t nObs = r1.observableNames.size();
         for (std::size_t t = 0; t < r1.batchSize; ++t) {
-            gpuMeanR2 += r1.observables[(t * 2u + 1u) * nObs + 2u];
+            gpuMeanR2 += static_cast<double>(r1.observables[(t * 2u + 1u) * nObs + 2u]);
         }
         gpuMeanR2 /= static_cast<double>(r1.batchSize);
         CHECK(std::abs(gpuMeanR2 - cpuMeanR2) <= 5.0);
@@ -261,7 +261,7 @@ end reaction rules
 
         double gpuMeanE = 0.0;
         for (std::size_t t = 0; t < g1.batchSize; ++t) {
-            gpuMeanE += g1.observables[t * 2u + 1u];
+            gpuMeanE += static_cast<double>(g1.observables[t * 2u + 1u]);
         }
         gpuMeanE /= static_cast<double>(g1.batchSize);
         CHECK(std::abs(gpuMeanE - cpuMeanE) <= 10.0);

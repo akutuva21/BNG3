@@ -65,7 +65,7 @@ TEST_CASE("a non-finite barrier is rejected rather than dropped") {
     const auto key = ReactionCenterKey::stateChange("A", "s", "U", "P");
     CHECK_FALSE(table.add(key, std::nan(""), "bad", diagnostic));
     CHECK_FALSE(diagnostic.empty());
-    CHECK_FALSE(table.add(key, INFINITY, "bad", diagnostic));
+    CHECK_FALSE(table.add(key, std::numeric_limits<double>::infinity(), "bad", diagnostic));
 }
 
 TEST_CASE("a negative barrier is legal catalysis") {

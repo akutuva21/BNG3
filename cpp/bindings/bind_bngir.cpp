@@ -88,7 +88,7 @@ void requireObjectKeys(const py::dict& object,
             throw std::runtime_error("native BNGIR " + where + " is missing " + key);
         }
     }
-    for (const auto& entry : object) {
+    for (const auto entry : object) {
         if (!py::isinstance<py::str>(entry.first)) {
             throw std::runtime_error("native BNGIR " + where + " has a non-string key");
         }
@@ -176,7 +176,7 @@ void requireReversibleDirectionMutations(
     }
 
     std::vector<std::string> observed;
-    for (const auto& rawMutation : py::cast<py::list>(direction["mutations"])) {
+    for (const auto rawMutation : py::cast<py::list>(direction["mutations"])) {
         const auto mutation = py::cast<py::dict>(rawMutation);
         const auto reference = py::cast<py::dict>(mutation["molecule"]);
         const auto kind = py::cast<std::string>(mutation["kind"]);
@@ -351,7 +351,7 @@ Expression expressionFromBngir(const py::dict& value, const BngirScope& scope,
         if (value.contains(py::str("arguments"))) {
             const auto raw = py::cast<py::list>(value["arguments"]);
             arguments.reserve(raw.size());
-            for (const auto& item : raw) {
+            for (const auto item : raw) {
                 arguments.push_back(
                     expressionFromBngir(py::cast<py::dict>(item), scope, depth + 1));
             }
@@ -676,7 +676,7 @@ void requireNativeBondChange(const py::dict& rule,
             throw std::runtime_error(
                 "native BNGIR bond formation requires a two-molecule product complex");
         }
-        for (const auto& rawMolecule : molecules) {
+        for (const auto rawMolecule : molecules) {
             productMolecules.push_back(py::cast<py::dict>(rawMolecule));
         }
     } else {
@@ -690,10 +690,10 @@ void requireNativeBondChange(const py::dict& rule,
             throw std::runtime_error(
                 "native BNGIR bond dissociation requires a two-molecule reactant complex");
         }
-        for (const auto& rawMolecule : rawReactants) {
+        for (const auto rawMolecule : rawReactants) {
             reactantMolecules.push_back(py::cast<py::dict>(rawMolecule));
         }
-        for (const auto& rawPattern : products) {
+        for (const auto rawPattern : products) {
             const auto pattern = py::cast<py::dict>(rawPattern);
             const auto molecules = py::cast<py::list>(pattern["molecules"]);
             if (molecules.size() != 1) {
@@ -704,7 +704,7 @@ void requireNativeBondChange(const py::dict& rule,
         }
     }
     for (const auto& rawPattern : {reactants, products}) {
-        for (const auto& raw : rawPattern) {
+        for (const auto raw : rawPattern) {
             const auto pattern = py::cast<py::dict>(raw);
             if (pattern.contains(py::str("compartment")) ||
                 py::cast<bool>(pattern["compartment_prefix"])) {
@@ -957,7 +957,7 @@ SpeciesGraph patternFromBngir(Model& model, const py::dict& pattern, bool requir
     std::map<std::size_t, std::vector<std::size_t>> exactBondMolecules;
     for (std::size_t moleculeIndex = 0; moleculeIndex < molecules.size(); ++moleculeIndex) {
         const auto molecule = py::cast<py::dict>(molecules[moleculeIndex]);
-        for (const auto& rawSite : py::cast<py::list>(molecule["sites"])) {
+        for (const auto rawSite : py::cast<py::list>(molecule["sites"])) {
             const auto site = py::cast<py::dict>(rawSite);
             const auto bond = py::cast<py::dict>(site["bond"]);
             if (py::isinstance<py::str>(bond["kind"]) &&
@@ -995,7 +995,7 @@ SpeciesGraph patternFromBngir(Model& model, const py::dict& pattern, bool requir
     }
     std::map<std::size_t, std::vector<BNGcore::Node*>> bondGroups;
     std::size_t moleculeOccurrence = 0;
-    for (const auto& rawMolecule : molecules) {
+    for (const auto rawMolecule : molecules) {
         const auto molecule = py::cast<py::dict>(rawMolecule);
         static const std::vector<std::string> requiredMoleculeKeys = {
             "occurrence", "sites", "type", "type_id",
@@ -1214,7 +1214,7 @@ std::vector<BngirFunction> functionsFromBngir(
     std::vector<BngirFunction> result;
     result.reserve(functions.size());
     std::set<std::string> uniqueNames;
-    for (const auto& rawFunction : functions) {
+    for (const auto rawFunction : functions) {
         const auto function = py::cast<py::dict>(rawFunction);
         static const std::vector<std::string> functionKeys = {
             "id", "name", "arguments", "expression",
@@ -1240,7 +1240,7 @@ std::vector<BngirFunction> functionsFromBngir(
         const auto rawArguments = py::cast<py::list>(function["arguments"]);
         std::vector<std::string> arguments;
         arguments.reserve(rawArguments.size());
-        for (const auto& rawArgument : rawArguments) {
+        for (const auto rawArgument : rawArguments) {
             if (!py::isinstance<py::str>(rawArgument)) {
                 throw std::runtime_error(
                     "native BNGIR function arguments must be strings");
@@ -1269,7 +1269,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
     const auto rules = py::cast<py::list>(document["rules"]);
     const auto functions = py::cast<py::list>(document["functions"]);
     const auto observables = py::cast<py::list>(document["observables"]);
-    for (const auto& rawParameter : parameters) {
+    for (const auto rawParameter : parameters) {
         requireParameterKeys(py::cast<py::dict>(rawParameter));
     }
     requireDenseOrderedIds(parameters, "parameter");
@@ -1281,7 +1281,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
     std::set<std::size_t> bindingOnlyTypeIds;
     std::set<std::size_t> admittedBindingOnlyTypeIds;
     moleculeTypeComponents.reserve(moleculeTypes.size());
-    for (const auto& rawMoleculeType : moleculeTypes) {
+    for (const auto rawMoleculeType : moleculeTypes) {
         const auto moleculeType = py::cast<py::dict>(rawMoleculeType);
         requireObjectKeys(
             moleculeType, {"id", "name", "population", "components"},
@@ -1338,7 +1338,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
             }
             std::vector<std::string> stateNames;
             std::set<std::string> uniqueStates;
-            for (const auto& rawState : states) {
+            for (const auto rawState : states) {
                 if (!py::isinstance<py::str>(rawState)) {
                     throw std::runtime_error(
                         "native BNGIR finite-state labels must be strings");
@@ -1367,7 +1367,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
     model->setSubstanceUnits(py::cast<std::string>(metadata["substance_units"]));
     model->setModelName(py::cast<std::string>(metadata["name"]));
     const auto options = py::cast<py::dict>(metadata["options"]);
-    for (const auto& entry : options) {
+    for (const auto entry : options) {
         model->setOption(py::cast<std::string>(entry.first),
                          py::cast<std::string>(entry.second));
     }
@@ -1375,7 +1375,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
     std::vector<std::string> parameterNames;
     parameterNames.reserve(parameters.size());
     std::set<std::string> uniqueParameterNames;
-    for (const auto& rawParameter : parameters) {
+    for (const auto rawParameter : parameters) {
         const auto parameter = py::cast<py::dict>(rawParameter);
         const auto name = py::cast<std::string>(parameter["name"]);
         if (!uniqueParameterNames.insert(name).second) {
@@ -1390,7 +1390,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
     // because the compiler resolves a bare name to the observable first.
     std::vector<std::string> observableNames;
     std::set<std::string> uniqueObservableNames;
-    for (const auto& rawObservable : observables) {
+    for (const auto rawObservable : observables) {
         const auto observable = py::cast<py::dict>(rawObservable);
         static const std::vector<std::string> observableKeys = {
             "name", "type", "patterns",
@@ -1419,7 +1419,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
         const auto rawPatterns = py::cast<py::list>(observable["patterns"]);
         std::vector<std::string> patterns;
         patterns.reserve(rawPatterns.size());
-        for (const auto& rawPattern : rawPatterns) {
+        for (const auto rawPattern : rawPatterns) {
             if (!py::isinstance<py::str>(rawPattern)) {
                 throw std::runtime_error(
                     "native BNGIR observable patterns must be strings");
@@ -1442,7 +1442,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
     names.observableNames = observableNames;
     const BngirScope modelScope{&names, {}, false};
 
-    for (const auto& rawParameter : parameters) {
+    for (const auto rawParameter : parameters) {
         const auto parameter = py::cast<py::dict>(rawParameter);
         model->addParameter(Parameter(
             py::cast<std::string>(parameter["name"]),
@@ -1468,7 +1468,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
     requireDenseOrderedIds(compartments, "compartment");
     std::vector<std::string> compartmentNames;
     compartmentNames.reserve(compartments.size());
-    for (const auto& rawCompartment : compartments) {
+    for (const auto rawCompartment : compartments) {
         const auto compartment = py::cast<py::dict>(rawCompartment);
         static const std::vector<std::string> required = {
             "id", "name", "dimension", "volume",
@@ -1562,15 +1562,15 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
     // part of a bonded complex: the exact bond supplies the site's semantics.
     // Rule patterns cannot make that guarantee without an explicit bond change,
     // so they remain gated by admittedBindingOnlyTypeIds below.
-    for (const auto& rawSeed : seeds) {
+    for (const auto rawSeed : seeds) {
         const auto seed = py::cast<py::dict>(rawSeed);
         const auto seedPattern = py::cast<py::dict>(seed["pattern"]);
-        for (const auto& rawMolecule : py::cast<py::list>(seedPattern["molecules"])) {
+        for (const auto rawMolecule : py::cast<py::list>(seedPattern["molecules"])) {
             const auto molecule = py::cast<py::dict>(rawMolecule);
             const auto typeId = indexFromBngir(
                 molecule["type_id"], "bonded seed molecule type");
             if (!bindingOnlyTypeIds.count(typeId)) continue;
-            for (const auto& rawSite : py::cast<py::list>(molecule["sites"])) {
+            for (const auto rawSite : py::cast<py::list>(molecule["sites"])) {
                 const auto site = py::cast<py::dict>(rawSite);
                 const auto bond = py::cast<py::dict>(site["bond"]);
                 if (py::isinstance<py::str>(bond["kind"]) &&
@@ -1581,7 +1581,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
         }
     }
 
-    for (const auto& rawSeed : seeds) {
+    for (const auto rawSeed : seeds) {
         const auto seed = py::cast<py::dict>(rawSeed);
         static const std::vector<std::string> requiredSeedKeys = {
             "id", "pattern", "amount", "constant",
@@ -1628,7 +1628,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
             seedCompartment, graph.getGraph()));
     }
 
-    for (const auto& rawRule : rules) {
+    for (const auto rawRule : rules) {
         const auto rule = py::cast<py::dict>(rawRule);
         static const std::vector<std::string> requiredRuleKeys = {
             "id", "name", "label", "bidirectional", "modifiers", "forward",
@@ -1683,7 +1683,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
         std::vector<SpeciesGraph> productGraphs;
         const auto mutations = py::cast<py::list>(direction["mutations"]);
         bool bondChange = false;
-        for (const auto& rawMutation : mutations) {
+        for (const auto rawMutation : mutations) {
             const auto mutation = py::cast<py::dict>(rawMutation);
             if (py::cast<std::string>(mutation["kind"]) == "add_bond" ||
                 py::cast<std::string>(mutation["kind"]) == "delete_bond") {
@@ -1692,9 +1692,9 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
         }
         bool usesBindingOnlyType = false;
         for (const auto& side : {reactants, products}) {
-            for (const auto& rawPattern : side) {
+            for (const auto rawPattern : side) {
                 const auto pattern = py::cast<py::dict>(rawPattern);
-                for (const auto& rawMolecule :
+                for (const auto rawMolecule :
                      py::cast<py::list>(pattern["molecules"])) {
                     const auto molecule = py::cast<py::dict>(rawMolecule);
                     const auto typeId = indexFromBngir(
@@ -1715,8 +1715,8 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
             // bindingOnlyTypeIds/admittedBindingOnlyTypeIds check still refuses
             // every other binding-only usage.
             for (const auto& side : {reactants, products}) {
-                for (const auto& rawPattern : side) {
-                    for (const auto& rawMolecule :
+                for (const auto rawPattern : side) {
+                    for (const auto rawMolecule :
                          py::cast<py::list>(py::cast<py::dict>(rawPattern)["molecules"])) {
                         const auto ruleTypeId = indexFromBngir(
                             py::cast<py::dict>(rawMolecule)["type_id"],
@@ -1730,25 +1730,25 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
                 }
             }
         }
-        for (const auto& rawReactant : reactants) {
+        for (const auto rawReactant : reactants) {
             reactantGraphs.push_back(
                 patternFromBngir(*model, py::cast<py::dict>(rawReactant)));
         }
-        for (const auto& rawProduct : products) {
+        for (const auto rawProduct : products) {
             productGraphs.push_back(
                 patternFromBngir(*model, py::cast<py::dict>(rawProduct)));
         }
         bool hasStateSites = false;
         for (const auto& side : {reactants, products}) {
-            for (const auto& rawPattern : side) {
+            for (const auto rawPattern : side) {
                 const auto pattern = py::cast<py::dict>(rawPattern);
-                for (const auto& rawMolecule :
+                for (const auto rawMolecule :
                      py::cast<py::list>(pattern["molecules"])) {
                     const auto molecule = py::cast<py::dict>(rawMolecule);
                     const auto typeId = indexFromBngir(
                         molecule["type_id"], "state-transition molecule type");
                     const auto& moleculeType = model->getMoleculeTypes()[typeId];
-                    for (const auto& rawSite : py::cast<py::list>(molecule["sites"])) {
+                    for (const auto rawSite : py::cast<py::list>(molecule["sites"])) {
                         const auto site = py::cast<py::dict>(rawSite);
                         const auto componentId = indexFromBngir(
                             site["component_index"], "state-transition component");
@@ -1792,7 +1792,7 @@ std::unique_ptr<Model> modelFromBngirV02(const py::dict& document) {
                                    std::to_string(index));
             }
             std::vector<std::string> observed;
-            for (const auto& rawMutation :
+            for (const auto rawMutation :
                  py::cast<py::list>(direction["mutations"])) {
                 const auto mutation = py::cast<py::dict>(rawMutation);
                 const auto reference = py::cast<py::dict>(mutation["molecule"]);
