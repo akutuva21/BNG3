@@ -30,6 +30,7 @@
           "tests.python.test_rulemod_pybionetgen_parity",
           "tests.python.test_runner",
           "tests.python.test_sympy_odes",
+          "tests.python.test_upstream_sync_2026_12_28",
           "tests.python.test_xmlobj_resolve_ratelaw_parity",
           "tests.validation.integrated_worker",
           "tests.validation.release.cases.issue-171.test_pybionetgen_api_release",
@@ -102,6 +103,7 @@
           "bionetgen",
           "bionetgen.atomizer.atomizeTool",
           "bionetgen.cli",
+          "bionetgen.core.tools.info",
           "bionetgen.core.tools.visualize",
           "bionetgen.modelapi.bngfile",
           "bionetgen.modelapi.bngparser",
@@ -116,6 +118,7 @@
           "tests.python.test_bng_visualization",
           "tests.python.test_compatibility_contract",
           "tests.python.test_pybionetgen_differential_behaviors",
+          "tests.python.test_upstream_sync_2026_12_28",
           "tests.validation.integrated_worker",
           "tests.validation.release.cases.issue-171.test_pybionetgen_api_release",
           "tests.validation.release.cases.issue-172.test_python_consolidation_release"
