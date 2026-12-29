@@ -1,9 +1,9 @@
 #include "compile/StaticValidator.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <set>
-#include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -11,6 +11,8 @@
 #include "ast/RxnList.hpp"
 #include "ast/SpeciesList.hpp"
 #include "compile/Document.hpp"
+#include "core/IdentityContract.hpp"
+#include "io/JsonUtils.hpp"
 
 namespace bng::compile {
 
@@ -122,14 +124,19 @@ std::vector<std::string> extractCompartmentRefs(const std::string& pattern) {
 void accumulateStoichiometry(
     const ast::SpeciesGraph& graph,
     std::map<std::string, int>& counts) {
-    const auto stoich = graph.stoichiometry();
-    if (!stoich.empty()) {
-        for (const auto& [name, count] : stoich) {
-            if (!name.empty() && name != "0") {
-                counts[name] += static_cast<int>(count);
+    const auto& nodes = graph.getGraph().node_vector();
+    if (!nodes.empty()) {
+        bool foundAny = false;
+        for (const BNGcore::Node* node : nodes) {
+            if (node != nullptr && bng::identity::isMoleculeNode(*node)) {
+                const std::string& name = node->get_type().get_type_name();
+                if (!name.empty() && name != "0") {
+                    counts[name] += 1;
+                    foundAny = true;
+                }
             }
         }
-        return;
+        if (foundAny) return;
     }
     const std::string text = graph.toString();
     if (!text.empty() && text != "0") {
@@ -145,29 +152,48 @@ bool compareMoleculeCounts(
     outDescription.clear();
     outDeltas.clear();
 
-    std::set<std::string> allMols;
-    for (const auto& [m, _] : reactantCounts) allMols.insert(m);
-    for (const auto& [m, _] : productCounts) allMols.insert(m);
+    auto rIt = reactantCounts.begin();
+    auto pIt = productCounts.begin();
+    const auto rEnd = reactantCounts.end();
+    const auto pEnd = productCounts.end();
+    bool hasDiff = false;
 
-    std::vector<std::string> diffs;
-    for (const auto& m : allMols) {
-        const auto rIt = reactantCounts.find(m);
-        const auto pIt = productCounts.find(m);
-        const int rc = (rIt != reactantCounts.end()) ? rIt->second : 0;
-        const int pc = (pIt != productCounts.end()) ? pIt->second : 0;
+    while (rIt != rEnd || pIt != pEnd) {
+        const std::string* molPtr = nullptr;
+        int rc = 0;
+        int pc = 0;
+        if (pIt == pEnd || (rIt != rEnd && rIt->first < pIt->first)) {
+            molPtr = &rIt->first;
+            rc = rIt->second;
+            ++rIt;
+        } else if (rIt == rEnd || pIt->first < rIt->first) {
+            molPtr = &pIt->first;
+            pc = pIt->second;
+            ++pIt;
+        } else {
+            molPtr = &rIt->first;
+            rc = rIt->second;
+            pc = pIt->second;
+            ++rIt;
+            ++pIt;
+        }
         if (rc != pc) {
             const int delta = pc - rc;
-            outDeltas[m] = delta;
-            std::ostringstream ds;
-            ds << m << ": " << rc << " -> " << pc << " (" << (delta > 0 ? "+" : "") << delta << ")";
-            diffs.push_back(ds.str());
+            outDeltas.emplace(*molPtr, delta);
+            if (hasDiff) outDescription.append(", ", 2);
+            hasDiff = true;
+            outDescription.append(*molPtr);
+            outDescription.append(": ", 2);
+            io::detail::appendInt(outDescription, rc);
+            outDescription.append(" -> ", 4);
+            io::detail::appendInt(outDescription, pc);
+            outDescription.append(" (", 2);
+            if (delta > 0) outDescription.push_back('+');
+            io::detail::appendInt(outDescription, delta);
+            outDescription.push_back(')');
         }
     }
-    for (std::size_t i = 0; i < diffs.size(); ++i) {
-        if (i > 0) outDescription += ", ";
-        outDescription += diffs[i];
-    }
-    return !diffs.empty();
+    return hasDiff;
 }
 
 std::string cleanRuleDisplayName(const ast::ReactionRule& rule, std::size_t idx) {
@@ -247,13 +273,16 @@ StaticValidationReport StaticValidator::validate(
                 });
             } else if (options.checkParameterMagnitudes && val != 0.0 &&
                        (std::abs(val) >= 1e6 || std::abs(val) <= 1e-6)) {
-                std::ostringstream msg;
-                msg << "Parameter '" << name << "' has an unusual magnitude (" << val << ").";
+                char numBuf[32];
+                const int n = std::snprintf(numBuf, sizeof(numBuf), "%.6g", val);
+                std::string msg = "Parameter '" + name + "' has an unusual magnitude (";
+                if (n > 0) msg.append(numBuf, static_cast<std::size_t>(n));
+                msg.append(").");
                 pushDiag(report, {
                     "warning",
                     "UNUSUAL_PARAMETER_MAGNITUDE",
                     "validate",
-                    msg.str(),
+                    std::move(msg),
                     "Verify units and scaling for numerical stability.",
                     name
                 });
@@ -366,6 +395,28 @@ StaticValidationReport StaticValidator::validate(
     }
 
     // 6. Reaction rules: pattern checks + AST-backed mass-balance check
+    auto checkSpeciesGraphPattern = [&](const ast::SpeciesGraph& sg, const std::string& entity) {
+        const auto& nodes = sg.getGraph().node_vector();
+        if (nodes.empty()) {
+            checkPattern(sg.toString(), entity);
+            return;
+        }
+        // PatternGraph::get_BNG2_string() never emits '@' compartments and emits
+        // numeric '!N' bond indices exactly twice for degree-2 bound link nodes.
+        // Only materialize the string if a malformed hyper-bond (in_degree > 2) exists.
+        if (options.checkDanglingBonds) {
+            for (const BNGcore::Node* node : nodes) {
+                if (node != nullptr && bng::identity::isBondNode(*node) &&
+                    !node->get_state().is_wildcard() &&
+                    node->get_state() == BNGcore::BOUND_STATE &&
+                    node->in_degree() > 2) {
+                    checkPattern(sg.toString(), entity);
+                    return;
+                }
+            }
+        }
+    };
+
     for (std::size_t idx = 0; idx < model.getReactionRules().size(); ++idx) {
         const auto& rule = model.getReactionRules()[idx];
         const std::string rname = cleanRuleDisplayName(rule, idx);
@@ -373,14 +424,12 @@ StaticValidationReport StaticValidator::validate(
         std::map<std::string, int> reactantCounts;
         std::map<std::string, int> productCounts;
         for (const auto& rp : rule.getReactantPatterns()) {
-            const std::string rpStr = rp.toString();
-            checkPattern(rpStr, rname);
+            checkSpeciesGraphPattern(rp, rname);
             checkCompartmentName(rp.getCompartment(), rname);
             accumulateStoichiometry(rp, reactantCounts);
         }
         for (const auto& pp : rule.getProductPatterns()) {
-            const std::string ppStr = pp.toString();
-            checkPattern(ppStr, rname);
+            checkSpeciesGraphPattern(pp, rname);
             checkCompartmentName(pp.getCompartment(), rname);
             accumulateStoichiometry(pp, productCounts);
         }

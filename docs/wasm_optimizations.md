@@ -679,3 +679,70 @@ Initial linear memory unchanged (4 MiB); the widened ATN vectors (152 KB) are he
 - `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
 - Byte-for-byte SHA-256 output parity verified (**27/27 exact matches**) against baseline `472d2528` across `session_open` (with overrides), `session_update`, `session_parameter_scan`, all 10 finite graph exports (`contactmap`/`regulatory`/`rinf`/`reaction_network`/`process` × JSON/GML), `net`, all 8 `bngl_to_export` formats, `sbml_to_bngl`, and `analyze` (`conservation_laws`, `crnt`, `mass_balance`, `network_metrics`).
 - Native Release `cmake --build` + `ctest --output-on-failure`: **1054/1054 tests passed (0 failures)**, including all `host::`, graph writer, analysis, and atomizer C++ tests.
+
+---
+
+## 2026-12-29 — Daily WASM Optimization Pass (`perf/daily-wasm-2026-12-29`)
+
+- **Base**: `origin/perf/daily-wasm-2026-12-28` (`3effbbae`, PR #52)
+- **Toolchain**: `emcc 6.0.10-git`, `node v26.10.0`, `Ninja`, `Release` + `-Oz -flto -fwasm-exceptions` (`-DBNG3_WASM_ENABLE_CLOSURE=OFF` locally because Closure Compiler requires a JVM/native binary; `.wasm` comparisons are unaffected).
+
+### Profiling Findings
+1. **ANTLR4 Construction Overhead on Simple Expressions in `parseExpressionImpl`**: V8 `--cpu-prof` on `--profiling-funcs` builds showed `parseExpressionImpl` accounting for **10.3%** of `analyze(crnt)` and `ATNConfigSet::add` consuming **6.6% self** in `session_parameter_scan` (2D) and **7.1% self** in `analyze(flux)`: `parseExpressionImpl` only fast-pathed plain unsigned numbers, so every bare identifier (`kf_0`, `kp`), signed number, or simple arithmetic rate expression (`0.5*kp`, `k1/V`) ran 5 string normalization passes and constructed a full ANTLR4 lexer/parser/token stream.
+2. **Atomizer XML Attribute Double-Scans, Unnecessary `XmlNsScope` Copies, Unguarded `convert_math_expression` Passes, and 5-Pass Full-Model Warning Scan**: V8 `--cpu-prof` on `sbml_to_bngl` (30-rule) showed `SBMLParser::parse` (**20.7%**, incl. `attribute_opt` **4.2%** / **2.7% self** and `XmlNsScope::push_element` **0.8%**), `convert_math_expression` (**6.9%**), `contains_call_literal` (**3.4%** / **2.7% self**), and `elemental_species` (**2.7%**) dominating remaining hot spots:
+   - `attribute_opt` walked every TinyXML element's attribute linked list twice on every absent attribute (80%+ of calls), and `children()`/`first_child()`/`resolve_ns_scope()` copied `XmlNsScope`'s prefix map even for elements with no `xmlns` attributes.
+   - `convert_math_expression` ran ~48 `nested(...)` function-lowering scans, `min`/`max` call-prefix scans, and a full string-copying `0()` loop even when `'('` was absent, and called libc `std::tolower` per character in `contains_ci`.
+   - `generate_bngl` scanned the entire generated BNGL text 5 separate times via `contains_call_literal` (calling `std::tolower` per byte) to check for `gcd`/`lcm`/`rint`/`delay`/`rateOf`.
+   - `elemental_species` invoked `read_from_string` on every species name even when `'('` was absent (guaranteeing no components or `M_...(...)` pattern).
+3. **Redundant `PatternGraph::toString()` & `std::ostringstream` Formatting in Validators, `BnglWriter`, and `CrntAnalyzer`**: V8 `--cpu-prof` on `session_validate` (by handle, 30-rule) showed `buildBNG2String` + `Node::append_BNG2_string` (**15.3%**) and `std::ostream::operator<<(int)` / `num_put::do_put` (**6.1%**) dominating: both `SymbolLiveness::analyze` and `StaticValidator::validate` materialized `rp.toString()` / `pp.toString()` for every reaction rule pattern just to inspect molecule names/bonds, `StaticValidator::compareMoleculeCounts` constructed `std::ostringstream` per differing molecule and a temporary `std::set`, and `BnglWriter::formatNumber` / `CrntResult::toJSON` / `internComplex` used `std::ostringstream`.
+
+### Optimizations Implemented
+1. **`perf(wasm,parser): fast-path pure arithmetic and identifier expressions in parseExpressionImpl`** (`cpp/parser/BNGAstVisitor.cpp`)
+   - Added `tryFastParseArithmeticExpression`, a bounded recursive-descent fast path for pure arithmetic expressions over numbers (`std::from_chars`), plain non-keyword identifiers (validated against `tokenizesAsPlainString` and `kKeywordIdentPrefix`, not followed by `(`), parentheses, unary `+`/`-`, and binary `+`/`-`/`*`/`/` (excluding `**`), falling back cleanly to the exact ANTLR4 pipeline on any other construct, keyword, or numeric overflow.
+2. **`perf(wasm,atomizer): single-pass attribute_opt, fast-reject convert_math_expression, single-pass warning scan, and elemental_species guard`** (`cpp/atomizer/xml_dom.cpp`, `cpp/atomizer/writer_math.cpp`, `cpp/atomizer/writer.cpp`, `cpp/atomizer/core.cpp`)
+   - Converted unprefixed `attribute_opt` to a single pass, skipped `XmlNsScope` copies in `children()`/`first_child()` when no `xmlns` attribute is present, and mutated `XmlNsScope` in-place in `resolve_ns_scope()`.
+   - Fast-exited pure numeric literals in `convert_math_expression`, gated all ~48 `nested(...)` passes and `min`/`max` call-prefix rewrites on `'('` presence, made the `0()` pass zero-allocation when absent, and replaced libc `std::tolower` with inline ASCII folding in `contains_ci`.
+   - Rewrote `contains_call_literal` to jump between `'('` positions via `std::string_view::find('(')` with inline ASCII folding, and replaced `generate_bngl`'s 5 full-model scans with a single `'('`-jumping pass over `model_text`.
+   - Skipped `read_from_string` in `elemental_species` when `name_without_comp` contains no `'('`.
+3. **`perf(wasm,compile,io,analysis): direct graph walks in SymbolLiveness/StaticValidator and zero-ostringstream BnglWriter/CrntAnalyzer`** (`cpp/compile/SymbolLiveness.cpp`, `cpp/compile/StaticValidator.cpp`, `cpp/io/BnglWriter.cpp`, `cpp/analysis/CrntAnalyzer.cpp`)
+   - Walked `SpeciesGraph::getGraph().node_vector()` directly in `SymbolLiveness::analyze`, `StaticValidator::validate`, and `StaticValidator::accumulateStoichiometry` (preserving exact `toString()` fallbacks for empty-node raw strings or malformed hyper-bonds).
+   - Replaced `std::set` + `std::ostringstream` in `StaticValidator::compareMoleculeCounts` with a zero-allocation sorted two-pointer merge + `io::detail::appendInt`, and removed `std::ostringstream` from `StaticValidator::validate`, `BnglWriter::formatNumber`, `CrntAnalyzer` complex labeling, and `CrntResult::toJSON()`.
+
+### Measured Results (Baseline `3effbbae` vs. Candidate `perf/daily-wasm-2026-12-29`)
+
+#### Binary & JS Glue Sizes
+| Module | Artifact | Baseline Raw | Candidate Raw | Delta Raw | Baseline Gzip-9 | Candidate Gzip-9 | Delta Gzip-9 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bng3_finite` | `.wasm` | 2,408,263 B | 2,410,398 B | +0.09% (+2,135 B) | 915,166 B | 915,757 B | +0.06% (+591 B) |
+| `bng3_finite` | `.mjs` | 14,661 B | 14,661 B | 0.00% | 5,033 B | 5,033 B | 0.00% |
+| `bng3_nf` | `.wasm` | 1,975,498 B | 1,977,428 B | +0.10% (+1,930 B) | 758,904 B | 759,895 B | +0.13% (+991 B) |
+| `bng3_nf` | `.mjs` | 14,347 B | 14,347 B | 0.00% | 4,955 B | 4,955 B | 0.00% |
+| `bng3_interchange` | `.wasm` | 4,764,259 B | 4,767,627 B | +0.07% (+3,368 B) | 1,826,692 B | 1,828,388 B | +0.09% (+1,696 B) |
+| `bng3_interchange` | `.mjs` | 14,342 B | 14,342 B | 0.00% | 4,957 B | 4,957 B | 0.00% |
+| **Total WASM** | **3 `.wasm`** | **9,148,020 B** | **9,155,453 B** | **+0.08%** (+7,433 B) | **3,500,762 B** | **3,504,040 B** | **+0.09%** (+3,278 B) |
+
+#### Interleaved Node.js Cold-Init Timings (11 alternating subprocess pairs, median)
+| Module | Cold Init (import + init + open/close) | Delta |
+| --- | ---: | ---: |
+| `bng3_finite` | 4.789 ms → 4.859 ms | +1.5% (noise) |
+| `bng3_nf` | 4.216 ms → 4.154 ms | -1.5% (noise) |
+| `bng3_interchange` | 7.297 ms → 7.322 ms | +0.3% (noise) |
+
+#### Interleaved Node.js Steady-State Host ABI Timings (11 alternating pairs with per-workload TurboFan warmup, median)
+| Workload | Baseline | Candidate | Delta | Pair Wins |
+| --- | ---: | ---: | ---: | ---: |
+| `bng3_finite` `session_validate` (handle, 30-rule) × 20 | 3.406 ms | 2.386 ms | **-29.9%** | 11/11 |
+| `bng3_interchange` `analyze(flux, 30-rule)` × 10 | 45.734 ms | 37.981 ms | **-17.0%** | 11/11 |
+| `bng3_finite` `session_parameter_scan` (2D 4×4 CVODE, small) × 5 | 28.856 ms | 24.696 ms | **-14.4%** | 10/11 |
+| `bng3_interchange` `analyze(stiffness, small)` × 10 | 3.700 ms | 3.237 ms | **-12.5%** | 11/11 |
+| `bng3_interchange` `analyze(crnt, 30-rule)` × 10 | 32.417 ms | 29.058 ms | **-10.4%** | 11/11 |
+| `bng3_interchange` `analyze(lna time-course, small)` × 10 | 7.699 ms | 6.928 ms | **-10.0%** | 11/11 |
+| `bng3_interchange` `sbml_to_bngl` (30-rule) × 15 | 80.280 ms | 74.236 ms | **-7.5%** | 11/11 |
+| `bng3_interchange` `sbml_to_bngl` (small) × 25 | 7.891 ms | 7.661 ms | **-2.9%** | 8/11 |
+| `bng3_interchange` `analyze(mass_balance, 30-rule)` × 15 | 17.880 ms | 17.433 ms | **-2.5%** | 10/11 |
+| untouched controls (`hello`, `nf_run`, `bngl_to_export`, isolated `session_export_text(net)` +0.50%, isolated `regulatory` +0.90%) | — | — | within noise | — |
+
+### Verification
+- `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
+- Byte-for-byte SHA-256 output parity verified (**36/36 exact matches**, excluding `bng3_commit`) against baseline `3effbbae` across `bng3_finite`, `bng3_nf`, and `bng3_interchange` workloads.
+- Native Release `cmake --build` + `ctest --output-on-failure`: **1054/1054 tests passed (0 failures)**, including all `host::`, parser, validator, writer, analysis, and atomizer C++ tests.

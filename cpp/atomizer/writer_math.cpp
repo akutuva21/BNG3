@@ -2900,22 +2900,44 @@ std::string convert_math_expression(std::string_view expression,
         }
     }
 
+    // Fast-exit pure numeric literals with no letters, '(', '--', or placeholders.
+    if (placeholders.empty()) {
+        bool has_alpha_or_special = false;
+        for (std::size_t i = 0; i < result.size(); ++i) {
+            const unsigned char c = static_cast<unsigned char>(result[i]);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
+                c == '(' || (c == '-' && i + 1 < result.size() && result[i + 1] == '-')) {
+                has_alpha_or_special = true;
+                break;
+            }
+        }
+        if (!has_alpha_or_special) {
+            return result;
+        }
+    }
+
     // Skip copies for functions absent from the text (replace_nested_function
-    // returns its input unchanged when `function` is not a substring).
+    // returns its input unchanged when `function` is not a substring or '(' is absent).
     auto nested = [&result](std::string_view function, auto&& replacer) {
         if (!function.empty() && result.find(function) != std::string::npos) {
             result = replace_nested_function(result, function, replacer);
         }
     };
-    // Case-insensitive substring presence; absence makes the case-insensitive
-    // word/call replacements below no-ops.
-    auto contains_ci = [&result](std::string_view word) noexcept {
+    // Fast ASCII case-insensitive substring presence; absence makes the
+    // case-insensitive word/call replacements below no-ops.
+    auto ascii_lo = [](unsigned char c) noexcept -> unsigned char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c | 0x20) : c;
+    };
+    auto contains_ci = [&result, &ascii_lo](std::string_view word) noexcept {
         if (word.empty() || result.size() < word.size()) return false;
-        for (std::size_t i = 0; i + word.size() <= result.size(); ++i) {
-            std::size_t k = 0;
+        const unsigned char first = ascii_lo(static_cast<unsigned char>(word[0]));
+        const std::size_t limit = result.size() - word.size();
+        for (std::size_t i = 0; i <= limit; ++i) {
+            if (ascii_lo(static_cast<unsigned char>(result[i])) != first) continue;
+            std::size_t k = 1;
             while (k < word.size() &&
-                   std::tolower(static_cast<unsigned char>(result[i + k])) ==
-                       std::tolower(static_cast<unsigned char>(word[k]))) {
+                   ascii_lo(static_cast<unsigned char>(result[i + k])) ==
+                       ascii_lo(static_cast<unsigned char>(word[k]))) {
                 ++k;
             }
             if (k == word.size()) return true;
@@ -2923,130 +2945,135 @@ std::string convert_math_expression(std::string_view expression,
         return false;
     };
 
-    // Same order as MathBuiltin::lowering_names() without building the vector.
-    for (const auto& builtin : math_builtins()) {
-        if (!builtin.lower) continue;
-        nested(builtin.name, builtin.lower);
-        for (const auto& name : builtin.mathml_names) {
-            if (name != builtin.name) nested(name, builtin.lower);
+    const bool has_lparen_initial = result.find('(') != std::string::npos;
+    if (has_lparen_initial) {
+        // Same order as MathBuiltin::lowering_names() without building the vector.
+        for (const auto& builtin : math_builtins()) {
+            if (!builtin.lower) continue;
+            nested(builtin.name, builtin.lower);
+            for (const auto& name : builtin.mathml_names) {
+                if (name != builtin.name) nested(name, builtin.lower);
+            }
         }
-    }
 
-    auto make_nary_op = [](std::string_view fn_name, std::string_view op_str) {
-        return [fn_name = std::string(fn_name), op_str = std::string(op_str)](
-                   const std::vector<std::string>& args) -> std::string {
+        auto make_nary_op = [](std::string_view fn_name, std::string_view op_str) {
+            return [fn_name = std::string(fn_name), op_str = std::string(op_str)](
+                       const std::vector<std::string>& args) -> std::string {
+                if (args.size() >= 2) {
+                    std::string out = "(";
+                    for (std::size_t i = 0; i < args.size(); ++i) {
+                        if (i > 0) out += " " + op_str + " ";
+                        out += "(" + args[i] + ")";
+                    }
+                    out.push_back(')');
+                    return out;
+                }
+                if (args.size() == 1) {
+                    return args[0];
+                }
+                return (fn_name == "multiply" || fn_name == "times" || fn_name == "divide")
+                    ? "1"
+                    : "0";
+            };
+        };
+
+        nested("multiply", make_nary_op("multiply", "*"));
+        nested("times", make_nary_op("times", "*"));
+        nested("add", make_nary_op("add", "+"));
+        nested("plus", make_nary_op("plus", "+"));
+        nested("divide", make_nary_op("divide", "/"));
+
+        auto subtract_replacer = [](const std::vector<std::string>& args) -> std::string {
+            if (args.size() == 1) {
+                return "(-(" + args[0] + "))";
+            }
             if (args.size() >= 2) {
                 std::string out = "(";
                 for (std::size_t i = 0; i < args.size(); ++i) {
-                    if (i > 0) out += " " + op_str + " ";
+                    if (i > 0) out += " - ";
                     out += "(" + args[i] + ")";
                 }
                 out.push_back(')');
                 return out;
             }
-            if (args.size() == 1) {
-                return args[0];
-            }
-            return (fn_name == "multiply" || fn_name == "times" || fn_name == "divide")
-                ? "1"
-                : "0";
+            return "0";
         };
-    };
+        nested("subtract", subtract_replacer);
+        nested("minus", subtract_replacer);
 
-    nested("multiply", make_nary_op("multiply", "*"));
-    nested("times", make_nary_op("times", "*"));
-    nested("add", make_nary_op("add", "+"));
-    nested("plus", make_nary_op("plus", "+"));
-    nested("divide", make_nary_op("divide", "/"));
-
-    auto subtract_replacer = [](const std::vector<std::string>& args) -> std::string {
-        if (args.size() == 1) {
-            return "(-(" + args[0] + "))";
+        struct OpPair {
+            const char* fn;
+            const char* op;
+        };
+        static constexpr OpPair kRelOps[] = {
+            {"gt", ">"}, {"lt", "<"}, {"geq", ">="}, {"leq", "<="}, {"eq", "=="}, {"neq", "!="},
+        };
+        for (const auto& r : kRelOps) {
+            nested(r.fn, [op = r.op](const std::vector<std::string>& args) {
+                    return relation_expression(args, op);
+                });
         }
-        if (args.size() >= 2) {
-            std::string out = "(";
-            for (std::size_t i = 0; i < args.size(); ++i) {
-                if (i > 0) out += " - ";
-                out += "(" + args[i] + ")";
+
+        for (const auto& r : std::array<OpPair, 2>{{{"and", "&&"}, {"or", "||"}}}) {
+            nested(r.fn, [fn = std::string(r.fn), op = std::string(r.op)](
+                                  const std::vector<std::string>& args) -> std::string {
+                    if (args.size() >= 2) {
+                        return "(" + join_strings(args, " " + op + " ") + ")";
+                    }
+                    if (args.size() == 1) {
+                        return args[0];
+                    }
+                    return fn == "and" ? "1" : "0";
+                });
+        }
+
+        nested("xor", [](const std::vector<std::string>& args) {
+            if (args.size() == 1) return args[0];
+            if (args.empty()) return std::string("0");
+            if (args.size() < 2) return "xor(" + join_strings(args, ", ") + ")";
+            std::string value = "(" + args[0] + ")";
+            for (std::size_t i = 1; i < args.size(); ++i) {
+                std::string other = "(" + args[i] + ")";
+                value = "((" + value + " || " + other + ") && !(" + value + " && " + other + "))";
             }
-            out.push_back(')');
-            return out;
-        }
-        return "0";
-    };
-    nested("subtract", subtract_replacer);
-    nested("minus", subtract_replacer);
+            return value;
+        });
 
-    struct OpPair {
-        const char* fn;
-        const char* op;
-    };
-    static constexpr OpPair kRelOps[] = {
-        {"gt", ">"}, {"lt", "<"}, {"geq", ">="}, {"leq", "<="}, {"eq", "=="}, {"neq", "!="},
-    };
-    for (const auto& r : kRelOps) {
-        nested(r.fn, [op = r.op](const std::vector<std::string>& args) {
-                return relation_expression(args, op);
-            });
+        nested("not", [](const std::vector<std::string>& args) {
+            if (args.size() == 1) return "(!" + args[0] + ")";
+            return "not(" + join_strings(args, ", ") + ")";
+        });
+
+        nested("piecewise", piecewise_expression);
+
+        nested("Sat", [](const std::vector<std::string>& args) {
+            if (args.size() == 3) {
+                return "((" + args[0] + ") * Sat(" + args[2] + ", " + args[1] + "))";
+            }
+            return "Sat(" + join_strings(args, ", ") + ")";
+        });
+        nested("MM", [](const std::vector<std::string>& args) {
+            if (args.size() == 3) {
+                return "((" + args[0] + ") * MM(" + args[2] + ", " + args[1] + "))";
+            }
+            return "MM(" + join_strings(args, ", ") + ")";
+        });
+        nested("Hill", [](const std::vector<std::string>& args) {
+            if (args.size() == 4) {
+                return "((" + args[0] + ") * (" + args[2] + ")^(" + args[3] + ") / ((" +
+                       args[1] + ")^(" + args[3] + ") + (" + args[2] + ")^(" + args[3] + ")))";
+            }
+            return "Hill(" + join_strings(args, ", ") + ")";
+        });
     }
-
-    for (const auto& r : std::array<OpPair, 2>{{{"and", "&&"}, {"or", "||"}}}) {
-        nested(r.fn, [fn = std::string(r.fn), op = std::string(r.op)](
-                              const std::vector<std::string>& args) -> std::string {
-                if (args.size() >= 2) {
-                    return "(" + join_strings(args, " " + op + " ") + ")";
-                }
-                if (args.size() == 1) {
-                    return args[0];
-                }
-                return fn == "and" ? "1" : "0";
-            });
-    }
-
-    nested("xor", [](const std::vector<std::string>& args) {
-        if (args.size() == 1) return args[0];
-        if (args.empty()) return std::string("0");
-        if (args.size() < 2) return "xor(" + join_strings(args, ", ") + ")";
-        std::string value = "(" + args[0] + ")";
-        for (std::size_t i = 1; i < args.size(); ++i) {
-            std::string other = "(" + args[i] + ")";
-            value = "((" + value + " || " + other + ") && !(" + value + " && " + other + "))";
-        }
-        return value;
-    });
-
-    nested("not", [](const std::vector<std::string>& args) {
-        if (args.size() == 1) return "(!" + args[0] + ")";
-        return "not(" + join_strings(args, ", ") + ")";
-    });
-
-    nested("piecewise", piecewise_expression);
-
-    nested("Sat", [](const std::vector<std::string>& args) {
-        if (args.size() == 3) {
-            return "((" + args[0] + ") * Sat(" + args[2] + ", " + args[1] + "))";
-        }
-        return "Sat(" + join_strings(args, ", ") + ")";
-    });
-    nested("MM", [](const std::vector<std::string>& args) {
-        if (args.size() == 3) {
-            return "((" + args[0] + ") * MM(" + args[2] + ", " + args[1] + "))";
-        }
-        return "MM(" + join_strings(args, ", ") + ")";
-    });
-    nested("Hill", [](const std::vector<std::string>& args) {
-        if (args.size() == 4) {
-            return "((" + args[0] + ") * (" + args[2] + ")^(" + args[3] + ") / ((" +
-                   args[1] + ")^(" + args[3] + ") + (" + args[2] + ")^(" + args[3] + ")))";
-        }
-        return "Hill(" + join_strings(args, ", ") + ")";
-    });
 
     if (result.find("pi") != std::string::npos) {
         result = replace_word_literal(result, "pi", "3.14159265358979", false);
     }
-    if (contains_ci("min")) result = replace_call_prefix(result, "min", "min(", true);
-    if (contains_ci("max")) result = replace_call_prefix(result, "max", "max(", true);
+    if (has_lparen_initial || result.find('(') != std::string::npos) {
+        if (contains_ci("min")) result = replace_call_prefix(result, "min", "min(", true);
+        if (contains_ci("max")) result = replace_call_prefix(result, "max", "max(", true);
+    }
     if (contains_ci("exponentiale")) {
         result = replace_word_literal(result, "exponentiale", "2.71828182845905", true);
     }
@@ -3059,25 +3086,29 @@ std::string convert_math_expression(std::string_view expression,
         result = replace_word_literal(result, "time", "time()", false, true);
     }
 
-    // Replace `(?<![A-Za-z0-9_])0\s*\(\s*\)` -> `0`
-    {
+    // Replace `(?<![A-Za-z0-9_])0\s*\(\s*\)` -> `0` (zero-copy when absent)
+    if (result.find('(') != std::string::npos && result.find('0') != std::string::npos) {
         std::string out;
-        out.reserve(result.size());
+        std::size_t cursor = 0;
         std::size_t i = 0;
         while (i < result.size()) {
-            bool prev_ok = (i == 0) || !is_word_char(result[i - 1]);
-            if (prev_ok && result[i] == '0') {
+            if (result[i] == '0' && (i == 0 || !is_word_char(result[i - 1]))) {
                 std::size_t end = match_empty_parens_call(result, i + 1);
                 if (end != std::string_view::npos) {
+                    if (out.empty()) out.reserve(result.size());
+                    out.append(result, cursor, i - cursor);
                     out.push_back('0');
                     i = end;
+                    cursor = i;
                     continue;
                 }
             }
-            out.push_back(result[i]);
             ++i;
         }
-        result = std::move(out);
+        if (!out.empty()) {
+            out.append(result, cursor, result.size() - cursor);
+            result = std::move(out);
+        }
     }
 
     if (result.find("--") != std::string::npos) {

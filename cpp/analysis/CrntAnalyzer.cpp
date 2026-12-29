@@ -100,12 +100,12 @@ CrntResult CrntAnalyzer::analyze(
     }
     if (!reasons.empty()) {
         res.eligibleForDynamicalTheorem = false;
-        std::ostringstream oss;
+        std::string joined;
         for (std::size_t i = 0; i < reasons.size(); ++i) {
-            if (i > 0) oss << "; ";
-            oss << reasons[i];
+            if (i > 0) joined.append("; ", 2);
+            joined.append(reasons[i]);
         }
-        res.ineligibilityReason = oss.str();
+        res.ineligibilityReason = std::move(joined);
     }
 
     // Dynamic species mapping
@@ -137,15 +137,19 @@ CrntResult CrntAnalyzer::analyze(
         if (stoich.empty()) {
             cx.label = "0";
         } else {
-            std::ostringstream lbl;
+            std::string lbl;
+            lbl.reserve(stoich.size() * 16);
             bool first = true;
             for (const auto& [spIdx, mult] : stoich) {
-                if (!first) lbl << " + ";
+                if (!first) lbl.append(" + ", 3);
                 first = false;
-                if (mult > 1) lbl << mult << "*";
-                lbl << network.species.get(spIdx).canonicalName();
+                if (mult > 1) {
+                    io::detail::appendInt(lbl, mult);
+                    lbl.push_back('*');
+                }
+                lbl.append(network.species.get(spIdx).canonicalName());
             }
-            cx.label = lbl.str();
+            cx.label = std::move(lbl);
         }
         complexMap.emplace(std::move(stoich), idx);
         res.complexes.push_back(std::move(cx));
@@ -373,25 +377,40 @@ CrntResult CrntAnalyzer::analyze(
 }
 
 std::string CrntResult::toJSON() const {
-    std::ostringstream oss;
-    oss << "{\n";
-    oss << "  \"eligibleForDynamicalTheorem\": " << (eligibleForDynamicalTheorem ? "true" : "false") << ",\n";
-    oss << "  \"ineligibilityReason\": \"" << io::escapeJsonString(ineligibilityReason) << "\",\n";
-    oss << "  \"includeConstantSpecies\": " << (includeConstantSpecies ? "true" : "false") << ",\n";
-    oss << "  \"numDynamicSpecies\": " << numDynamicSpecies << ",\n";
-    oss << "  \"numComplexes\": " << numComplexes << ",\n";
-    oss << "  \"numLinkageClasses\": " << numLinkageClasses << ",\n";
-    oss << "  \"numStrongLinkageClasses\": " << numStrongLinkageClasses << ",\n";
-    oss << "  \"numTerminalStrongLinkageClasses\": " << numTerminalStrongLinkageClasses << ",\n";
-    oss << "  \"stoichRank\": " << stoichRank << ",\n";
-    oss << "  \"deficiency\": " << deficiency << ",\n";
-    oss << "  \"isWeaklyReversible\": " << (isWeaklyReversible ? "true" : "false") << ",\n";
-    oss << "  \"isReversible\": " << (isReversible ? "true" : "false") << ",\n";
-    oss << "  \"deficiencyZeroVerdict\": \"" << io::escapeJsonString(deficiencyZeroVerdict) << "\",\n";
-    oss << "  \"deficiencyOneVerdict\": \"" << io::escapeJsonString(deficiencyOneVerdict) << "\",\n";
-    oss << "  \"numConservationLaws\": " << conservationLaws.rows << "\n";
-    oss << "}\n";
-    return oss.str();
+    std::string out;
+    out.reserve(512);
+    out.append("{\n  \"eligibleForDynamicalTheorem\": ");
+    out.append(eligibleForDynamicalTheorem ? "true" : "false");
+    out.append(",\n  \"ineligibilityReason\": \"");
+    io::detail::appendJsonEscaped(out, ineligibilityReason);
+    out.append("\",\n  \"includeConstantSpecies\": ");
+    out.append(includeConstantSpecies ? "true" : "false");
+    out.append(",\n  \"numDynamicSpecies\": ");
+    io::detail::appendInt(out, numDynamicSpecies);
+    out.append(",\n  \"numComplexes\": ");
+    io::detail::appendInt(out, numComplexes);
+    out.append(",\n  \"numLinkageClasses\": ");
+    io::detail::appendInt(out, numLinkageClasses);
+    out.append(",\n  \"numStrongLinkageClasses\": ");
+    io::detail::appendInt(out, numStrongLinkageClasses);
+    out.append(",\n  \"numTerminalStrongLinkageClasses\": ");
+    io::detail::appendInt(out, numTerminalStrongLinkageClasses);
+    out.append(",\n  \"stoichRank\": ");
+    io::detail::appendInt(out, stoichRank);
+    out.append(",\n  \"deficiency\": ");
+    io::detail::appendInt(out, deficiency);
+    out.append(",\n  \"isWeaklyReversible\": ");
+    out.append(isWeaklyReversible ? "true" : "false");
+    out.append(",\n  \"isReversible\": ");
+    out.append(isReversible ? "true" : "false");
+    out.append(",\n  \"deficiencyZeroVerdict\": \"");
+    io::detail::appendJsonEscaped(out, deficiencyZeroVerdict);
+    out.append("\",\n  \"deficiencyOneVerdict\": \"");
+    io::detail::appendJsonEscaped(out, deficiencyOneVerdict);
+    out.append("\",\n  \"numConservationLaws\": ");
+    io::detail::appendInt(out, conservationLaws.rows);
+    out.append("\n}\n");
+    return out;
 }
 
 ConservationLawsResult CrntAnalyzer::analyzeConservationLaws(

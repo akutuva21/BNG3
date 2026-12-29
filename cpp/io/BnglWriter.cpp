@@ -1,6 +1,7 @@
 #include "BnglWriter.hpp"
 #include "engine/NetworkGenerator.hpp"
 
+#include <cstdio>
 #include <sstream>
 #include <iomanip>
 #include <cctype>
@@ -296,9 +297,9 @@ std::string BnglWriter::formatNumber(double value) {
     if (!std::isfinite(value)) return "0";
     if (value == 0.0) return "0";
 
-    std::ostringstream oss;
-    oss << std::setprecision(17) << value;
-    return oss.str();
+    char buf[32];
+    const int n = std::snprintf(buf, sizeof(buf), "%.17g", value);
+    return n > 0 ? std::string(buf, static_cast<std::size_t>(n)) : std::string("0");
 }
 
 std::string BnglWriter::write(const ast::Model& model, const engine::GeneratedNetwork* network) {

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -5152,9 +5153,157 @@ ast::Action buildActionFromArgs(const std::string& name, BNGParser::Action_argsC
     return action;
 }
 
+std::optional<ast::Expression> tryFastParseArithmeticExpression(
+    std::string_view text) {
+    struct FastExprParser {
+        std::string_view s;
+        std::size_t pos = 0;
+        std::size_t opCount = 0;
+
+        void skipWs() noexcept {
+            while (pos < s.size()) {
+                const char c = s[pos];
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                    ++pos;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        std::optional<ast::Expression> parseAdditive(int depth) {
+            auto lhs = parseMultiplicative(depth);
+            if (!lhs) return std::nullopt;
+            while (true) {
+                skipWs();
+                if (pos >= s.size()) break;
+                const char op = s[pos];
+                if (op != '+' && op != '-') break;
+                if (++opCount > 128) return std::nullopt;
+                ++pos;
+                auto rhs = parseMultiplicative(depth);
+                if (!rhs) return std::nullopt;
+                lhs = ast::Expression::binary(
+                    op == '+' ? "+" : "-", std::move(*lhs), std::move(*rhs));
+            }
+            return lhs;
+        }
+
+        std::optional<ast::Expression> parseMultiplicative(int depth) {
+            auto lhs = parseUnary(depth);
+            if (!lhs) return std::nullopt;
+            while (true) {
+                skipWs();
+                if (pos >= s.size()) break;
+                const char op = s[pos];
+                if (op == '*') {
+                    if (pos + 1 < s.size() && s[pos + 1] == '*') {
+                        return std::nullopt;
+                    }
+                } else if (op != '/') {
+                    break;
+                }
+                if (++opCount > 128) return std::nullopt;
+                ++pos;
+                auto rhs = parseUnary(depth);
+                if (!rhs) return std::nullopt;
+                lhs = ast::Expression::binary(
+                    op == '*' ? "*" : "/", std::move(*lhs), std::move(*rhs));
+            }
+            return lhs;
+        }
+
+        std::optional<ast::Expression> parseUnary(int depth) {
+            skipWs();
+            if (pos >= s.size()) return std::nullopt;
+            const char ch = s[pos];
+            if (ch == '+' || ch == '-') {
+                ++pos;
+                auto inner = parsePrimary(depth);
+                if (!inner) return std::nullopt;
+                return ast::Expression::unary(
+                    ch == '+' ? "+" : "-", std::move(*inner));
+            }
+            return parsePrimary(depth);
+        }
+
+        std::optional<ast::Expression> parsePrimary(int depth) {
+            skipWs();
+            if (pos >= s.size()) return std::nullopt;
+            const char ch = s[pos];
+            if (ch == '(') {
+                if (depth >= 64) return std::nullopt;
+                ++pos;
+                auto inner = parseAdditive(depth + 1);
+                if (!inner) return std::nullopt;
+                skipWs();
+                if (pos >= s.size() || s[pos] != ')') return std::nullopt;
+                ++pos;
+                return inner;
+            }
+            if (ch >= '0' && ch <= '9') {
+                const std::size_t start = pos;
+                while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+                if (pos < s.size() && s[pos] == '.') {
+                    ++pos;
+                    const std::size_t fracStart = pos;
+                    while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+                    if (pos == fracStart) return std::nullopt;
+                }
+                if (pos < s.size() && (s[pos] == 'e' || s[pos] == 'E')) {
+                    ++pos;
+                    if (pos < s.size() && (s[pos] == '+' || s[pos] == '-')) ++pos;
+                    const std::size_t expStart = pos;
+                    while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+                    if (pos == expStart) return std::nullopt;
+                }
+                if (pos < s.size() && (isIdentChar(s[pos]) || s[pos] == '.')) {
+                    return std::nullopt;
+                }
+                const char* begin = s.data() + start;
+                const char* end = s.data() + pos;
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+                double val = 0.0;
+                const auto [ptr, ec] = std::from_chars(begin, end, val);
+                if (ec == std::errc{} && ptr == end) {
+                    return ast::Expression::number(val);
+                }
+                return std::nullopt;
+#else
+                return ast::Expression::number(
+                    parseNumberLiteral(std::string(begin, end)));
+#endif
+            }
+            if (isIdentStart(ch)) {
+                const std::size_t start = pos;
+                ++pos;
+                while (pos < s.size() && isIdentChar(s[pos])) ++pos;
+                const std::string_view ident = s.substr(start, pos - start);
+                if (ident.rfind(kKeywordIdentPrefix, 0) == 0 ||
+                    !tokenizesAsPlainString(ident)) {
+                    return std::nullopt;
+                }
+                skipWs();
+                if (pos < s.size() && s[pos] == '(') {
+                    return std::nullopt;
+                }
+                return ast::Expression::identifier(std::string(ident));
+            }
+            return std::nullopt;
+        }
+    };
+
+    FastExprParser fp{text, 0, 0};
+    auto expr = fp.parseAdditive(0);
+    if (!expr) return std::nullopt;
+    fp.skipWs();
+    if (fp.pos != text.size()) return std::nullopt;
+    return expr;
+}
+
 ast::Expression parseExpressionImpl(const std::string& exprText) {
-    // Fast-path empty/whitespace-only expressions and plain non-negative numeric
-    // literals without constructing an ANTLR4 lexer/parser/token stream.
+    // Fast-path empty/whitespace-only expressions and pure arithmetic/identifier
+    // expressions without constructing an ANTLR4 lexer/parser/token stream.
     std::size_t trimStart = 0;
     while (trimStart < exprText.size() &&
            (exprText[trimStart] == ' ' || exprText[trimStart] == '\t' ||
@@ -5170,27 +5319,9 @@ ast::Expression parseExpressionImpl(const std::string& exprText) {
     if (trimStart == trimEnd) {
         throw std::runtime_error("Failed to parse expression: " + exprText);
     }
-    if (exprText[trimStart] >= '0' && exprText[trimStart] <= '9') {
-        std::size_t p = trimStart;
-        while (p < trimEnd && exprText[p] >= '0' && exprText[p] <= '9') ++p;
-        bool validNum = true;
-        if (p < trimEnd && exprText[p] == '.') {
-            ++p;
-            const std::size_t fracStart = p;
-            while (p < trimEnd && exprText[p] >= '0' && exprText[p] <= '9') ++p;
-            if (p == fracStart) validNum = false;
-        }
-        if (validNum && p < trimEnd && (exprText[p] == 'e' || exprText[p] == 'E')) {
-            ++p;
-            if (p < trimEnd && (exprText[p] == '+' || exprText[p] == '-')) ++p;
-            const std::size_t expStart = p;
-            while (p < trimEnd && exprText[p] >= '0' && exprText[p] <= '9') ++p;
-            if (p == expStart) validNum = false;
-        }
-        if (validNum && p == trimEnd) {
-            return ast::Expression::number(
-                parseNumberLiteral(exprText.substr(trimStart, trimEnd - trimStart)));
-        }
+    if (auto fast = tryFastParseArithmeticExpression(
+            std::string_view(exprText.data() + trimStart, trimEnd - trimStart))) {
+        return std::move(*fast);
     }
 
     const std::string normalizedExpr = spaceModuloInExpressionText(
