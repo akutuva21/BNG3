@@ -316,17 +316,39 @@ bool normalize_xml_encoding(std::string_view raw_xml,
     return true;
 }
 
-XmlNsScope XmlNsScope::push_element(const TiXmlElement* elem) const {
-    XmlNsScope next = *this;
-    if (elem == nullptr) return next;
+namespace {
+
+void apply_element_xmlns(const TiXmlElement* elem, XmlNsScope& scope) {
+    if (elem == nullptr) return;
     for (const TiXmlAttribute* attr = elem->FirstAttribute(); attr != nullptr; attr = attr->Next()) {
         const std::string& name = attr->NameTStr();
-        if (name == "xmlns") {
-            next.default_ns = attr->ValueStr();
-        } else if (name.size() > 6 && name.compare(0, 6, "xmlns:") == 0) {
-            next.prefixes[name.substr(6)] = attr->ValueStr();
+        if (name.size() >= 5 && name[0] == 'x' && name.compare(0, 5, "xmlns") == 0) {
+            if (name.size() == 5) {
+                scope.default_ns = attr->ValueStr();
+            } else if (name.size() > 6 && name[5] == ':') {
+                scope.prefixes[name.substr(6)] = attr->ValueStr();
+            }
         }
     }
+}
+
+bool element_has_xmlns_attr(const TiXmlElement* elem) noexcept {
+    if (elem == nullptr) return false;
+    for (const TiXmlAttribute* attr = elem->FirstAttribute(); attr != nullptr; attr = attr->Next()) {
+        const std::string& name = attr->NameTStr();
+        if (name.size() >= 5 && name[0] == 'x' && name.compare(0, 5, "xmlns") == 0 &&
+            (name.size() == 5 || (name.size() > 6 && name[5] == ':'))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+XmlNsScope XmlNsScope::push_element(const TiXmlElement* elem) const {
+    XmlNsScope next = *this;
+    apply_element_xmlns(elem, next);
     return next;
 }
 
@@ -393,7 +415,7 @@ XmlNsScope resolve_ns_scope(const TiXmlElement* elem) {
     }
     XmlNsScope scope;
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-        scope = scope.push_element(*it);
+        apply_element_xmlns(*it, scope);
     }
     return scope;
 }
@@ -477,21 +499,25 @@ std::optional<std::string> attribute_opt(const TiXmlElement* elem,
     if (elem == nullptr) return std::nullopt;
 
     if (ns_hint.empty()) {
-        // First pass: exact unprefixed attribute name
-        for (const TiXmlAttribute* attr = elem->FirstAttribute(); attr != nullptr; attr = attr->Next()) {
-            if (attr->NameTStr() == local_name) {
-                return attr->ValueStr();
-            }
-        }
-        // Second pass: prefixed attribute whose local part matches `local_name`
+        // Single-pass lookup: prefer exact unprefixed attribute name, remembering
+        // the first non-xmlns prefixed attribute whose local part matches.
+        const TiXmlAttribute* prefixed_match = nullptr;
         for (const TiXmlAttribute* attr = elem->FirstAttribute(); attr != nullptr; attr = attr->Next()) {
             const std::string& name = attr->NameTStr();
-            if (name == "xmlns" || name.compare(0, 6, "xmlns:") == 0) {
-                continue;
-            }
-            if (tag_local_name(name) == local_name) {
+            if (name == local_name) {
                 return attr->ValueStr();
             }
+            if (prefixed_match == nullptr) {
+                const std::size_t colon = name.rfind(':');
+                if (colon != std::string::npos &&
+                    !(name.size() >= 6 && name[0] == 'x' && name.compare(0, 6, "xmlns:") == 0) &&
+                    std::string_view(name).substr(colon + 1) == local_name) {
+                    prefixed_match = attr;
+                }
+            }
+        }
+        if (prefixed_match != nullptr) {
+            return prefixed_match->ValueStr();
         }
         return std::nullopt;
     }
@@ -552,8 +578,13 @@ std::vector<const TiXmlElement*> children(const TiXmlElement* elem,
             continue;
         }
         if (!ns_or_pkg_filter.empty()) {
-            XmlNsScope child_scope = active_parent_scope->push_element(child);
-            std::string uri = namespace_uri(child, child_scope);
+            std::string uri;
+            if (element_has_xmlns_attr(child)) {
+                XmlNsScope child_scope = active_parent_scope->push_element(child);
+                uri = namespace_uri(child, child_scope);
+            } else {
+                uri = namespace_uri(child, *active_parent_scope);
+            }
             if (!match_ns_or_pkg(uri, ns_or_pkg_filter)) {
                 continue;
             }
@@ -582,8 +613,13 @@ const TiXmlElement* first_child(const TiXmlElement* elem,
             continue;
         }
         if (!ns_or_pkg_filter.empty()) {
-            XmlNsScope child_scope = active_parent_scope->push_element(child);
-            std::string uri = namespace_uri(child, child_scope);
+            std::string uri;
+            if (element_has_xmlns_attr(child)) {
+                XmlNsScope child_scope = active_parent_scope->push_element(child);
+                uri = namespace_uri(child, child_scope);
+            } else {
+                uri = namespace_uri(child, *active_parent_scope);
+            }
             if (!match_ns_or_pkg(uri, ns_or_pkg_filter)) {
                 continue;
             }

@@ -250,29 +250,44 @@ bool contains_word_literal(std::string_view text,
     return false;
 }
 
+inline unsigned char ascii_fold_lower(unsigned char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c | 0x20) : c;
+}
+
 bool contains_call_literal(std::string_view text,
                            std::string_view fn_name,
                            bool case_insensitive = false) noexcept {
-    if (fn_name.empty() || text.size() < fn_name.size()) {
+    if (fn_name.empty() || text.size() <= fn_name.size()) {
         return false;
     }
-    auto eq = [case_insensitive](char a, char b) noexcept {
-        if (!case_insensitive) return a == b;
-        return std::tolower(static_cast<unsigned char>(a)) ==
-               std::tolower(static_cast<unsigned char>(b));
-    };
-    for (std::size_t pos = 0; pos + fn_name.size() <= text.size(); ++pos) {
-        bool match = true;
-        for (std::size_t k = 0; k < fn_name.size(); ++k) {
-            if (!eq(text[pos + k], fn_name[k])) {
-                match = false;
-                break;
+    std::size_t lparen = text.find('(');
+    while (lparen != std::string_view::npos) {
+        std::size_t end = lparen;
+        while (end > 0 && std::isspace(static_cast<unsigned char>(text[end - 1]))) {
+            --end;
+        }
+        if (end >= fn_name.size()) {
+            const std::size_t start = end - fn_name.size();
+            if ((start == 0 || !is_word_char(text[start - 1])) &&
+                (end == text.size() || !is_word_char(text[end]))) {
+                bool match = true;
+                if (!case_insensitive) {
+                    match = (text.compare(start, fn_name.size(), fn_name) == 0);
+                } else {
+                    for (std::size_t k = 0; k < fn_name.size(); ++k) {
+                        if (ascii_fold_lower(static_cast<unsigned char>(text[start + k])) !=
+                            ascii_fold_lower(static_cast<unsigned char>(fn_name[k]))) {
+                            match = false;
+                            break;
+                        }
+                    }
+                }
+                if (match) {
+                    return true;
+                }
             }
         }
-        if (match && has_word_boundaries(text, pos, pos + fn_name.size()) &&
-            is_followed_by_lparen(text, pos + fn_name.size())) {
-            return true;
-        }
+        lparen = text.find('(', lparen + 1);
     }
     return false;
 }
@@ -6011,31 +6026,69 @@ BNGLGenerationResult generate_bngl(
         model_text += "\n" + join_strings(src_meta, "\n") + "\n";
     }
 
-    for (const auto* fn_name : {"gcd", "lcm", "rint", "delay", "rateOf"}) {
-        if (!contains_call_literal(model_text, fn_name, true)) continue;
-        std::string needle = "SBML math function \"" + std::string(fn_name) + "\"";
-        bool already = false;
-        for (const auto& w : model.import_warnings) {
-            if (w.message.find(needle) != std::string::npos) {
-                already = true;
-                break;
+    {
+        static constexpr std::string_view kUnrepFns[5] = {"gcd", "lcm", "rint", "delay", "rateOf"};
+        static constexpr std::string_view kUnrepFnsLower[5] = {"gcd", "lcm", "rint", "delay", "rateof"};
+        unsigned found_mask = 0;
+        std::size_t lparen = model_text.find('(');
+        while (lparen != std::string::npos && found_mask != 0x1Fu) {
+            std::size_t end = lparen;
+            while (end > 0 && std::isspace(static_cast<unsigned char>(model_text[end - 1]))) {
+                --end;
             }
+            std::size_t start = end;
+            while (start > 0 && is_word_char(model_text[start - 1])) {
+                --start;
+            }
+            const std::size_t len = end - start;
+            if (len >= 3 && len <= 6) {
+                for (unsigned fi = 0; fi < 5; ++fi) {
+                    if ((found_mask & (1u << fi)) != 0 || kUnrepFnsLower[fi].size() != len) {
+                        continue;
+                    }
+                    bool eq = true;
+                    for (std::size_t k = 0; k < len; ++k) {
+                        if (ascii_fold_lower(static_cast<unsigned char>(model_text[start + k])) !=
+                            static_cast<unsigned char>(kUnrepFnsLower[fi][k])) {
+                            eq = false;
+                            break;
+                        }
+                    }
+                    if (eq) {
+                        found_mask |= (1u << fi);
+                        break;
+                    }
+                }
+            }
+            lparen = model_text.find('(', lparen + 1);
         }
-        if (already) continue;
-        std::string message;
-        if (std::string_view(fn_name) == "delay") {
-            bool dyn = model_has_dynamic_delay(model, {model_text});
-            message = unrepresentable_math_function_message(fn_name, dyn);
-        } else {
-            message = "Generated BNGL math function \"" + std::string(fn_name) +
-                      "\" is not losslessly representable in the C++ SBML writer/libRoadRunner path: " +
-                      unrepresentable_math_function_reason(fn_name) + ".";
+        for (unsigned fi = 0; fi < 5; ++fi) {
+            if ((found_mask & (1u << fi)) == 0) continue;
+            const std::string_view fn_name = kUnrepFns[fi];
+            std::string needle = "SBML math function \"" + std::string(fn_name) + "\"";
+            bool already = false;
+            for (const auto& w : model.import_warnings) {
+                if (w.message.find(needle) != std::string::npos) {
+                    already = true;
+                    break;
+                }
+            }
+            if (already) continue;
+            std::string message;
+            if (fn_name == "delay") {
+                bool dyn = model_has_dynamic_delay(model, {model_text});
+                message = unrepresentable_math_function_message(fn_name, dyn);
+            } else {
+                message = "Generated BNGL math function \"" + std::string(fn_name) +
+                          "\" is not losslessly representable in the C++ SBML writer/libRoadRunner path: " +
+                          unrepresentable_math_function_reason(fn_name) + ".";
+            }
+            _record_import_warning(
+                model,
+                message,
+                "mathml",
+                fn_name == "delay" ? "info" : "dropped");
         }
-        _record_import_warning(
-            model,
-            message,
-            "mathml",
-            std::string_view(fn_name) == "delay" ? "info" : "dropped");
     }
 
     bool has_multi = !model.multi_molecule_types.empty() ||

@@ -614,24 +614,25 @@ Species elemental_species(const SBMLSpecies& sbml_species) {
         ? std::string_view(sbml_species.id)
         : std::string_view(sbml_species.name);
     std::string_view name_without_comp = strip_leading_compartment_prefix(name);
-    Species parsed = read_from_string(name_without_comp);
-    const bool explicit_bngl_pattern =
-        name_without_comp.rfind("M_", 0) == 0 &&
-        name_without_comp.find('(') != std::string_view::npos &&
-        name_without_comp.find(')') != std::string_view::npos;
-    bool has_components = false;
-    for (const auto& mol : parsed.molecules) {
-        if (!mol.components.empty()) {
-            has_components = true;
-            break;
+    if (name_without_comp.find('(') != std::string_view::npos) {
+        Species parsed = read_from_string(name_without_comp);
+        const bool explicit_bngl_pattern =
+            name_without_comp.rfind("M_", 0) == 0 &&
+            name_without_comp.find(')') != std::string_view::npos;
+        bool has_components = false;
+        for (const auto& mol : parsed.molecules) {
+            if (!mol.components.empty()) {
+                has_components = true;
+                break;
+            }
         }
-    }
-    if (!parsed.molecules.empty() && (explicit_bngl_pattern || has_components)) {
-        sanitize_structure(parsed);
-        for (auto& mol : parsed.molecules) {
-            mol.idx = sbml_species.id;
+        if (!parsed.molecules.empty() && (explicit_bngl_pattern || has_components)) {
+            sanitize_structure(parsed);
+            for (auto& mol : parsed.molecules) {
+                mol.idx = sbml_species.id;
+            }
+            return parsed;
         }
-        return parsed;
     }
     Species result;
     result.add_molecule(Molecule(standardize_name(sbml_species.id), sbml_species.id));
