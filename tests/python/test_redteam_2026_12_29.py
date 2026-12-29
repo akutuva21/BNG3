@@ -393,3 +393,150 @@ end actions
     rr_res = _simulate_sbml_roadrunner(tmp_path / "reset_vol_param_sbml.xml", 2.0, hdr[1:])
     assert float(rr_res[-1, 1]) == pytest.approx(2.5, rel=1e-4)
     assert float(rr_res[-1, 2]) == pytest.approx(3.75, rel=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# RT-2026-12-29-03: SbmlWriter must ignore trailing mutations after final
+#                   simulate() and fail closed on non-continuing multi-phase
+#                   protocols (continue=>0)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "case_name,trailing_mutation",
+    [
+        ("trailing_setConcentration", 'setConcentration("A()", 99)'),
+        ("trailing_setParameter", 'setParameter("k", 5.0)'),
+        ("trailing_addConcentration", 'addConcentration("B()", 50)'),
+    ],
+)
+def test_sbml_writer_does_not_emit_event_for_trailing_mutation_after_last_simulate(
+    tmp_path: Path, case_name: str, trailing_mutation: str
+):
+    """Mutations appearing after the final simulate() action never execute
+    during the simulated trajectory; SbmlWriter must not emit a __bng_phase_*
+    event at t = t_end that corrupts the final state in SBML consumers."""
+    bngl = f"""
+begin model
+begin parameters
+  k 0.4
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+  B() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin reaction rules
+  A() -> B() k
+end reaction rules
+end model
+begin actions
+  generate_network({{overwrite=>1}})
+  simulate({{method=>"ode",t_end=>1.0,n_steps=>10}})
+  {trailing_mutation}
+end actions
+"""
+    src = tmp_path / f"{case_name}.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    xml_path = tmp_path / f"{case_name}.xml"
+    bionetgen.load(str(src)).write_sbml(str(xml_path))
+
+    assert "__bng_phase_" not in xml_path.read_text(encoding="utf-8")
+    exact_a = 10.0 * math.exp(-0.4)
+    rr_res = _simulate_sbml_roadrunner(xml_path, 1.0, ["Atot", "Btot"], n_points=11)
+    assert float(rr_res[-1, 1]) == pytest.approx(exact_a, rel=1e-4)
+    assert float(rr_res[-1, 2]) == pytest.approx(10.0 - exact_a, rel=1e-4)
+
+
+@pytest.mark.parametrize(
+    "case_name,second_sim",
+    [
+        ("explicit_continue_0", 'simulate({method=>"ode",t_end=>2.0,n_steps=>10,continue=>0})'),
+        ("omitted_continue", 'simulate({method=>"ode",t_end=>2.0,n_steps=>10})'),
+    ],
+)
+def test_sbml_writer_rejects_non_continuing_multiphase_protocol(
+    tmp_path: Path, case_name: str, second_sim: str
+):
+    """A second simulate() with continue=>0 (or omitted continue) resets the
+    simulation clock while retaining species concentrations, which cannot be
+    represented as a single monotone SBML timeline; SbmlWriter must fail closed
+    instead of silently emitting a wrong event time."""
+    bngl = f"""
+begin model
+begin parameters
+  k 0.4
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+  B() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin reaction rules
+  A() -> B() k
+end reaction rules
+end model
+begin actions
+  generate_network({{overwrite=>1}})
+  simulate({{method=>"ode",t_end=>1.0,n_steps=>10}})
+  setParameter("k", 1.5)
+  {second_sim}
+end actions
+"""
+    src = tmp_path / f"{case_name}.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="continue"):
+        bionetgen.load(str(src)).write_sbml(str(tmp_path / f"{case_name}.xml"))
+
+
+def test_sbml_writer_allows_multiple_simulates_without_intermediate_mutations(
+    tmp_path: Path,
+):
+    """Control: two simulate() calls without intermediate phase mutations (e.g.
+    ODE then SSA on the same model) must still export cleanly."""
+    bngl = """
+begin model
+begin parameters
+  k 0.4
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+  B() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin reaction rules
+  A() -> B() k
+end reaction rules
+end model
+begin actions
+  generate_network({overwrite=>1})
+  simulate({method=>"ode",t_end=>1.0,n_steps=>10})
+  simulate({method=>"ssa",t_end=>1.0,n_steps=>10})
+end actions
+"""
+    src = tmp_path / "ode_then_ssa.bngl"
+    src.write_text(bngl, encoding="utf-8")
+    xml_path = tmp_path / "ode_then_ssa.xml"
+    bionetgen.load(str(src)).write_sbml(str(xml_path))
+    assert "__bng_phase_" not in xml_path.read_text(encoding="utf-8")

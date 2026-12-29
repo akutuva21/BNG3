@@ -1800,10 +1800,31 @@ void collectActionPhaseMutationTargets(
     std::unordered_set<std::string>& setParameterTargets) {
     bool sawSimulate = false;
     std::unordered_set<std::string> anyPriorSetParameterTargets;
+    std::unordered_set<std::string> pendingVolumeTargets;
+    std::unordered_set<std::string> pendingParameterTargets;
     for (const auto& action : model.getActions()) {
         if (action.name == "simulate" || action.name == "simulate_ode" ||
             action.name == "simulate_ssa" || action.name == "simulate_pla" ||
             action.name == "simulate_nf" || action.name == "simulate_rm") {
+            if (sawSimulate) {
+                const auto contIt = action.arguments.find("continue");
+                bool isContinue = false;
+                if (contIt != action.arguments.end()) {
+                    std::string v = trimAndStripNetActionQuotes(contIt->second);
+                    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+                        return static_cast<char>(std::tolower(c));
+                    });
+                    isContinue = (v == "1" || v == "true");
+                }
+                if (isContinue) {
+                    setVolumeTargets.insert(
+                        pendingVolumeTargets.begin(), pendingVolumeTargets.end());
+                    setParameterTargets.insert(
+                        pendingParameterTargets.begin(), pendingParameterTargets.end());
+                }
+            }
+            pendingVolumeTargets.clear();
+            pendingParameterTargets.clear();
             sawSimulate = true;
             continue;
         }
@@ -1814,20 +1835,20 @@ void collectActionPhaseMutationTargets(
             if (target.empty()) continue;
             anyPriorSetParameterTargets.insert(target);
             if (sawSimulate) {
-                setParameterTargets.insert(target);
+                pendingParameterTargets.insert(target);
             }
             continue;
         }
         if (!sawSimulate) continue;
         if (action.name == "resetparameters") {
-            setParameterTargets.insert(
+            pendingParameterTargets.insert(
                 anyPriorSetParameterTargets.begin(), anyPriorSetParameterTargets.end());
         } else if (action.name == "setvolume") {
             const auto tIt = action.arguments.find("target");
             if (tIt == action.arguments.end()) continue;
             const std::string target = trimAndStripNetActionQuotes(tIt->second);
             if (!target.empty()) {
-                setVolumeTargets.insert(target);
+                pendingVolumeTargets.insert(target);
             }
         }
     }

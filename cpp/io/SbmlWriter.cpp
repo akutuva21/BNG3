@@ -353,11 +353,31 @@ std::vector<ActionPhaseEvent> collectActionPhaseEvents(
         const std::string lbl = trimAndStripActionQuotes(it->second);
         return lbl.empty() ? "default" : lbl;
     };
+    const auto isContinueSimulate = [](const ast::Action& action) -> bool {
+        const auto it = action.arguments.find("continue");
+        if (it == action.arguments.end()) return false;
+        std::string v = trimAndStripActionQuotes(it->second);
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return v == "1" || v == "true";
+    };
     for (const auto& action : model.getActions()) {
         if (action.name == "simulate" || action.name == "simulate_ode" ||
             action.name == "simulate_ssa" || action.name == "simulate_pla" ||
             action.name == "simulate_nf" || action.name == "simulate_rm") {
-            flushPending();
+            if (sawSimulate && !pending.empty()) {
+                if (!isContinueSimulate(action)) {
+                    throw std::runtime_error(
+                        "SBML export cannot represent a non-continuing multi-phase "
+                        "simulate protocol (continue=>0 resets simulation time while "
+                        "retaining species concentrations); pass continue=>1 or disable "
+                        "exportActionPhaseEvents");
+                }
+                flushPending();
+            } else {
+                pending.clear();
+            }
             sawSimulate = true;
             if (const auto it = action.arguments.find("t_end"); it != action.arguments.end()) {
                 double tEnd = currentTime;
@@ -423,7 +443,6 @@ std::vector<ActionPhaseEvent> collectActionPhaseEvents(
             }
         }
     }
-    flushPending();
     return events;
 }
 
