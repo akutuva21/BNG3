@@ -501,3 +501,50 @@ TEST_CASE("bng3_interchange analyze supports all 12 analysis kinds", "[host][int
         REQUIRE(r.json.find("B: 0 -> 1 (+1)") != std::string::npos);
     }
 }
+
+TEST_CASE("Hosted equilibrium continuation crosses a mass-action saddle-node", "[host][interchange][arclength]") {
+    InterchangeHostClient client;
+    const std::string model = R"(begin model
+begin parameters
+ birth 0.75
+ death 2
+ autoK 2
+end parameters
+begin molecule types
+ X()
+end molecule types
+begin seed species
+ X() 0.5
+end seed species
+begin reaction rules
+ 0 -> X() birth
+ X() -> 0 death
+ X() + X() -> X() + X() + X() autoK
+end reaction rules
+end model)";
+    const std::string prefix = R"({"op":"analyze","analysis":"equilibrium_continuation","bngl_source":)" +
+                               jsonEscapeRaw(model);
+    const auto raw = client.call(prefix + R"(,"options":{"parameter_name":"birth","start_parameter":0.75,"max_steps":22,"max_step":0.05}})");
+    bng::host::JsonValue root;
+    std::string error;
+    REQUIRE(bng::host::JsonParser(raw.json).parseRootObject(root,error));
+    INFO(raw.json);
+    REQUIRE(bng::host::getField(root,"ok")->asBool());
+    const auto* result = bng::host::getField(root,"result");
+    REQUIRE(result);
+    REQUIRE(bng::host::getField(*result,"termination")->asString() == "step_budget");
+    REQUIRE(bng::host::getField(*result,"foldCandidates")->asArray().size() == 1);
+    const auto& points = bng::host::getField(*result,"points")->asArray();
+    REQUIRE(points.size()==23);
+    bool unstable=false;
+    for (const auto& pt:points) {
+        const double p=bng::host::getField(pt,"parameter")->asNumber();
+        const double x=bng::host::getField(pt,"state")->asArray()[0].asNumber();
+        // Repeated-reactant symmetry factor: F=birth-2x+x^2.
+        CHECK(p == Catch::Approx(2*x-x*x).margin(1.1e-9));
+        unstable |= x>1.1;
+    }
+    CHECK(unstable);
+    auto bad = client.call(prefix + R"(,"options":{"parameter_name":"birth","start_parameter":0.75,"max_steps":1.5}})");
+    CHECK(bad.json.find("\"ok\":false") != std::string::npos);
+}

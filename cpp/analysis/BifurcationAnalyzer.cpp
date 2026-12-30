@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
 #include "analysis/DenseLinAlg.hpp"
+#include "analysis/ArcContinuation.hpp"
+#include "analysis/ParameterPerturbation.hpp"
 #include "engine/OdeIntegrator.hpp"
 #include "io/JsonUtils.hpp"
 
@@ -316,7 +319,103 @@ void detectHysteresis(
     }
 }
 
+ConservedSubspaceResult stoichiometricSubspace(const engine::OdeIntegrator& baseInteg,
+                                              std::size_t nS, double tol) {
+    const auto& compiledRxns = baseInteg.getCompiledReactions();
+    const auto& fixedSpecies = baseInteg.getFixedSpecies();
+    DenseMatrix N(nS, compiledRxns.size(), 0.0);
+    for (std::size_t r = 0; r < compiledRxns.size(); ++r) {
+        for (const std::size_t ri : compiledRxns[r].reactantIndices) {
+            if (ri < nS) N(ri, r) -= 1.0;
+        }
+        for (const std::size_t pi : compiledRxns[r].productIndices) {
+            if (pi < nS) N(pi, r) += 1.0;
+        }
+    }
+    return DenseLinAlg::conservedSubspace(N, fixedSpecies, tol);
+}
+
 } // namespace
+
+ArcResult BifurcationAnalyzer::traceBranch(ast::Model& model, const engine::GeneratedNetwork& network,
+                                          const std::string& parameter, const ArcOptions& o) {
+    using Vector = std::vector<double>;
+    if (!model.getParameters().contains(parameter)) throw std::invalid_argument("Unknown parameter: " + parameter);
+    const auto n = network.species.size();
+    if (n == 0 || n > 128 || network.reactions.size() > 4096)
+        throw std::invalid_argument("Dense continuation requires 1..128 species and at most 4096 reactions");
+    // A fixed generated topology, fixed stoichiometric class, elementary autonomous RHS.
+    if (!model.getEvents().empty() || !model.getCompartments().empty())
+        throw std::invalid_argument("Continuation requires an event-free, uncompartmented network");
+    for (const auto& rule : model.getReactionRules())
+        if (rule.getDelayExpression()) throw std::invalid_argument("Continuation does not support delays");
+    for (const auto& seed : model.getSeedSpecies())
+        if (seed.getAmount().kind() != ast::ExpressionKind::Number)
+            throw std::invalid_argument("Continuation requires literal seed amounts (fixed compatibility class)");
+
+    auto net = network;
+    net.resetSimulationSession();
+    const auto sub = stoichiometricSubspace(engine::OdeIntegrator(model, net), n, 1e-10);
+    if (!sub.reducedDim) throw std::invalid_argument("No independent dynamical coordinates");
+    Vector ref(n), seed;
+    for (std::size_t j = 0; j < n; ++j) ref[j] = net.species.get(j).getAmount();
+    for (auto i : sub.independentIndices) seed.push_back(ref[i]);
+    auto lift = [&](const Vector& x) {
+        Vector d = x;
+        for (std::size_t i = 0; i < d.size(); ++i) d[i] -= seed[i];
+        Vector y = sub.L.matvec(d);
+        for (std::size_t j = 0; j < n; ++j) y[j] += ref[j];
+        return y;
+    };
+
+    // Restore original expressions, units and caches even on exceptions. There
+    // are no compartments to refresh, and the simulation session is a copy.
+    struct Restore {
+        ast::ParameterList& target;
+        ast::ParameterList saved;
+        ~Restore() { target = std::move(saved); }
+    } restore{model.getParameters(), model.getParameters()};
+    double cached = std::numeric_limits<double>::quiet_NaN();
+    std::unique_ptr<engine::OdeIntegrator> integ;
+    bool valid = false;
+    Vector derivative(n);
+    auto fullRhs = [&](double p, const Vector& y) {
+        if (p != cached) {
+            setTrialParameter(model, parameter, p);
+            model.getParameters().evaluateAll();
+            integ = std::make_unique<engine::OdeIntegrator>(model, net);
+            valid = true;
+            for (const auto& r : integ->getCompiledReactions()) {
+                if (r.isFunctional || r.isTimeDependent || r.isAbsoluteFlux || r.isRateRuleChannel || r.delay != 0)
+                    throw std::invalid_argument("Continuation requires autonomous, elementary mass-action rates");
+                if (!std::isfinite(r.rateConstant) || r.rateConstant < 0) valid = false;
+            }
+            cached = p;
+        }
+        if (valid) integ->derivs(0.0, y.data(), derivative.data());
+        else std::fill(derivative.begin(), derivative.end(), std::numeric_limits<double>::quiet_NaN());
+    };
+    auto rhs = [&](double p, const Vector& x, Vector& f) {
+        fullRhs(p, lift(x));
+        for (std::size_t i = 0; i < x.size(); ++i) f[i] = derivative[sub.independentIndices[i]];
+    };
+    auto physicalResidual = [&](double p, const Vector& x) {
+        const Vector y = lift(x);
+        for (double v : y) if (!std::isfinite(v) || v < 0) return std::numeric_limits<double>::infinity();
+        fullRhs(p,y);
+        double norm = 0;
+        for (double v : derivative) {
+            if (!std::isfinite(v)) return std::numeric_limits<double>::infinity();
+            norm = std::max(norm, std::abs(v));
+        }
+        return norm;
+    };
+    auto result = detail::runArcBranch(rhs, seed, o, physicalResidual);
+    for (auto& pt : result.points) pt.state = lift(pt.state);
+    result.parameterName = parameter;
+    for (std::size_t i = 0; i < n; ++i) result.speciesNames.push_back(net.species.get(i).canonicalName());
+    return result;
+}
 
 BifurcationResult BifurcationAnalyzer::analyze(
     ast::Model& model,
@@ -341,18 +440,7 @@ BifurcationResult BifurcationAnalyzer::analyze(
 
     // Determine stoichiometric conserved subspace
     engine::OdeIntegrator baseInteg(model, network);
-    const auto& compiledRxns = baseInteg.getCompiledReactions();
-    const auto& fixedSpecies = baseInteg.getFixedSpecies();
-    DenseMatrix N(nS, compiledRxns.size(), 0.0);
-    for (std::size_t r = 0; r < compiledRxns.size(); ++r) {
-        for (const std::size_t ri : compiledRxns[r].reactantIndices) {
-            if (ri < nS) N(ri, r) -= 1.0;
-        }
-        for (const std::size_t pi : compiledRxns[r].productIndices) {
-            if (pi < nS) N(pi, r) += 1.0;
-        }
-    }
-    const auto sub = DenseLinAlg::conservedSubspace(N, fixedSpecies, options.conservationTol);
+    const auto sub = stoichiometricSubspace(baseInteg, nS, options.conservationTol);
     const std::size_t rDim = sub.reducedDim;
 
     std::vector<double> yRef(nS, 0.0);

@@ -1285,6 +1285,33 @@ BNG_HOST_NOINLINE HostResponse handleAnalyze(const JsonValue& req) {
                                  *pm.model, net, odeRes)
                                  .toJSON();
             }
+        } else if (analysis == "equilibrium_continuation") {
+            auto pm = requireBngl(true);
+            bng::analysis::ArcOptions opts;
+            std::string parameter;
+            if (!optsObj || !getOptionalString(*optsObj, "parameter_name", parameter) ||
+                !getOptionalFiniteNumber(*optsObj, "start_parameter", opts.startParameter))
+                throw std::runtime_error("Continuation requires parameter_name and finite start_parameter");
+            auto number = [&](const char* key, double fallback) {
+                if (!getField(*optsObj, key)) return fallback;
+                double value = 0;
+                if (!getOptionalFiniteNumber(*optsObj, key, value))
+                    throw std::runtime_error(std::string("Expected finite number: ") + key);
+                return value;
+            };
+            const double direction = number("direction", opts.direction);
+            if (direction != 1 && direction != -1) throw std::runtime_error("Expected direction +1 or -1");
+            opts.direction = static_cast<int>(direction);
+            const double steps = number("max_steps", static_cast<double>(opts.maxSteps));
+            if (steps < 0 || steps > 4096 || steps != std::floor(steps))
+                throw std::runtime_error("Expected integer max_steps in [0,4096]");
+            opts.maxSteps = static_cast<std::size_t>(steps);
+            opts.initialStep = number("initial_step", opts.initialStep);
+            opts.minStep = number("min_step", opts.minStep);
+            opts.maxStep = number("max_step", opts.maxStep);
+            opts.residualTol = number("residual_tol", opts.residualTol);
+            resultJson = bng::analysis::BifurcationAnalyzer::traceBranch(
+                *pm.model, *pm.exec->state().network, parameter, opts).toJSON();
         } else if (analysis == "bifurcation_stability") {
             auto pm = requireBngl(true);
             bng::analysis::BifurcationOptions opts;

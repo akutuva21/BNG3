@@ -59,6 +59,31 @@ struct BifurcationResult {
     std::string toJSON() const;
 };
 
+// A dense local branch tracer; these points are not a fixed-parameter sweep.
+struct ArcOptions {
+    double startParameter = 0.0;
+    int direction = 1;              // initial parameter orientation only
+    std::size_t maxSteps = 100;     // additional accepted points after the seed
+    double initialStep = 0.05, minStep = 1e-5, maxStep = 0.2;
+    double residualTol = 1e-9, differenceStep = 1e-6;
+    int maxNewtonIterations = 12;
+};
+
+struct ArcPoint {
+    double parameter, parameterTangent, step, residualNorm, planeResidual;
+    std::vector<double> state;
+};
+
+struct ArcResult {
+    std::string parameterName;
+    std::vector<std::string> speciesNames;
+    std::vector<ArcPoint> points; // in traversal order, not sorted by parameter
+    std::vector<std::pair<std::size_t,std::size_t>> foldCandidates; // point-index brackets
+    std::size_t rejectedSteps = 0;
+    std::string termination; // step_budget, seed_failed, singular_seed, minimum_step
+    std::string toJSON() const;
+};
+
 struct StiffnessOptions {
     bool evaluateAtSteadyState = false;
     double steadyStateEnd = 200.0;
@@ -166,6 +191,11 @@ public:
         const std::vector<double>& initialState,
         const std::vector<std::string>& stateNames,
         const BifurcationOptions& options);
+
+    static ArcResult traceBranchCustom(const RhsFn& rhs, const std::vector<double>& seed,
+                                       const ArcOptions& options);
+    static ArcResult traceBranch(ast::Model& model, const engine::GeneratedNetwork& network,
+                                 const std::string& parameterName, const ArcOptions& options);
 
     // Quantify hysteresis window and loop area from forward/backward continuation branches
     static HysteresisSummary quantifyHysteresis(

@@ -235,3 +235,41 @@ Immutable dataclasses exported at top level: `CRNSpecies(index, name)`, `CRNComp
 ## Module: `bionetgen.viz`
 
 Standalone graph export functions (return serialized text and optionally write to `path`): `write_contact_map`, `write_regulatory_graph`, `write_rule_influence_graph`, `write_reaction_network_graph`, `write_ruleviz_pattern`, `write_ruleviz_operation`, `write_process_graph`, `write_sbml_multi`.
+
+## Equilibrium continuation (native C++ / interchange)
+
+`BifurcationAnalyzer::traceBranch(model, network, name, opts)` follows **one**
+equilibrium branch through simple turning points and can trace equilibria that
+time integration does not approach. It is separate from the unchanged fixed-grid
+`bifurcation_stability` sweep. Host example:
+
+```json
+{"op":"analyze","analysis":"equilibrium_continuation","bngl_source":"<BNGL>",
+ "options":{"parameter_name":"k","start_parameter":0.75,"direction":1,
+            "initial_step":0.05,"min_step":0.00001,"max_step":0.2,
+            "residual_tol":1e-9,"max_steps":100}}
+```
+
+The initial guess is the generated seed state; start near the desired equilibrium,
+away from a singular fixed-parameter Jacobian. The initial parameter direction
+is +1 or −1. Steps use an **unweighted Euclidean metric** in independent species
+amounts and parameter, not parameter units. Rescale poorly conditioned models.
+A tangent predictor is corrected by damped Newton on the equilibrium equations
+and a tangent-normal hyperplane. Failed/nonlocal corrections shrink the step.
+See [Dickson et al., *Condition Estimates for Pseudo-Arclength Continuation*](https://doi.org/10.1137/060654384).
+
+Points are in traversal order. Each reports the parameter, full state (speciesNames
+order), parameter tangent, predictor step, full-RHS infinity norm and absolute
+plane residual. A pair in `foldCandidates` brackets a parameter-tangent reversal in
+**point-index space**, not in parameter value. No stability or bifurcation type is
+certified. Check `termination`: `step_budget` means all requested steps succeeded;
+`minimum_step` returns a partial path; `seed_failed` or `singular_seed` return none.
+
+BNGL uses the supplied fixed generated topology and stoichiometric class. Only
+uncompartmented autonomous elementary mass-action networks with literal seeds
+and no events or delays are supported; returned physical states must be
+nonnegative. Centered finite differences require valid rates in a neighborhood.
+`traceBranchCustom(rhs, seed, opts)` instead accepts smooth signed-coordinate RHS
+callbacks. This dense finite-difference/LU version is limited to 128 coordinates,
+4096 BNGL reactions and 4096 accepted steps. It is neither matrix-free nor a
+global branch finder; multiple or degenerate turns can be missed.
