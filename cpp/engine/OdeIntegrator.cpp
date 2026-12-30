@@ -4134,7 +4134,36 @@ void OdeIntegrator::compile() {
         }
     }
 
+    if (const auto it = model_.getOptions().find("FactorCatalyticFamilies");
+        it != model_.getOptions().end() && it->second == "1") compileCatalyticPlan();
     buildSsaFastPlan();
+}
+
+void OdeIntegrator::compileCatalyticPlan() {
+    if (hasFunctionalRates_ || !delayedRxnIndices_.empty() || !model_.getEvents().empty() ||
+        !model_.getCompartments().empty() || constantRxnIndices_.size() < 4) return;
+    std::vector<CatalyticFamilyPlan::Edge> edges;
+    for (auto i : constantRxnIndices_) {
+        const auto& r = compiledRxns_[i];
+        const auto& input = network_.reactions.all()[i];
+        const auto& a = r.reactantIndices;
+        const auto& b = r.productIndices;
+        if (a.size() != 2 || b.size() != 2 || a[0] == a[1] || b[0] == b[1] ||
+            r.statFactor != 1.0 || r.isFunctional || r.isTimeDependent || r.isTotalRate ||
+            r.isAbsoluteFlux || r.isRateRuleChannel || r.nonConsuming || input.isTotalRate() ||
+            input.getDelayExpression() || !r.sourceRateExpr || r.rateConstant <= 0.0 ||
+            !CatalyticFamilyPlan::ordinary(r.rateConstant)) continue;
+        const auto kind = r.sourceRateExpr->kind();
+        if (kind != ast::ExpressionKind::Number && kind != ast::ExpressionKind::Identifier) continue;
+        const bool keep0 = a[0] == b[0] || a[0] == b[1];
+        const bool keep1 = a[1] == b[0] || a[1] == b[1];
+        if (keep0 == keep1) continue; // exactly one unchanged participant
+        const auto e = a[keep0 ? 0 : 1], s = a[keep0 ? 1 : 0], p = b[b[0] == e ? 1 : 0];
+        if (fixedSpecies_[e] || fixedSpecies_[s] || fixedSpecies_[p]) continue;
+        // Distinct parameters with incidentally equal values are not shared.
+        edges.push_back({i, e, s, p, input.getRateLaw(), r.rateConstant});
+    }
+    catalyticPlan_ = CatalyticFamilyPlan::build(edges, constantRxnIndices_, compiledRxns_.size());
 }
 
 void OdeIntegrator::compileGroups() {
@@ -4772,7 +4801,9 @@ void OdeIntegrator::derivs(double t, const double* y, double* dydt) const {
     }
 
     // Process constant-rate reactions first (no expression evaluation needed).
-    if (useCompactConstantReactions_) {
+    const bool factored = factoredReactionCount() &&
+        catalyticPlan_.accumulate<false>(nSpecies_, y, nullptr, dydt);
+    if (!factored && useCompactConstantReactions_) {
         // Their small index arrays are flattened so this hot loop does not
         // chase a vector allocation for every reaction.
         for (const auto& rxn : constantReactions_) {
@@ -4795,7 +4826,7 @@ void OdeIntegrator::derivs(double t, const double* y, double* dydt) const {
             }
         }
     } else {
-        for (const auto idx : constantRxnIndices_) {
+        for (const auto idx : factored ? catalyticPlan_.remainder : constantRxnIndices_) {
             const auto& rxn = compiledRxns_[idx];
             double rate = rxn.rateConstant;
 
@@ -6841,7 +6872,9 @@ void OdeIntegrator::cvodeJacTimesVec(const double* vScaled, double* jvScaled,
         }
     };
 
-    if (useCompactConstantReactions_) {
+    const bool factored = factoredReactionCount() &&
+        catalyticPlan_.accumulate<true>(n, yPhys, vPhys, jvScaled);
+    if (!factored && useCompactConstantReactions_) {
         for (const auto& rxn : constantReactions_) {
             if (rxn.isAbsoluteFlux || rxn.reactantCount == 0) continue;
             accumulateJv(
@@ -6852,7 +6885,7 @@ void OdeIntegrator::cvodeJacTimesVec(const double* vScaled, double* jvScaled,
                 rxn.productCount);
         }
     } else {
-        for (const auto idx : constantRxnIndices_) {
+        for (const auto idx : factored ? catalyticPlan_.remainder : constantRxnIndices_) {
             const auto& rxn = compiledRxns_[idx];
             if (rxn.isAbsoluteFlux || rxn.reactantIndices.empty()) continue;
             accumulateJv(

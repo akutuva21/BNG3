@@ -86,6 +86,16 @@ Update parameter values in place with `model.set_parameter("k_on", 0.05)` (which
 result = model.simulate(method="ode", t_end=10.0, n_steps=20)
 ```
 
+The experimental BNGL option `setOption("FactorCatalyticFamilies",1)` shares
+arithmetic across finite families of the form `E_i + S_j -> E_i + P_j` in the
+native ODE RHS and analytical Jacobian-vector product. Every species and
+observable is retained. It is off by default. Only ordinary elementary
+channels with identical static coefficients, identical catalyst sets, unit
+multiplicities and non-fixed participants qualify. Compartments, events,
+functional rates, positive delays and algebraic constraints bypass the
+optimization. Network generation, SSA and dense Jacobians are unchanged.
+This is exact algebra over reals, not bitwise floating-point equivalence.
+
 The native solver splits at time-indexed TFUN knots and at rate comparisons
 that are affine in the clock with static coefficients. For example, a rate
 guarded by `time() >= onset` and `time() < offset` uses the current parameter

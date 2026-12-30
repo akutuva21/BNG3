@@ -124,6 +124,7 @@ if(BNG3_BUILD_HOSTED)
         engine/SsaFunctionalVm.cpp
         engine/SsaSimulator.cpp
         engine/OdeIntegrator.cpp
+        engine/CatalyticFamilyPlan.cpp
         engine/PlaSimulator.cpp
         engine/PsaSimulator.cpp
         io/NetWriter.cpp
@@ -387,6 +388,7 @@ add_library(bng_engine STATIC
     engine/SsaFunctionalVm.cpp
     engine/SsaSimulator.cpp
     engine/OdeIntegrator.cpp
+    engine/CatalyticFamilyPlan.cpp
     engine/EventClock.cpp
     engine/BatchSsa.cpp
     engine/gpu/GpuSsaBackend.cpp
