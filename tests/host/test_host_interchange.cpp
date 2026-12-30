@@ -260,6 +260,21 @@ TEST_CASE("bng3_interchange sbml_to_bngl fails closed on nonlinear DAE even when
     REQUIRE(daeLossyRes.json.find("\"native_route_hint\":\"bionetgen.from_sbml()\"") != std::string::npos);
 }
 
+TEST_CASE("Hosted FIM reports derivative provenance and honors trajectory FD opt-out",
+          "[host][interchange][fim]") {
+    InterchangeHostClient client;
+    const auto req = std::string(R"({"op":"analyze","analysis":"fim","bngl_source":)") +
+        jsonEscapeRaw(kSimpleDecayBngl) + R"(,"options":{"use_exact_sensitivities":)";
+    for (bool forward : {true, false}) {
+        const auto r = client.call(req + (forward ? "true}}" : "false}}"));
+        INFO(r.json);
+        REQUIRE(r.json.find("\"ok\":true") != std::string::npos);
+        REQUIRE(r.json.find(forward ? "central_difference_coefficients_and_seeds"
+                                    : "central_difference_trajectories") != std::string::npos);
+    }
+}
+
+
 TEST_CASE("bng3_interchange analyze supports all 12 analysis kinds", "[host][interchange]") {
     InterchangeHostClient client;
     const std::string bnglEsc = jsonEscapeRaw(kSimpleDecayBngl);

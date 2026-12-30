@@ -13,6 +13,7 @@
 #include "cvode/cvode.h"
 #include "nvector/nvector_serial.h"
 #include "sundials/sundials_context.h"
+#include "sundials/sundials_dense.h"
 #include "sunlinsol/sunlinsol_dense.h"
 #include "sunmatrix/sunmatrix_dense.h"
 
@@ -61,81 +62,111 @@ struct ExactForwardSensData {
     std::vector<std::vector<std::size_t>> products;
 };
 
-int exactSensRhs(sunrealtype /*t*/, N_Vector yVec, N_Vector ydotVec, void* userData) {
-    const auto* d = static_cast<const ExactForwardSensData*>(userData);
-    const sunrealtype* yAll = N_VGetArrayPointer(yVec);
-    sunrealtype* fAll = N_VGetArrayPointer(ydotVec);
-    const std::size_t nS = d->nS;
-    const std::size_t nR = d->nR;
-    const std::size_t P = d->P;
+// Apply a reaction flux (or a directional derivative) to unfixed rows.
+void addFlux(const ExactForwardSensData& d, std::size_t r, double flux, double* out) {
+    for (auto i : d.reactants[r]) if (!d.fixedSpecies[i]) out[i] -= flux;
+    for (auto i : d.products[r]) if (!d.fixedSpecies[i]) out[i] += flux;
+}
 
-    const std::size_t totalDim = nS * (1 + P);
-    for (std::size_t i = 0; i < totalDim; ++i) fAll[i] = 0.0;
-
-    std::vector<double> J(nS * nS, 0.0);
-    std::vector<double> rxnFlux(nR, 0.0);
-
-    for (std::size_t r = 0; r < nR; ++r) {
-        const auto& rct = d->reactants[r];
-        const auto& prd = d->products[r];
-        const double k = d->rateConstants[r];
-
-        double massProd = 1.0;
-        for (const std::size_t ri : rct) massProd *= yAll[ri];
-        rxnFlux[r] = massProd;
-        const double v = k * massProd;
-
-        for (const std::size_t ri : rct) {
-            if (!d->fixedSpecies[ri]) fAll[ri] -= v;
-        }
-        for (const std::size_t pi : prd) {
-            if (!d->fixedSpecies[pi]) fAll[pi] += v;
-        }
-
-        for (std::size_t idx = 0; idx < rct.size(); ++idx) {
-            const std::size_t m = rct[idx];
-            double partial = k;
-            for (std::size_t other = 0; other < rct.size(); ++other) {
-                if (other != idx) partial *= yAll[rct[other]];
+int exactSensRhs(sunrealtype, N_Vector yVec, N_Vector ydotVec, void* userData) {
+    const auto& d = *static_cast<const ExactForwardSensData*>(userData);
+    const double* y = N_VGetArrayPointer(yVec);
+    double* f = N_VGetArrayPointer(ydotVec);
+    std::fill_n(f, d.nS * (1 + d.P), 0.0);
+    for (std::size_t r = 0; r < d.nR; ++r) {
+        const auto& indices = d.reactants[r];
+        double m = 1.0;
+        for (auto i : indices) m *= y[i];
+        const double k = d.rateConstants[r];
+        addFlux(d, r, k * m, f);
+        for (std::size_t j = 0; j < d.P; ++j) {
+            const auto offset = (1 + j) * d.nS;
+            // Product rule, not division by a concentration: valid at zero
+            // and for repeated reactant indices.
+            double prefix = 1.0, ds = 0.0;
+            for (auto i : indices) {
+                ds = ds * y[i] + prefix * y[offset + i];
+                prefix *= y[i];
             }
-            for (const std::size_t ri : rct) {
-                if (!d->fixedSpecies[ri]) J[ri * nS + m] -= partial;
-            }
-            for (const std::size_t pi : prd) {
-                if (!d->fixedSpecies[pi]) J[pi * nS + m] += partial;
-            }
+            addFlux(d, r, k * ds + d.dRateDp[j][r] * m, f + offset);
         }
     }
-
-    for (std::size_t j = 0; j < P; ++j) {
-        const sunrealtype* sj = yAll + (1 + j) * nS;
-        sunrealtype* fsj = fAll + (1 + j) * nS;
-
-        for (std::size_t i = 0; i < nS; ++i) {
-            if (d->fixedSpecies[i]) continue;
-            double sum = 0.0;
-            const double* Jrow = &J[i * nS];
-            for (std::size_t m = 0; m < nS; ++m) {
-                sum += Jrow[m] * sj[m];
-            }
-            fsj[i] = sum;
-        }
-
-        for (std::size_t r = 0; r < nR; ++r) {
-            const double dkdp = d->dRateDp[j][r];
-            if (dkdp == 0.0) continue;
-            const double dv = dkdp * rxnFlux[r];
-            for (const std::size_t ri : d->reactants[r]) {
-                if (!d->fixedSpecies[ri]) fsj[ri] -= dv;
-            }
-            for (const std::size_t pi : d->products[r]) {
-                if (!d->fixedSpecies[pi]) fsj[pi] += dv;
-            }
-        }
-    }
-
     return 0;
 }
+
+struct BlockNewton {
+    void* cvode = nullptr;
+    std::vector<double> lu;
+    std::vector<double*> columns;
+    std::vector<sunindextype> pivots;
+    bool affine;
+    double lastGamma = std::numeric_limits<double>::quiet_NaN();
+
+    BlockNewton(std::size_t n, bool constantJacobian)
+        : lu(n * n), columns(n), pivots(n), affine(constantJacobian) {
+        for (std::size_t i = 0; i < n; ++i) columns[i] = &lu[i * n];
+    }
+};
+
+// For f(y,p) and tangent s_j, the augmented Jacobian has identical diagonal
+// blocks J=f_y and only one other block per tangent row, H_j = D_y(J s_j+f_pj).
+// Solve (I-gamma*J)x0=b0, then (I-gamma*J)xj=bj+gamma*H_j*x0.
+// Only the state-sized matrix is factored. No frozen-J approximation.
+int solveBlockSystem(BlockNewton& work, const ExactForwardSensData& d, double gamma,
+                     const double* y, const double* b, double* x) {
+    const auto n = static_cast<sunindextype>(d.nS);
+    auto** cols = work.columns.data();
+    if (!work.affine || gamma != work.lastGamma) {
+        std::fill(work.lu.begin(), work.lu.end(), 0.0);
+        for (sunindextype i = 0; i < n; ++i) cols[i][i] = 1.0;
+        for (std::size_t r = 0; r < d.nR; ++r) {
+            const auto& indices = d.reactants[r];
+            for (std::size_t a = 0; a < indices.size(); ++a) {
+                double partial = -gamma * d.rateConstants[r];
+                for (std::size_t h = 0; h < indices.size(); ++h) {
+                    if (h != a) partial *= y[indices[h]];
+                }
+                addFlux(d, r, partial, cols[indices[a]]);
+            }
+        }
+        if (SUNDlsMat_denseGETRF(cols, n, n, work.pivots.data()) != 0) {
+            work.lastGamma = std::numeric_limits<double>::quiet_NaN();
+            return SUNLS_LUFACT_FAIL;
+        }
+        work.lastGamma = gamma;
+    }
+    std::copy_n(b, d.nS * (1 + d.P), x);
+    SUNDlsMat_denseGETRS(cols, n, work.pivots.data(), x);
+    for (std::size_t j = 0; j < d.P; ++j) {
+        const auto offset = (1 + j) * d.nS;
+        for (std::size_t r = 0; r < d.nR; ++r) {
+            // For monomial m, differentiate Dm[s_j] in direction x0,
+            // holding s_j fixed. Mixed product rule includes both orders.
+            double m = 1.0, dx = 0.0, ds = 0.0, dxs = 0.0;
+            for (auto i : d.reactants[r]) {
+                dxs = dxs * y[i] + dx * y[offset + i] + ds * x[i];
+                ds = ds * y[i] + m * y[offset + i];
+                dx = dx * y[i] + m * x[i];
+                m *= y[i];
+            }
+            addFlux(d, r, gamma * (d.rateConstants[r] * dxs + d.dRateDp[j][r] * dx), x + offset);
+        }
+        SUNDlsMat_denseGETRS(cols, n, work.pivots.data(), x + offset);
+    }
+    return SUN_SUCCESS;
+}
+
+int solveBlockNewton(SUNLinearSolver solver, SUNMatrix, N_Vector xVec, N_Vector bVec, sunrealtype) {
+    auto& work = *static_cast<BlockNewton*>(solver->content);
+    N_Vector pred, yVec, fy, zn1;
+    double t, gamma, rl1;
+    void* userData = nullptr;
+    if (CVodeGetNonlinearSystemData(work.cvode, &t, &pred, &yVec, &fy, &gamma,
+                                    &rl1, &zn1, &userData) != CV_SUCCESS) return SUN_ERR_EXT_FAIL;
+    return solveBlockSystem(work, *static_cast<const ExactForwardSensData*>(userData), gamma,
+                            N_VGetArrayPointer(yVec), N_VGetArrayPointer(bVec), N_VGetArrayPointer(xVec));
+}
+
 
 bool tryExactForwardSensitivities(
     ast::Model& model,
@@ -148,10 +179,10 @@ bool tryExactForwardSensitivities(
     bool fallbackToSpecies,
     const std::vector<double>& yBase,
     const FimOptions& options,
-    DenseMatrix& Jout) {
+    DenseMatrix& Jout, std::string& mode) {
     if (!model.getEvents().empty()) return false;
     engine::OdeIntegrator baseInteg(model, network);
-    if (baseInteg.hasFunctionalRates()) return false;
+    if (!baseInteg.canUseAnalyticalMassActionJacobian()) return false;
     const auto& compiledRxns = baseInteg.getCompiledReactions();
     for (const auto& cr : compiledRxns) {
         if (cr.isFunctional || cr.isTimeDependent || cr.isRateRuleChannel ||
@@ -163,7 +194,26 @@ bool tryExactForwardSensitivities(
     const std::size_t nS = network.species.size();
     const std::size_t nR = compiledRxns.size();
     const std::size_t P = paramNames.size();
-    if (nS == 0 || P == 0 || nS * (1 + P) > 512) return false;
+    // Keep the original dense factor footprint ceiling (512 squared). It
+    // now applies to state species, not to the product of species and columns.
+    constexpr std::size_t denseLimit = 512;
+    // Cap individual new tangent vectors / coefficient tables at one
+    // million doubles, including on 32-bit hosts. Larger jobs retain FD.
+    constexpr std::size_t maxEntries = 1024 * 1024;
+    if (nS == 0 || nS > denseLimit || P == 0 || P >= maxEntries / nS) return false;
+    const bool block = nS * (1 + P) > denseLimit;
+    if (block && nR > maxEntries / P) return false;
+    // Do not replace stopped or non-CVODE trajectories with a smooth,
+    // deterministic, fixed-grid variational solve above the former cutoff.
+    if (block && (simOpts.method != "cvode" || simOpts.steadyState ||
+                  !simOpts.stopCondition.empty() || !simOpts.stopIf.empty() ||
+                  simOpts.continueSimulation || simOpts.enforceNonnegative || simOpts.outputStepInterval)) return false;
+    if (block) {
+        for (const auto& rxn : network.reactions.all()) {
+            // A nominally zero delay can depend on the perturbed parameter.
+            if (rxn.getDelayExpression()) return false;
+        }
+    }
 
     ExactForwardSensData data;
     data.nS = nS;
@@ -229,10 +279,17 @@ bool tryExactForwardSensitivities(
     if (outTimes.size() * nPerTime != yBase.size()) return false;
 
     const sunindextype N = static_cast<sunindextype>(nS * (1 + P));
+    BlockNewton work(block ? nS : 0,
+                     std::all_of(data.reactants.begin(), data.reactants.end(),
+                                 [](const auto& r) { return r.size() <= 1; }));
     SUNContext sunctx = nullptr;
     if (SUNContext_Create(SUN_COMM_NULL, &sunctx) != 0) return false;
 
     N_Vector yVec = N_VNew_Serial(N, sunctx);
+    if (!yVec) {
+        SUNContext_Free(&sunctx);
+        return false;
+    }
     sunrealtype* yPtr = N_VGetArrayPointer(yVec);
     for (std::size_t i = 0; i < nS; ++i) yPtr[i] = y0[i];
     for (std::size_t j = 0; j < P; ++j) {
@@ -249,18 +306,30 @@ bool tryExactForwardSensitivities(
     }
 
     bool ok = true;
-    SUNMatrix A = SUNDenseMatrix(N, N, sunctx);
-    SUNLinearSolver LS = SUNLinSol_Dense(yVec, A, sunctx);
-    if (CVodeInit(cvodeMem, exactSensRhs, simOpts.tStart, yVec) != CV_SUCCESS ||
+    SUNMatrix A = block ? nullptr : SUNDenseMatrix(N, N, sunctx);
+    SUNLinearSolver LS = block ? SUNLinSolNewEmpty(sunctx)
+                               : (A ? SUNLinSol_Dense(yVec, A, sunctx) : nullptr);
+    if (block && LS) {
+        work.cvode = cvodeMem;
+        LS->content = &work;
+        LS->ops->gettype = [](SUNLinearSolver) { return SUNLINEARSOLVER_MATRIX_EMBEDDED; };
+        LS->ops->solve = solveBlockNewton;
+        LS->ops->free = [](SUNLinearSolver l) -> SUNErrCode {
+            l->content = nullptr; // borrowed stack workspace
+            SUNLinSolFreeEmpty(l);
+            return SUN_SUCCESS;
+        };
+    }
+    if (!LS || CVodeInit(cvodeMem, exactSensRhs, simOpts.tStart, yVec) != CV_SUCCESS ||
         CVodeSStolerances(cvodeMem, std::min(simOpts.rtol, 1e-10), std::min(simOpts.atol, 1e-12)) != CV_SUCCESS ||
         CVodeSetUserData(cvodeMem, &data) != CV_SUCCESS ||
-        CVodeSetMaxNumSteps(cvodeMem, 100000) != CV_SUCCESS ||
+        CVodeSetMaxNumSteps(cvodeMem, block && simOpts.maxNumSteps ? simOpts.maxNumSteps : 100000) != CV_SUCCESS ||
+        (block && simOpts.maxStep > 0.0 && CVodeSetMaxStep(cvodeMem, simOpts.maxStep) != CV_SUCCESS) ||
         CVodeSetLinearSolver(cvodeMem, LS, A) != CV_SUCCESS) {
         ok = false;
     }
 
     const auto& groups = baseInteg.getCompiledGroups();
-    Jout = DenseMatrix(yBase.size(), P, 0.0);
 
     auto recordSlice = [&](std::size_t tIdx) {
         const sunrealtype* cur = N_VGetArrayPointer(yVec);
@@ -274,6 +343,7 @@ bool tryExactForwardSensitivities(
                     if (options.scaleByObservableValues && std::abs(yBase[row]) > 1e-12) {
                         dVal /= std::abs(yBase[row]);
                     }
+                    if (!std::isfinite(dVal)) ok = false;
                     Jout(row, j) = dVal;
                 }
             } else {
@@ -290,6 +360,7 @@ bool tryExactForwardSensitivities(
                     if (options.scaleByObservableValues && std::abs(yBase[row]) > 1e-12) {
                         dVal /= std::abs(yBase[row]);
                     }
+                    if (!std::isfinite(dVal)) ok = false;
                     Jout(row, j) = dVal;
                 }
             }
@@ -298,7 +369,7 @@ bool tryExactForwardSensitivities(
 
     if (ok) {
         sunrealtype tReached = simOpts.tStart;
-        for (std::size_t k = 0; k < outTimes.size(); ++k) {
+        for (std::size_t k = 0; ok && k < outTimes.size(); ++k) {
             if (outTimes[k] > tReached) {
                 if (CVode(cvodeMem, outTimes[k], yVec, &tReached, CV_NORMAL) < 0) {
                     ok = false;
@@ -309,11 +380,12 @@ bool tryExactForwardSensitivities(
         }
     }
 
-    SUNLinSolFree(LS);
-    SUNMatDestroy(A);
     CVodeFree(&cvodeMem);
+    SUNLinSolFree(LS);
+    if (A) SUNMatDestroy(A);
     N_VDestroy(yVec);
     SUNContext_Free(&sunctx);
+    if (ok) mode = block ? "block_forward" : "exact_forward";
     return ok;
 }
 
@@ -406,10 +478,7 @@ FimResult FimAnalyzer::analyze(
     if (options.useExactSensitivities) {
         exactOk = tryExactForwardSensitivities(
             model, network, paramNames, origParams, origValues, simOpts, obsIndices,
-            fallbackToSpecies, yBase, options, J);
-        if (exactOk) {
-            usedMode = "exact_forward";
-        }
+            fallbackToSpecies, yBase, options, J, usedMode);
     }
     if (!exactOk) {
         for (std::size_t j = 0; j < P; ++j) {
@@ -462,6 +531,8 @@ FimResult FimAnalyzer::analyze(
 
     auto res = analyzeJacobian(J, paramNames, labels, options);
     res.sensitivityMode = usedMode;
+    res.parameterDerivativeMethod = exactOk ? "central_difference_coefficients_and_seeds"
+                                            : "central_difference_trajectories";
     return res;
 }
 
@@ -641,6 +712,7 @@ std::string FimResult::toJSON() const {
     std::ostringstream oss;
     oss << "{\n";
     oss << "  \"sensitivityMode\": \"" << io::escapeJsonString(sensitivityMode) << "\",\n";
+    oss << "  \"parameterDerivativeMethod\": \"" << io::escapeJsonString(parameterDerivativeMethod) << "\",\n";
     oss << "  \"parameterNames\": [";
     for (std::size_t i = 0; i < parameterNames.size(); ++i) {
         if (i > 0) oss << ", ";

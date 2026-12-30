@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <stdexcept>
@@ -269,6 +270,71 @@ end model
     const auto fim = FimAnalyzer::analyze(*model, net, opts);
     CHECK(fim.jacobian(0, 0) == Approx(2000));
 }
+
+TEST_CASE("Block forward propagates nonlinear and zero-rate gradients beyond the dense limit",
+          "[analysis][math][fim][block_forward]") {
+    // 16 disjoint A_i+B_i -> 0 pairs. With equal starts each A_i(t) is
+    // c0/(1+k_i*c0*t). 32 species * (1+17 parameters) = 576.
+    constexpr int pairs = 16;
+    std::ostringstream params, types, seeds, obs, rules;
+    FimOptions opts;
+    opts.parameterNames = {"c"};
+    std::vector<double> rates;
+    for (int i = 0; i < pairs; ++i) {
+        auto id = std::to_string(i);
+        rates.push_back(i == pairs-1 ? 1000.0 : i * 0.02);
+        params << "k" << i << " " << rates.back() << "\n";
+        types << "A" << i << "()\nB" << i << "()\n";
+        seeds << "A" << i << "()@cell c [M]\nB" << i << "()@cell c [M]\n";
+        obs << "Molecules X" << i << " A" << i << "()\n";
+        // Authored TotalRate suppresses compartment/symmetry factors, not
+        // the mass-action reactant populations.
+        rules << "A" << i << "()@cell + B" << i << "()@cell -> 0 k" << i << " TotalRate\n";
+        opts.parameterNames.push_back("k" + id);
+    }
+    const auto source = std::string(R"(setOption("NumberPerQuantityUnit",1000.0)
+begin model
+begin units
+  substanceUnits = molecule
+  volumeUnits = L
+  timeUnits = s
+end units
+begin parameters
+  c 0.003 [M]
+)") + params.str() + "end parameters\nbegin compartments\ncell 3 2 [L]\nend compartments\n"
+        "begin molecule types\n" + types.str() + "end molecule types\nbegin seed species\n" +
+        seeds.str() + "end seed species\nbegin observables\n" + obs.str() +
+        "end observables\nbegin reaction rules\n" + rules.str() + "end reaction rules\nend model\n";
+    auto model = bng::parser::parseModel(source);
+    REQUIRE(model);
+    const auto net = bng::engine::NetworkGenerator(*model).generateNative();
+    REQUIRE(net.species.size() == 2*pairs);
+    REQUIRE(net.species.get(0).getAmount() == Approx(6.0));
+    opts.odeOptions.sampleTimes = {0.0, 0.003, 0.2, 1.0};
+    opts.odeOptions.rtol = 1e-11;
+    opts.odeOptions.atol = 1e-13;
+    const auto fim = FimAnalyzer::analyze(*model, net, opts);
+    REQUIRE(fim.sensitivityMode == "block_forward");
+    CHECK(fim.parameterDerivativeMethod == "central_difference_coefficients_and_seeds");
+    REQUIRE(fim.jacobian.rows == opts.odeOptions.sampleTimes.size() * pairs);
+    REQUIRE(fim.jacobian.cols == pairs + 1);
+    for (std::size_t q = 0; q < opts.odeOptions.sampleTimes.size(); ++q) {
+        const auto t = opts.odeOptions.sampleTimes[q];
+        for (int i = 0; i < pairs; ++i) {
+            const auto row = q * pairs + i;
+            const double denom = 1.0 + 6.0 * rates[i] * t;
+            CAPTURE(t, i);
+            CHECK(fim.jacobian(row, 0) == Approx(2000.0 / (denom*denom)).epsilon(2e-6).margin(1e-9));
+            for (int j = 0; j < pairs; ++j) {
+                const double expected = i == j ? -36.0 * t / (denom*denom) : 0.0;
+                CHECK(fim.jacobian(row, 1+j) == Approx(expected).epsilon(2e-6).margin(2e-9));
+            }
+        }
+    }
+    CHECK(model->getParameters().evaluate("c") == Approx(0.003));
+    CHECK(net.species.get(0).getAmount() == Approx(6.0));
+}
+
 
 TEST_CASE("Direct SSA analyses cannot freeze a clock or ignore a completion delay",
           "[analysis][math][fpt]") {
