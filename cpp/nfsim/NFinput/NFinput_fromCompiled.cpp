@@ -2010,6 +2010,49 @@ bool addEnergyPatternsFromCompiled(const bng::compile::CompiledModel& model,
     if (!std::isfinite(phi)) return false;
 
     auto* energyFunction = new NFcore::EnergyFunction(phi, rt);
+
+    // Mirror NFinput::sitesThatCanBind: collect every (moleculeType, runtimeSite)
+    // that appears bound anywhere in the model so energy-pattern expansion can
+    // drop redundant "unbound" flags on sites nothing can bind.
+    std::set<std::pair<std::string, std::string>> canBind;
+    const auto collectBindableSites = [&](const bng::compile::Pattern& pattern) {
+        for (const auto& mol : pattern.molecules()) {
+            if (!mol.moleculeTypeId.has_value()) continue;
+            const auto* td = model.moleculeType(*mol.moleculeTypeId);
+            if (td == nullptr) continue;
+            for (const auto& site : mol.sites) {
+                if (!site.componentType.has_value()) continue;
+                auto hasBound = [](const bng::compile::PatternBondDescriptor& bond) {
+                    return (bond.kind == bng::compile::BondConstraintKind::Exact &&
+                            bond.group.value != 0) ||
+                           bond.kind == bng::compile::BondConstraintKind::Bound;
+                };
+                bool bound = false;
+                if (site.bondConstraints.empty()) {
+                    bound = hasBound({site.bondConstraint, site.bondKind, site.bondGroup});
+                } else {
+                    for (const auto& bond : site.bondConstraints) {
+                        if (hasBound(bond)) { bound = true; break; }
+                    }
+                }
+                if (bound) {
+                    const auto rName = runtimeComponentName(model, *site.componentType);
+                    if (!rName.empty()) canBind.emplace(td->name, rName);
+                }
+            }
+        }
+    };
+    for (const auto& seed : model.seeds()) collectBindableSites(seed.pattern);
+    for (const auto& rule : model.rules()) {
+        for (const auto& p : rule.reactantPatterns()) collectBindableSites(p);
+        for (const auto& p : rule.productPatterns()) collectBindableSites(p);
+    }
+    for (const auto& obs : model.observables()) {
+        for (const auto& term : obs.terms) collectBindableSites(term.pattern);
+    }
+    for (const auto& ef : model.energyFactors()) collectBindableSites(ef.pattern);
+    for (const auto& pm : model.populationMaps()) collectBindableSites(pm.pattern);
+
     std::set<std::string> ids;
     for (std::size_t patternIndex = 0;
          patternIndex < model.energyFactors().size(); ++patternIndex) {
@@ -2131,6 +2174,14 @@ bool addEnergyPatternsFromCompiled(const bng::compile::CompiledModel& model,
             second.isUnbound = false;
             first.bondPartnerId = info.molecules[bond.mol2].xmlId;
             second.bondPartnerId = info.molecules[bond.mol1].xmlId;
+        }
+        for (auto& epMol : info.molecules) {
+            for (auto& epComp : epMol.components) {
+                if (epComp.isUnbound &&
+                    canBind.count(std::make_pair(epMol.typeName, epComp.name)) == 0) {
+                    epComp.isUnbound = false;
+                }
+            }
         }
 
         NFinput::addSymmetricExpandedEnergyPattern(energyFunction, info, system);

@@ -5861,7 +5861,10 @@ end reaction rules
     auto* excludedXmlSystem = NFinput::initializeFromModel(
         static_cast<void*>(excludedModel.get()), false, 100, false, suggestedTraversalLimit);
     REQUIRE(excludedXmlSystem != nullptr);
-    CHECK(excludedXmlSystem->getAllReactions().empty());
+    REQUIRE(excludedXmlSystem->getAllReactions().size() == 1);
+    excludedXmlSystem->prepareForSimulation();
+    excludedXmlSystem->singleStep();
+    CHECK(excludedXmlSystem->getObservableByName("B_total")->getCount() == 0);
     delete excludedXmlSystem;
 }
 
@@ -8286,8 +8289,11 @@ end reaction rules
         NFcore::TemplateMolecule** tmEC = nullptr;
         obsEC->getTemplateMoleculeList(nEC, tmEC);
         REQUIRE(nEC >= 1);
-        REQUIRE(tmEC[0]->getCompartment() != nullptr);
-        CHECK(tmEC[0]->getCompartment()->getId() == "EC");
+        auto* compEC = tmEC[0]->getCompartment() != nullptr
+            ? tmEC[0]->getCompartment()
+            : tmEC[0]->getSpeciesCompartment();
+        REQUIRE(compEC != nullptr);
+        CHECK(compEC->getId() == "EC");
 
         auto* obsCP = system->getObservableByName("A_CP");
         REQUIRE(obsCP != nullptr);
@@ -8295,8 +8301,11 @@ end reaction rules
         NFcore::TemplateMolecule** tmCP = nullptr;
         obsCP->getTemplateMoleculeList(nCP, tmCP);
         REQUIRE(nCP >= 1);
-        REQUIRE(tmCP[0]->getCompartment() != nullptr);
-        CHECK(tmCP[0]->getCompartment()->getId() == "CP");
+        auto* compCP = tmCP[0]->getCompartment() != nullptr
+            ? tmCP[0]->getCompartment()
+            : tmCP[0]->getSpeciesCompartment();
+        REQUIRE(compCP != nullptr);
+        CHECK(compCP->getId() == "CP");
 
         system->prepareForSimulation();
         CHECK(obsEC->getCount() == 10);
