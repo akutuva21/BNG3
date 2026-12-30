@@ -172,7 +172,7 @@ BNG_HOST_EXPORT void bng_host_free(void* p);
  *        "analyze"                  { bngl_source?, source_name?,
  *                                     analysis: "crnt"|"fim"|"flux"|
  *                                     "bifurcation_stability"|"network_metrics"|
- *                                     "lna"|"nca"|"fit_parameters"|
+ *                                     "lna"|"lna_selected_endpoint"|"nca"|"fit_parameters"|
  *                                     "profile_likelihood"|"abc_smc"|"sobol"|
  *                                     "temporal_it",
  *                                     parameter_overrides?, species_overrides?,

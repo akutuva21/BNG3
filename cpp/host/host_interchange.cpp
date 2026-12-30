@@ -751,6 +751,67 @@ BNG_HOST_NOINLINE HostResponse handleBnglToExport(const JsonValue& req) {
     }
 }
 
+BNG_HOST_NOINLINE std::string runSelectedLna(PreparedModel& pm, const JsonValue* options,
+                                           const bng::actions::InMemoryExecutionOptions& limits) {
+    if (!options || !options->isObject())
+        throw std::invalid_argument("Selected LNA requires an options object");
+    if (!pm.model->getActions().empty() || !pm.model->getSimulationProtocol().empty() ||
+        !pm.model->getEvents().empty())
+        throw std::invalid_argument("Selected LNA requires a declarative model without authored actions or events");
+    const auto* sel = getField(*options,"observable_names");
+    const auto names = getOptionalStringArray(*options,"observable_names");
+    if (!sel || !sel->isArray() || names.size() != sel->asArray().size() || names.empty() || names.size() > 8)
+        throw std::invalid_argument("Selected LNA requires 1 to 8 named linear observables");
+    double tEnd = 0, steps = 256;
+    bng::analysis::SelectedLnaOptions opts;
+    for (const auto& [key,value] : options->asObject()) {
+        if (key == "observable_names") continue;
+        if (!value.isNumber() || !std::isfinite(value.asNumber()) || value.asNumber() <= 0)
+            throw std::invalid_argument("Selected LNA: expected a finite positive value for " + key);
+        if (key == "t_end") tEnd = value.asNumber();
+        else if (key == "mean_steps") steps = value.asNumber();
+        else if (key == "volume") opts.volume = value.asNumber();
+        else if (key == "adjoint_atol") opts.atol = value.asNumber();
+        else if (key == "adjoint_rtol") opts.rtol = value.asNumber();
+        else throw std::invalid_argument("Selected LNA: unsupported option " + key);
+    }
+    if (tEnd <= 0 || steps > 100000 || std::floor(steps) != steps)
+        throw std::invalid_argument("Selected LNA requires t_end > 0 and integer mean_steps in [1,100000]");
+    pm.exec->ensureNetwork(limits);
+    const auto& net = *pm.exec->state().network;
+    const auto width = net.species.size() + pm.model->getObservables().size() + pm.model->getFunctions().size();
+    if (width > 4194304/(static_cast<std::size_t>(steps)+1))
+        throw std::length_error("Selected LNA: mean-trajectory storage budget exceeded");
+    bng::engine::OdeOptions ode;
+    ode.method = "cvode";
+    ode.sparse = true;
+    ode.nSteps = static_cast<std::size_t>(steps);
+    ode.tEnd = tEnd;
+    bng::engine::OdeResult path;
+    {
+        bng::engine::OdeIntegrator integrator(*pm.model, net);
+        path = integrator.integrate(ode);
+    }
+    if (path.truncated || path.stoppedByCondition || path.timePoints.empty() || path.timePoints.back() != tEnd)
+        throw std::runtime_error("Selected LNA mean did not reach requested endpoint");
+    const auto out = bng::analysis::LnaAnalyzer::analyzeSelectedEndpoint(*pm.model,net,path,names,opts);
+    JsonWriter json;
+    json << "{\"time\":" << jsonDouble(out.time) << ",\"fullDim\":" << net.species.size()
+         << ",\"reactionCount\":" << net.reactions.size() << ",\"observableNames\":[";
+    for (std::size_t a = 0; a < names.size(); ++a) json << (a ? "," : "") << jsonString(names[a]);
+    json << "],\"means\":[";
+    for (std::size_t a = 0; a < names.size(); ++a) json << (a ? "," : "") << jsonDouble(out.means[a]);
+    json << "],\"covariance\":[";
+    for (std::size_t a = 0; a < names.size(); ++a) {
+        json << (a ? ",[" : "[");
+        for (std::size_t b = 0; b < names.size(); ++b)
+            json << (b ? "," : "") << jsonDouble(out.covariance(a,b));
+        json << "]";
+    }
+    json << "]}";
+    return json.takeString();
+}
+
 BNG_HOST_NOINLINE std::string runAnalysisLna(PreparedModel& pm, const JsonValue* optsObj) {
     bng::analysis::LnaOptions opts;
     bool wantTimeCourse = false;
@@ -1417,6 +1478,12 @@ BNG_HOST_NOINLINE HostResponse handleAnalyze(const JsonValue& req) {
             resultJson = bng::analysis::QssaReducer::reduce(
                              *pm.model, *pm.exec->state().network, opts)
                              .toJSON();
+        } else if (analysis == "lna_selected_endpoint") {
+            execOpts.maxSpeciesBudget = BNG_HOST_DEFAULT_MAX_SPECIES;
+            execOpts.maxReactionsBudget = BNG_HOST_DEFAULT_MAX_REACTIONS;
+            execOpts.maxIterationsBudget = BNG_HOST_DEFAULT_MAX_ITERATIONS;
+            auto pm = requireBngl(false);
+            resultJson = runSelectedLna(pm, optsObj, execOpts);
         } else if (analysis == "lna") {
             auto pm = requireBngl(true);
             resultJson = runAnalysisLna(pm, optsObj);
