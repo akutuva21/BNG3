@@ -389,6 +389,129 @@ LnaTimeCourseResult LnaAnalyzer::analyzeTimeCourse(
     return out;
 }
 
+SelectedLnaResult LnaAnalyzer::analyzeSelectedEndpoint(
+    const ast::Model& model, const engine::GeneratedNetwork& net,
+    const engine::OdeResult& path, const std::vector<std::string>& names,
+    const SelectedLnaOptions& opts) {
+    const std::size_t n = net.species.size(), k = names.size();
+    if (!k || !n || !std::isfinite(opts.volume) || opts.volume <= 0 ||
+        !std::isfinite(opts.rtol) || opts.rtol <= 0 || !std::isfinite(opts.atol) ||
+        opts.atol <= 0 || !opts.maxAttempts)
+        throw std::invalid_argument("Selected LNA: invalid dimensions, volume or tolerances");
+    const auto limit = std::vector<double>().max_size();
+    if (k > limit || n > limit-k || n+k > limit/k)
+        throw std::length_error("Selected LNA: workspace size overflow");
+    if (!net.generationConverged || net.generationPrunedSpecies)
+        throw std::invalid_argument("Selected LNA requires a complete, unpruned generated network");
+    if (!model.getEvents().empty() || !model.getSimulationProtocol().empty() ||
+        !model.getCompartments().empty())
+        throw std::invalid_argument("Selected LNA does not support events, protocols or explicit compartments");
+    engine::requireNoDelayedSemantics(model, net, "selected LNA");
+    if (path.truncated || path.stoppedByCondition || path.batchSize || path.eventCount ||
+        !path.firingLog.empty() || path.timePoints.empty() || path.timePoints.size() != path.concentrations.size())
+        throw std::invalid_argument("Selected LNA requires a complete deterministic mean path");
+    for (std::size_t i = 0; i < path.timePoints.size(); ++i) {
+        if (!std::isfinite(path.timePoints[i]) || (i && !(path.timePoints[i] > path.timePoints[i-1])) ||
+            path.concentrations[i].size() != n)
+            throw std::invalid_argument("Selected LNA: invalid mean trajectory dimensions or times");
+        for (double x : path.concentrations[i]) if (!std::isfinite(x) || x < 0)
+            throw std::invalid_argument("Selected LNA: nonfinite or negative mean");
+    }
+    const engine::OdeIntegrator integ(model, net);
+    const auto& fixed = integ.getFixedSpecies();
+    for (std::size_t i = 0; i < n; ++i) if (fixed[i])
+        for (const auto& row : path.concentrations) if (row[i] != path.concentrations.front()[i])
+            throw std::invalid_argument("Selected LNA: fixed species varies along mean path");
+    const auto& rxns = integ.getCompiledReactions();
+    for (const auto& r : rxns) {
+        if (r.isFunctional || r.isTimeDependent || r.isAbsoluteFlux || r.isRateRuleChannel ||
+            r.reactantIndices.size() > 2 || !std::isfinite(r.rateConstant) || r.rateConstant < 0)
+            throw std::invalid_argument("Selected LNA requires nonnegative constant mass-action coefficients and at most two reactants");
+    }
+    const std::size_t cov = n*k, dim = cov+k*k;
+    std::vector<double> z(dim); // [species x observables adjoint | k x k covariance]
+    SelectedLnaResult out{path.timePoints.back(), names, std::vector<double>(k), DenseMatrix(k,k)};
+    const auto& groups = integ.getCompiledGroups();
+    for (std::size_t a = 0; a < k; ++a) {
+        if (std::find(names.begin(), names.begin()+a, names[a]) != names.begin()+a)
+            throw std::invalid_argument("Selected LNA: duplicate observable " + names[a]);
+        const auto g = std::find_if(groups.begin(), groups.end(), [&](const auto& group) {
+            return group.name == names[a];
+        });
+        if (g == groups.end()) throw std::invalid_argument("Selected LNA: unknown observable " + names[a]);
+        for (const auto& [i,w] : g->entries) {
+            if (!fixed[i]) z[i*k+a] += w;
+            out.means[a] += w * path.concentrations.back()[i];
+        }
+        if (!std::isfinite(out.means[a])) throw std::runtime_error("Selected LNA: nonfinite observable mean");
+    }
+    std::vector<double> d1(dim), d2(dim), d3(dim), d4(dim), trial(dim), jump(k), y(n);
+    std::size_t attempts = 0;
+    for (std::size_t hi = path.timePoints.size()-1; hi > 0; --hi) {
+        const double span = path.timePoints[hi] - path.timePoints[hi-1];
+        if (!std::isfinite(span)) throw std::invalid_argument("Selected LNA: nonfinite time interval");
+        // Reverse elapsed time: U'=J^T U, K'=U^T D U. Form only nu^T U for each channel.
+        const auto rhs = [&](double s, const std::vector<double>& v, std::vector<double>& d) {
+            const double f = s/span;
+            for (std::size_t i = 0; i < n; ++i)
+                y[i] = (1-f)*path.concentrations[hi][i] + f*path.concentrations[hi-1][i];
+            std::fill(d.begin(), d.end(), 0.0);
+            for (const auto& r : rxns) {
+                std::fill(jump.begin(), jump.end(), 0.0);
+                for (auto i : r.productIndices) if (!fixed[i])
+                    for (std::size_t a = 0; a < k; ++a) jump[a] += v[i*k+a];
+                for (auto i : r.reactantIndices) if (!fixed[i])
+                    for (std::size_t a = 0; a < k; ++a) jump[a] -= v[i*k+a];
+                double flux = r.rateConstant;
+                const auto& reactants = r.reactantIndices;
+                for (std::size_t j = 0; j < reactants.size(); ++j) {
+                    const auto i = reactants[j];
+                    flux *= y[i];
+                    if (fixed[i]) continue;
+                    // Product rule without division: valid at zero and for repeated reactants.
+                    const double grad = reactants.size() == 2 ? r.rateConstant*y[reactants[1-j]] : r.rateConstant;
+                    for (std::size_t a = 0; a < k; ++a) d[i*k+a] += grad*jump[a];
+                }
+                for (std::size_t a = 0; a < k; ++a)
+                    for (std::size_t b = a; b < k; ++b)
+                        d[cov+a*k+b] += (flux/opts.volume)*jump[a]*jump[b];
+            }
+        };
+        // Embedded Bogacki-Shampine 3(2). The accepted quadrature has positive weights.
+        double s = 0, h = span;
+        while (s < span) {
+            if (++attempts > opts.maxAttempts || s+h == s || h <= 0)
+                throw std::runtime_error("Selected LNA: adjoint step budget or precision exhausted");
+            rhs(s,z,d1);
+            for (std::size_t j = 0; j < dim; ++j) trial[j] = z[j]+(h/2)*d1[j];
+            rhs(s+h/2,trial,d2);
+            for (std::size_t j = 0; j < dim; ++j) trial[j] = z[j]+(3*h/4)*d2[j];
+            rhs(s+3*h/4,trial,d3);
+            for (std::size_t j = 0; j < dim; ++j) trial[j] = z[j]+h*(2*d1[j]/9+d2[j]/3+4*d3[j]/9);
+            rhs(std::min(span,s+h),trial,d4);
+            double error = 0;
+            for (std::size_t j = 0; j < dim; ++j) {
+                const double e = h*(-5*d1[j]+6*d2[j]+8*d3[j]-9*d4[j])/72;
+                const double scale = opts.atol + opts.rtol*std::max(std::abs(z[j]),std::abs(trial[j]));
+                if (!std::isfinite(e) || !std::isfinite(trial[j]) || !std::isfinite(scale)) {
+                    error = std::numeric_limits<double>::infinity();
+                    break;
+                }
+                error = std::max(error,std::abs(e)/scale);
+            }
+            if (error <= 1) {
+                s = h >= span-s ? span : s+h;
+                z.swap(trial);
+            }
+            h = std::min(span-s,h*std::clamp(0.9/std::cbrt(std::max(error,1e-12)),0.2,5.0));
+        }
+    }
+    for (std::size_t a = 0; a < k; ++a)
+        for (std::size_t b = a; b < k; ++b)
+            out.covariance(a,b) = out.covariance(b,a) = z[cov+a*k+b];
+    return out;
+}
+
 std::string LnaResult::toJSON() const {
     std::ostringstream oss;
     oss << "{\n";

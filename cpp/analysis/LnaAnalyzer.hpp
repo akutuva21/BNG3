@@ -56,6 +56,20 @@ struct LnaTimeCourseResult {
     std::size_t fullDim = 0;
 };
 
+struct SelectedLnaOptions {
+    double volume = 1.0;
+    double rtol = 1e-6; // local adjoint error, not mean-path error
+    double atol = 1e-10;
+    std::size_t maxAttempts = 1000000; // includes rejected steps
+};
+
+struct SelectedLnaResult {
+    double time = 0.0;
+    std::vector<std::string> observableNames;
+    std::vector<double> means;
+    DenseMatrix covariance; // in request order
+};
+
 class LnaAnalyzer {
 public:
     static LnaResult analyzeAtState(
@@ -69,6 +83,12 @@ public:
         const ast::Model& model,
         const engine::GeneratedNetwork& network,
         const LnaOptions& options = {});
+
+    // Deterministic start, one endpoint, piecewise-linear deterministic mean path.
+    static SelectedLnaResult analyzeSelectedEndpoint(
+        const ast::Model& model, const engine::GeneratedNetwork& network,
+        const engine::OdeResult& meanPath, const std::vector<std::string>& observableNames,
+        const SelectedLnaOptions& options = {});
 
     static LnaTimeCourseResult analyzeTimeCourse(
         const ast::Model& model,

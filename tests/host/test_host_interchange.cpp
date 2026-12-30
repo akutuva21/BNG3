@@ -501,3 +501,170 @@ TEST_CASE("bng3_interchange analyze supports all 12 analysis kinds", "[host][int
         REQUIRE(r.json.find("B: 0 -> 1 (+1)") != std::string::npos);
     }
 }
+
+TEST_CASE("Selected LNA endpoint: analytic limits and dense reference","[host][interchange][lna-selected]") {
+    InterchangeHostClient client;
+    const auto call = [&](const std::string& model, const std::string& analysis,
+                          const std::string& options, bool ok=true) {
+        const auto r = client.call("{\"op\":\"analyze\",\"analysis\":" + jsonEscapeRaw(analysis) +
+            ",\"bngl_source\":" + jsonEscapeRaw(model) + ",\"options\":" + options + "}");
+        INFO(r.json);
+        bng::host::JsonValue root;
+        std::string err;
+        REQUIRE(bng::host::JsonParser(r.json).parseRootObject(root,err));
+        REQUIRE(bng::host::getField(root,"ok")->asBool() == ok);
+        if (!ok) return root;
+        const auto* result = bng::host::getField(root,"result");
+        REQUIRE(result);
+        return *result;
+    };
+    const std::string selected = "lna_selected_endpoint";
+    SECTION("Immigration from a clamped species and death from deterministic start") {
+        const auto r = call(R"(begin model
+begin parameters
+ kb 0.3
+ kd 0.5
+end parameters
+begin molecule types
+ A()
+ F()
+end molecule types
+begin seed species
+ A() 4
+ $F() 10
+end seed species
+begin observables
+ Molecules X A()
+ Molecules Fixed F()
+end observables
+begin reaction rules
+ F() -> A() kb
+ A() -> 0 kd
+end reaction rules
+end model)",selected,R"({"observable_names":["Fixed","X"],"t_end":2,"volume":2})");
+        const double p=std::exp(-1.0);
+        const auto& m=bng::host::getField(r,"means")->asArray();
+        const auto& c=bng::host::getField(r,"covariance")->asArray();
+        CHECK(m.at(0).asNumber() == Catch::Approx(10));
+        CHECK(m.at(1).asNumber() == Catch::Approx(4*p+6*(1-p)).epsilon(1e-6));
+        CHECK(c.at(0).asArray().at(0).asNumber() == 0);
+        CHECK(c.at(0).asArray().at(1).asNumber() == 0);
+        CHECK(c.at(1).asArray().at(1).asNumber() == Catch::Approx((4*p*(1-p)+6*(1-p))/2).epsilon(1e-5));
+    }
+    SECTION("Binomial conversion: weighted projections and conserved total") {
+        std::string model = kSimpleDecayBngl;
+        model.insert(model.find("end observables")," Molecules TwiceA A(),A()\n Molecules Total A(),B()\n");
+        const auto r = call(model,selected,R"({"observable_names":["B_obs","TwiceA","Total"],"t_end":4})");
+        const auto& c = bng::host::getField(r,"covariance")->asArray();
+        const double p=std::exp(-1.), v=100*p*(1-p), w[]={-1,2,0};
+        for (std::size_t a=0; a<3; ++a) for (std::size_t b=0; b<3; ++b)
+            CHECK(c.at(a).asArray().at(b).asNumber() == Catch::Approx(v*w[a]*w[b]).margin(2e-4));
+    }
+    SECTION("Nonlinear catalyst ramp: time-varying coupled Jacobian and cross covariance") {
+        const auto r = call(R"(begin model
+begin parameters
+ birth 2
+ k 0.1
+end parameters
+begin molecule types
+ A()
+ B()
+ C()
+end molecule types
+begin seed species
+ A() 1
+ B() 10
+ C() 0
+end seed species
+begin observables
+ Molecules Catalyst A()
+ Molecules Product C()
+end observables
+begin reaction rules
+ 0 -> A() birth
+ A() + B() -> A() + C() k
+end reaction rules
+end model)",selected,R"({"observable_names":["Product","Catalyst"],"t_end":2,"mean_steps":512})");
+        const double t=2,k=.1,birth=2,b=10*std::exp(-k*(t+birth*t*t/2));
+        const auto& c = bng::host::getField(r,"covariance")->asArray();
+        // Cov(terminal A, integrated A)=birth*t^2/2; Var(integrated A)=birth*t^3/3.
+        CHECK(c.at(1).asArray().at(1).asNumber() == Catch::Approx(birth*t).epsilon(2e-6));
+        CHECK(c.at(0).asArray().at(1).asNumber() == Catch::Approx(k*b*birth*t*t/2).epsilon(2e-5));
+        CHECK(c.at(0).asArray().at(0).asNumber() ==
+              Catch::Approx(b*(1-b/10)+k*k*b*b*birth*t*t*t/3).epsilon(2e-5));
+    }
+    SECTION("Nonlinear repeated-reactant loss: analytic LNA and direct dense time course") {
+        const std::string model = R"(begin model
+begin parameters
+ k 0.01
+end parameters
+begin molecule types
+ A()
+end molecule types
+begin seed species
+ A() 60
+end seed species
+begin observables
+ Molecules X A()
+end observables
+begin reaction rules
+ A() + A() -> 0 k
+end reaction rules
+end model)";
+        const auto r = call(model,selected,R"({"observable_names":["X"],"t_end":2,"mean_steps":512})");
+        const double x = bng::host::getField(r,"means")->asArray().at(0).asNumber();
+        const double v = bng::host::getField(r,"covariance")->asArray().at(0).asArray().at(0).asNumber();
+        CHECK(v == Catch::Approx((2./3)*x*(1-std::pow(x/60,3))).epsilon(2e-5));
+        const auto ref = call(model,"lna",R"({"time_course":true,"t_end":2,"n_steps":512})");
+        CHECK(v == Catch::Approx(bng::host::getField(ref,"variances")->asArray().back().asArray().at(0).asNumber()).epsilon(2e-6));
+    }
+    SECTION("Reject unknown ambiguous or unsupported requests") {
+        for (const auto& options : {
+            R"({"observable_names":["nope"],"t_end":1})",
+            R"({"observable_names":["A_obs",false],"t_end":1})",
+            R"({"observable_names":["A_obs","A_obs"],"t_end":1})",
+            R"({"observable_names":["A_obs"],"t_end":1,"volume":0})",
+            R"({"observable_names":["A_obs"],"t_end":1,"mean_steps":1.2})",
+            R"({"observable_names":["A_obs"],"t_end":1,"initial_covariance":[1]})"})
+            call(kSimpleDecayBngl,selected,options,false);
+        std::string model=kSimpleDecayBngl;
+        model.replace(model.find("k1 0.25"),7,"k1 time+0.25");
+        call(model,selected,R"({"observable_names":["A_obs"],"t_end":1})",false);
+    }
+}
+
+// Opt in to scale cases; run one SECTION in each process for RSS/wall measurements.
+TEST_CASE("Selected LNA scaling at matched analytic accuracy","[.][lna-selected-scale]") {
+    int n=0;
+    bool dense=false;
+    SECTION("selected-32") { n=32; }
+    SECTION("dense-32") { n=32; dense=true; }
+    SECTION("selected-128") { n=128; }
+    SECTION("dense-128") { n=128; dense=true; }
+    std::string s="begin model\nbegin parameters\n k 0.25\nend parameters\nbegin molecule types\n A(s";
+    for (int i=0;i<n;++i) s+="~u"+std::to_string(i);
+    s+=")\nend molecule types\nbegin seed species\n";
+    for (int i=0;i<n;++i) s+=" A(s~u"+std::to_string(i)+") 10\n";
+    s+="end seed species\nbegin observables\n Molecules Total A(s)\nend observables\n"
+       "begin reaction rules\n A(s) -> 0 k\nend reaction rules\nend model\n";
+    InterchangeHostClient client;
+    std::string options = dense ? R"({"time_course":true,"sparse":true,"t_end":1,"n_steps":32})"
+                                : R"({"observable_names":["Total"],"t_end":1,"mean_steps":32})";
+    const auto r=client.call("{\"op\":\"analyze\",\"analysis\":"+jsonEscapeRaw(dense?"lna":"lna_selected_endpoint")
+        +",\"bngl_source\":"+jsonEscapeRaw(s)+",\"options\":"+options+"}");
+    bng::host::JsonValue root;
+    std::string err;
+    REQUIRE(bng::host::JsonParser(r.json).parseRootObject(root,err));
+    REQUIRE(bng::host::getField(root,"ok")->asBool());
+    const auto& result=*bng::host::getField(root,"result");
+    double v=0;
+    if (dense) {
+        const auto& row=bng::host::getField(result,"variances")->asArray().back().asArray();
+        REQUIRE(row.size()==static_cast<std::size_t>(n));
+        for (const auto& x:row) v+=x.asNumber(); // independent channels
+    } else {
+        v=bng::host::getField(result,"covariance")->asArray().at(0).asArray().at(0).asNumber();
+    }
+    const double p=std::exp(-.25);
+    CHECK(v==Catch::Approx(10*n*p*(1-p)).epsilon(1e-5));
+}
