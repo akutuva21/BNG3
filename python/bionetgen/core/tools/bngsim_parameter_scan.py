@@ -248,7 +248,7 @@ def detect_inprocess_scan(actions_items, bngl_text=None):
 
     scan_action = actions_items[-1]
     action_type = types[-1]
-    args = {k: v for k, v in (getattr(scan_action, "args", None) or {}).items()}
+    args = dict(getattr(scan_action, "args", None) or {})
 
     for key in args:
         if (

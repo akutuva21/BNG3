@@ -1218,9 +1218,7 @@ def _find_c_unary_operand_end(expr: str, start: int) -> int:
     while i < n and expr[i].isspace():
         i += 1
     while i < n:
-        if expr[i] == "!" and not expr.startswith("!=", i):
-            i += 1
-        elif expr[i] in "+-":
+        if (expr[i] == "!" and not expr.startswith("!=", i)) or expr[i] in "+-":
             i += 1
         else:
             break

@@ -216,7 +216,7 @@ class bngmodel:
         model_lines = []
         # gotta check for "before model" type actions
         if hasattr(self, "actions"):
-            ablock = getattr(self, "actions")
+            ablock = self.actions
             if len(ablock.before_model) > 0:
                 for baction in ablock.before_model:
                     model_lines.append(str(baction) + "\n")
@@ -266,10 +266,10 @@ class bngmodel:
         try:
             block_adder = getattr(self, "add_{}_block".format(bname))
             block_adder(block)
-        except AttributeError:
+        except AttributeError as exc:
             raise BNGModelError(
                 self.model_path, message=f"Block type {bname} is not supported."
-            )
+            ) from exc
 
     def add_empty_block(self, block_name):
         """
@@ -285,10 +285,10 @@ class bngmodel:
         try:
             block_adder = getattr(self, "add_{}_block".format(bname))
             block_adder()
-        except AttributeError:
+        except AttributeError as exc:
             raise BNGModelError(
                 self.model_path, message=f"Block type {bname} is not supported."
-            )
+            ) from exc
 
     def add_parameters_block(self, block=None):
         """
@@ -642,7 +642,7 @@ class bngmodel:
 
                 self.simulator = bng.sim_getter(model_file=sbml_name, sim_type=sim_type)
                 # let's deal with observables here
-                selections = ["time"] + [obs for obs in self.observables]
+                selections = ["time"] + list(self.observables)
                 self.simulator.simulator.timeCourseSelections = selections
             finally:
                 shutil.rmtree(tmp_folder, ignore_errors=True)

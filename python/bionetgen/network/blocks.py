@@ -39,7 +39,7 @@ class NetworkBlock:
         return "{} block with {} item(s): {}".format(
             self.name,
             len(self.items),
-            list([i.name for i in self.items.values() if hasattr(i, "name")]),
+            [i.name for i in self.items.values() if hasattr(i, "name")],
         )
 
     def __getitem__(self, key):

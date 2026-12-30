@@ -271,7 +271,7 @@ class BNGGdiff:
                 nodes = curr_node["graph"].get("node", [])
                 if not isinstance(nodes, list):
                     nodes = [nodes]
-                for inode, node in enumerate(nodes):
+                for node in nodes:
                     ckey = curr_keys + [node["@id"]]
                     node_stack.append(
                         (ckey, curr_names + [self._get_node_name(node)], node)
@@ -402,7 +402,7 @@ class BNGGdiff:
                 nodes = curr_node["graph"].get("node", [])
                 if not isinstance(nodes, list):
                     nodes = [nodes]
-                for inode, node in enumerate(nodes):
+                for node in nodes:
                     ckey = curr_keys + [node["@id"]]
                     node_stack.append(
                         (ckey, curr_names + [self._get_node_name(node)], node)
@@ -424,7 +424,7 @@ class BNGGdiff:
                 nodes = curr_node["graph"].get("node", [])
                 if not isinstance(nodes, list):
                     nodes = [nodes]
-                for inode, node in enumerate(nodes):
+                for node in nodes:
                     ckey = curr_keys + [node["@id"]]
                     node_stack.append(
                         (ckey, curr_names + [self._get_node_name(node)], node)
@@ -683,7 +683,7 @@ class BNGGdiff:
                         nodes = curr_node["graph"].get("node", [])
                         if not isinstance(nodes, list):
                             nodes = [nodes]
-                        for inode, node in enumerate(nodes):
+                        for node in nodes:
                             ckey = curr_keys + [node["@id"]]
                             node_stack.append(
                                 (

@@ -209,7 +209,7 @@ class PatternXML(XMLObj):
         molecules = []
         if isinstance(mols, list):
             # list of molecules
-            for imol, mol in enumerate(mols):
+            for mol in mols:
                 mol_obj = self._process_mol(mol)
                 molecules.append(mol_obj)
         else:
@@ -248,7 +248,7 @@ class PatternXML(XMLObj):
         comp_list = []
         if isinstance(xml, list):
             # we have multiple and this is a list
-            for icomp, comp in enumerate(xml):
+            for comp in xml:
                 component = Component()
                 component.name = comp["@name"]
                 if "@label" in comp:
@@ -298,7 +298,7 @@ class PatternListXML:
         patterns = []
         if isinstance(pats, list):
             # we have multiple patterns so this is a list
-            for ipattern, pattern in enumerate(pats):
+            for pattern in pats:
                 patterns.append(PatternXML(pattern).parsed_obj)
         else:
             patterns.append(PatternXML(pats).parsed_obj)
@@ -427,7 +427,7 @@ class SpeciesBlockXML(XMLObj):
 
         if isinstance(xml, list):
             # we have multiple patterns so this is a list
-            for ispec, spec in enumerate(xml):
+            for spec in xml:
                 pattern = PatternXML(spec)
                 count = spec["@concentration"]
                 block.add_species(pattern, count)
@@ -478,21 +478,21 @@ class MoleculeTypeBlockXML(XMLObj):
                     # we have states
                     al_states = comp_dict["ListOfAllowedStates"]["AllowedState"]
                     if isinstance(al_states, list):
-                        for istate, state in enumerate(al_states):
+                        for state in al_states:
                             comp_obj.states.append(state["@id"])
                     else:
                         comp_obj.states.append(al_states["@id"])
                 components.append(comp_obj)
             else:
                 # multiple components
-                for icomp, comp in enumerate(comp_dict):
+                for comp in comp_dict:
                     comp_obj = Component()
                     comp_obj.name = comp["@id"]
                     if "ListOfAllowedStates" in comp:
                         # we have states
                         al_states = comp["ListOfAllowedStates"]["AllowedState"]
                         if isinstance(al_states, list):
-                            for istate, state in enumerate(al_states):
+                            for state in al_states:
                                 comp_obj.states.append(state["@id"])
                         else:
                             comp_obj.states.append(al_states["@id"])
@@ -592,7 +592,7 @@ class RuleBlockXML(XMLObj):
 
         # check for multiple rules and parse each one
         if isinstance(xml, list):
-            for irule, rule in enumerate(xml):
+            for rule in xml:
                 name = rule["@name"]
                 reactants = self.resolve_rxn_side(rule["ListOfReactantPatterns"])
                 products = self.resolve_rxn_side(rule["ListOfProductPatterns"])
@@ -701,7 +701,7 @@ class RuleBlockXML(XMLObj):
                 self.react_comp = None
             if isinstance(side, list):
                 # this is a list of reactant patterns
-                for ireact, react in enumerate(side):
+                for react in side:
                     sl.append(PatternXML(react).parsed_obj)
             else:
                 sl.append(PatternXML(side).parsed_obj)
@@ -716,7 +716,7 @@ class RuleBlockXML(XMLObj):
                 self.prod_comp = None
             if isinstance(side, list):
                 # this is a list of product patterns
-                for iprod, prod in enumerate(side):
+                for prod in side:
                     sl.append(PatternXML(prod).parsed_obj)
             else:
                 sl.append(PatternXML(side).parsed_obj)

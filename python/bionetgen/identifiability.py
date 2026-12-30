@@ -1755,7 +1755,7 @@ def _assess_global_identifiability(
                 all_linear_unique = False
                 break
         if all_linear_unique:
-            return {s: 1 for s in target_syms}
+            return dict.fromkeys(target_syms, 1)
 
         # General 0-dimensional case: get elimination polynomial for each target_sym
         degrees: dict[sp.Symbol, int] = {}

@@ -358,10 +358,10 @@ def _payload_v01(model: Any, provenance: Mapping[str, Any] | None) -> dict[str, 
                 rate = snapshot_population_rates[index]
             if isinstance(rate, Mapping) and snapshot_model is not None:
                 item["rate"] = _expression_v02(rate, snapshot_model)
-            elif hasattr(mapping, "rateText") and getattr(mapping, "rateText"):
-                item["rate"] = str(getattr(mapping, "rateText"))
-            elif hasattr(mapping, "rate") and isinstance(getattr(mapping, "rate"), str):
-                item["rate"] = getattr(mapping, "rate")
+            elif hasattr(mapping, "rateText") and mapping.rateText:
+                item["rate"] = str(mapping.rateText)
+            elif hasattr(mapping, "rate") and isinstance(mapping.rate, str):
+                item["rate"] = mapping.rate
             if getattr(mapping, "total_rate", False):
                 item["total_rate"] = True
             population_maps.append(item)
@@ -6900,13 +6900,13 @@ def _infer_expr_exact_unit(
         return None
     try:
         tree = ast.parse(norm, mode="eval").body
-    except SyntaxError:
+    except SyntaxError as exc:
         # If the model carries parameter units and we cannot inspect this expr,
         # fail closed rather than silently dropping units.
         raise EqualityUndecided(
             f"Cannot infer physical unit for rate expression {expr_str!r}",
             {"expression": expr_str},
-        )
+        ) from exc
 
     def _is_zero_literal(node: ast.AST) -> bool:
         return (
@@ -7578,9 +7578,10 @@ def _volume_rhs_counterexample(left_model: Any, right_model: Any) -> dict | None
         right_rhs = _cpp._validation_ode_rhs(right_model._model, right_net, 0.0, state)
     except Exception:
         return None
-    if [name for name in left_net.species_names] != ordered or [
-        name for name in right_net.species_names
-    ] != ordered:
+    if (
+        list(left_net.species_names) != ordered
+        or list(right_net.species_names) != ordered
+    ):
         return None
     for name, a, b in zip(ordered, left_rhs, right_rhs):
         left_value = Fraction(str(float(a)))
@@ -7935,13 +7936,7 @@ def _compare_functions_exact(
             # 1) Test bound parameter values + admissible non-negative counts (0, 1, 2, 3, 5).
             bound_map: dict[str, Fraction] = {}
             for v in all_vars:
-                if (
-                    v in left_params
-                    and v in right_params
-                    and left_params[v] == right_params[v]
-                ):
-                    bound_map[v] = left_params[v]
-                elif v in left_params:
+                if v in left_params:
                     bound_map[v] = left_params[v]
                 elif v in right_params:
                     bound_map[v] = right_params[v]
