@@ -4152,7 +4152,7 @@ void OdeIntegrator::compileCatalyticPlan() {
             r.statFactor != 1.0 || r.isFunctional || r.isTimeDependent || r.isTotalRate ||
             r.isAbsoluteFlux || r.isRateRuleChannel || r.nonConsuming || input.isTotalRate() ||
             input.getDelayExpression() || !r.sourceRateExpr || r.rateConstant <= 0.0 ||
-            !CatalyticFamilyPlan::ordinary(r.rateConstant)) continue;
+            !CatalyticFamilyPlan::isSafeFactorMagnitude(r.rateConstant)) continue;
         const auto kind = r.sourceRateExpr->kind();
         if (kind != ast::ExpressionKind::Number && kind != ast::ExpressionKind::Identifier) continue;
         const bool keep0 = a[0] == b[0] || a[0] == b[1];

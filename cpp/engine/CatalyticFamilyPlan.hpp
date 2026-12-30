@@ -8,7 +8,7 @@
 
 namespace bng::engine {
 
-// Every supplied edge is an existing, certified ordinary elementary
+// Every supplied edge is an existing, certified elementary mass-action
 // E + S -> E + P channel (unit factor, constant coefficient).
 struct CatalyticFamilyPlan {
     using Id = std::size_t;
@@ -25,19 +25,19 @@ struct CatalyticFamilyPlan {
 
     static CatalyticFamilyPlan build(const std::vector<Edge>& edges,
                                      const std::vector<Id>& constantIndices, Id reactionCount);
-    // With ordinary finite magnitudes three multiplications and even two
+    // Within the safe finite magnitude range three multiplications and even two
     // size_t-length sums cannot overflow just because of reassociation.
     // Refuse extreme/subnormal inputs before writing anything.
-    static bool ordinary(double x) {
+    static bool isSafeFactorMagnitude(double x) {
         const double a = std::abs(x);
         return a == 0.0 || (a >= 0x1p-220 && a <= 0x1p220);
     }
 
     template<bool Jv>
     bool accumulate(Id n, const double* y, const double* v, double* out) const {
-        if (!count || !std::all_of(y, y + n, ordinary)) return false;
+        if (!count || !std::all_of(y, y + n, isSafeFactorMagnitude)) return false;
         if constexpr (Jv) {
-            if (!std::all_of(v, v + n, ordinary)) return false;
+            if (!std::all_of(v, v + n, isSafeFactorMagnitude)) return false;
         }
         for (const auto& family : families) {
             double pool = 0, tangent = 0;
