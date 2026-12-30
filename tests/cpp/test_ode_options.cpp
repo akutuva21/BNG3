@@ -601,9 +601,11 @@ end model
     for (std::size_t step = 0; step < 6; ++step) {
         for (std::size_t g = 0; g < 4; ++g) {
             CHECK_THAT(multiThread.observableMeans[step][g],
-                       Catch::Matchers::WithinAbs(singleThread.observableMeans[step][g], 1e-5));
+                       Catch::Matchers::WithinAbs(
+                           static_cast<double>(singleThread.observableMeans[step][g]), 1e-5));
             CHECK_THAT(multiThread.observableStdDevs[step][g],
-                       Catch::Matchers::WithinAbs(singleThread.observableStdDevs[step][g], 1e-5));
+                       Catch::Matchers::WithinAbs(
+                           static_cast<double>(singleThread.observableStdDevs[step][g]), 1e-5));
         }
         const double tVal = static_cast<double>(step);
         const double expectedAMean = 30.0 * std::exp(-0.5 * tVal);

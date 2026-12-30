@@ -5,7 +5,6 @@
 #include <span>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "atomizer/archive.hpp"
 #include "atomizer/bng_xml.hpp"

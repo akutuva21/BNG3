@@ -173,7 +173,7 @@ class BNGVisualize:
                 model.add_action(
                     "visualize",
                     action_args={
-                        "type": f"'regulatory'",
+                        "type": "'regulatory'",
                         "background": 1,
                         "ruleNames": 1,
                     },

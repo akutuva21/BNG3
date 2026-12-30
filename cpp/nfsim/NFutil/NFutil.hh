@@ -14,10 +14,6 @@
 // JUSTIN -- added stdlib.h to resolve problem finding "exit"
 #include <stdlib.h>
 #include <string>
-#include <exception>
-#include <iostream>
-#include <sstream>
-#include <stdexcept>
 #include <vector>
 
 

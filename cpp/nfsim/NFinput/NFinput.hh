@@ -2,7 +2,6 @@
 #define NFINPUT_HH_
 
 #include "speciesStream.hh"
-#include <iostream>
 #include <map>
 #include <vector>
 #include <stdio.h>
@@ -40,6 +39,8 @@ namespace NFinput {
 		public:
 			component(TemplateMolecule *t, string name);
 			component(MoleculeType *mt, string name);
+			component(const component&) = default;
+			component& operator=(const component&) = default;
 			~component();
 
 			TemplateMolecule * t;

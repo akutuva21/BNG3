@@ -93,11 +93,11 @@ class NetworkCompartment(NetworkObj):
 
 
 class NetworkGroup(NetworkObj):
-    def __init__(self, gid, name, members=[], comment=""):
+    def __init__(self, gid, name, members=None, comment=""):
         super().__init__()
         self.line_label = gid
         self.name = name
-        self.members = members
+        self.members = [] if members is None else members
         self.comment = comment
 
     def gen_string(self) -> str:
@@ -134,12 +134,12 @@ class NetworkFunction(NetworkObj):
 
 class NetworkReaction(NetworkObj):
     def __init__(
-        self, rid, reactants=[], products=[], rate_constant=None, comment=None
+        self, rid, reactants=None, products=None, rate_constant=None, comment=None
     ) -> None:
         super().__init__()
         self.line_label = rid
-        self.reactants = reactants
-        self.products = products
+        self.reactants = [] if reactants is None else reactants
+        self.products = [] if products is None else products
         self.rate_constant = rate_constant
         self.comment = comment
 

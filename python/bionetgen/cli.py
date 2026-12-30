@@ -574,23 +574,22 @@ def notebook(input_path, output_path, open_notebook):
     resolved_input = (
         str(Path(input_path).resolve()).replace("\\", "/") if input_path else None
     )
+    if resolved_input is not None:
+        escaped_literal = json.dumps(resolved_input)
+        inner_escaped = escaped_literal[1:-1]
+        code_pattern = re.compile(r'"INPUT_ARG"|\'INPUT_ARG\'|INPUT_ARG')
+
+        def _sub_code(text: str) -> str:
+            return code_pattern.sub(
+                lambda m: (
+                    escaped_literal if m.group(0)[0] in ('"', "'") else inner_escaped
+                ),
+                text,
+            )
+
     for cell in notebook_data.get("cells", []):
         if resolved_input is not None and isinstance(cell, dict) and "source" in cell:
-            escaped_literal = json.dumps(resolved_input)
-            inner_escaped = escaped_literal[1:-1]
             is_code = cell.get("cell_type") == "code"
-            code_pattern = re.compile(r'"INPUT_ARG"|\'INPUT_ARG\'|INPUT_ARG')
-
-            def _sub_code(text: str) -> str:
-                return code_pattern.sub(
-                    lambda m: (
-                        escaped_literal
-                        if m.group(0)[0] in ('"', "'")
-                        else inner_escaped
-                    ),
-                    text,
-                )
-
             source = cell["source"]
             if isinstance(source, list):
                 cell["source"] = [

@@ -1,8 +1,15 @@
 #include "GraphTypeRegistry.hpp"
+#include "MoleculeType.hpp"
+#include "core/BNGcore.hpp"
 
 #include <unordered_map>
 
 namespace bng::ast {
+
+GraphTypeRegistry::GraphTypeRegistry() = default;
+GraphTypeRegistry::~GraphTypeRegistry() = default;
+GraphTypeRegistry::GraphTypeRegistry(GraphTypeRegistry&&) noexcept = default;
+GraphTypeRegistry& GraphTypeRegistry::operator=(GraphTypeRegistry&&) noexcept = default;
 
 namespace {
 

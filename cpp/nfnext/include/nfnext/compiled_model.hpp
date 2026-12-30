@@ -4,7 +4,6 @@
 
 #include <memory>
 #include <stdexcept>
-#include <vector>
 
 namespace nfnext {
 

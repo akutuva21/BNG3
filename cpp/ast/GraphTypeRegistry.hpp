@@ -4,13 +4,25 @@
 #include <string>
 #include <unordered_map>
 
-#include "MoleculeType.hpp"
-#include "core/BNGcore.hpp"
+namespace BNGcore {
+class EntityType;
+class StateType;
+} // namespace BNGcore
 
 namespace bng::ast {
 
+struct ComponentType;
+class MoleculeType;
+
 class GraphTypeRegistry {
 public:
+    GraphTypeRegistry();
+    ~GraphTypeRegistry();
+    GraphTypeRegistry(GraphTypeRegistry&&) noexcept;
+    GraphTypeRegistry& operator=(GraphTypeRegistry&&) noexcept;
+    GraphTypeRegistry(const GraphTypeRegistry&) = delete;
+    GraphTypeRegistry& operator=(const GraphTypeRegistry&) = delete;
+
     const BNGcore::EntityType& ensureMoleculeType(const MoleculeType& moleculeType);
     const BNGcore::EntityType& ensureComponentType(const MoleculeType& moleculeType, const ComponentType& componentType);
 
