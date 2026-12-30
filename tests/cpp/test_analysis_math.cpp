@@ -274,22 +274,28 @@ end model
 TEST_CASE("Block forward propagates nonlinear and zero-rate gradients beyond the dense limit",
           "[analysis][math][fim][block_forward]") {
     // 16 disjoint A_i+B_i -> 0 pairs. With equal starts each A_i(t) is
-    // c0/(1+k_i*c0*t). 32 species * (1+17 parameters) = 576.
+    // A_i(t) = C/(1+k_i*c*t), C=c * V * Npq, k_i in M^-1*s^-1.
+    // 32 species * (1+17 parameters) = 576.
     constexpr int pairs = 16;
+    constexpr double volumeL = 2.0;
+    constexpr double numberPerMol = 1000.0;
+    constexpr double concentration = 0.003;
+    constexpr double conversion = volumeL * numberPerMol;
+    constexpr double initialCount = conversion * concentration;
     std::ostringstream params, types, seeds, obs, rules;
     FimOptions opts;
     opts.parameterNames = {"c"};
     std::vector<double> rates;
     for (int i = 0; i < pairs; ++i) {
         auto id = std::to_string(i);
-        rates.push_back(i == pairs-1 ? 1000.0 : i * 0.02);
-        params << "k" << i << " " << rates.back() << "\n";
+        rates.push_back(conversion * (i == pairs-1 ? 1000.0 : i * 0.02));
+        params << "k" << i << " " << rates.back() << " [M^-1*s^-1]\n";
         types << "A" << i << "()\nB" << i << "()\n";
         seeds << "A" << i << "()@cell c [M]\nB" << i << "()@cell c [M]\n";
         obs << "Molecules X" << i << " A" << i << "()\n";
-        // Authored TotalRate suppresses compartment/symmetry factors, not
-        // the mass-action reactant populations.
-        rules << "A" << i << "()@cell + B" << i << "()@cell -> 0 k" << i << " TotalRate\n";
+        // Ordinary compartmental mass action converts k_i to count-space
+        // k_i/(Npq*V), so the concentration derivative includes that factor.
+        rules << "A" << i << "()@cell + B" << i << "()@cell -> 0 k" << i << "\n";
         opts.parameterNames.push_back("k" + id);
     }
     const auto source = std::string(R"(setOption("NumberPerQuantityUnit",1000.0)
@@ -309,7 +315,8 @@ begin parameters
     REQUIRE(model);
     const auto net = bng::engine::NetworkGenerator(*model).generateNative();
     REQUIRE(net.species.size() == 2*pairs);
-    REQUIRE(net.species.get(0).getAmount() == Approx(6.0));
+    REQUIRE(net.species.get(0).getAmount() == Approx(initialCount));
+    REQUIRE(net.reactions.size() == pairs);
     opts.odeOptions.sampleTimes = {0.0, 0.003, 0.2, 1.0};
     opts.odeOptions.rtol = 1e-11;
     opts.odeOptions.atol = 1e-13;
@@ -322,17 +329,20 @@ begin parameters
         const auto t = opts.odeOptions.sampleTimes[q];
         for (int i = 0; i < pairs; ++i) {
             const auto row = q * pairs + i;
-            const double denom = 1.0 + 6.0 * rates[i] * t;
+            const double denom = 1.0 + concentration * rates[i] * t;
             CAPTURE(t, i);
-            CHECK(fim.jacobian(row, 0) == Approx(2000.0 / (denom*denom)).epsilon(2e-6).margin(1e-9));
+            CHECK(fim.jacobian(row, 0) == Approx(conversion / (denom*denom)).epsilon(2e-6).margin(1e-9));
             for (int j = 0; j < pairs; ++j) {
-                const double expected = i == j ? -36.0 * t / (denom*denom) : 0.0;
-                CHECK(fim.jacobian(row, 1+j) == Approx(expected).epsilon(2e-6).margin(2e-9));
+                // Sensitivity with respect to physical k_j, not the
+                // count-space coefficient. Scale the test margin with 1/(Npq*V).
+                const double expected = i == j ? -conversion * concentration * concentration * t / (denom*denom) : 0.0;
+                CHECK(fim.jacobian(row, 1+j) == Approx(expected).epsilon(2e-6).margin(2e-9 / conversion));
             }
         }
     }
-    CHECK(model->getParameters().evaluate("c") == Approx(0.003));
-    CHECK(net.species.get(0).getAmount() == Approx(6.0));
+    CHECK(model->getParameters().evaluate("c") == Approx(concentration));
+    CHECK(model->getParameters().get("k0").getUnitName() == "M^-1*s^-1");
+    CHECK(net.species.get(0).getAmount() == Approx(initialCount));
 }
 
 
