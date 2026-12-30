@@ -2948,10 +2948,32 @@ CoreSCT build_species_composition_table(
         declared_compartments.insert(standardize_name(comp_id));
     }
 
+    std::unordered_set<std::string> cross_compartment_species;
+    if (!atomize && !model.multi_executable) {
+        for (const auto& [_rxn_id, reaction] : model.reactions) {
+            std::set<std::string> rxn_compartments;
+            std::vector<std::string> participants;
+            auto collect = [&](const std::vector<SBMLSpeciesReference>& refs) {
+                for (const auto& ref : refs) {
+                    auto sp_it = model.species.find(ref.species);
+                    if (sp_it == model.species.end()) continue;
+                    participants.push_back(ref.species);
+                    rxn_compartments.insert(sp_it->second.compartment);
+                }
+            };
+            collect(reaction.reactants);
+            collect(reaction.products);
+            if (rxn_compartments.size() > 1) {
+                cross_compartment_species.insert(participants.begin(), participants.end());
+            }
+        }
+    }
+
     for (const auto& species_id : sorted_species) {
         const auto& item = model.species.at(species_id);
         const std::string& item_name = item.name.empty() ? species_id : item.name;
         bool is_elemental = true;
+        bool flattened_cross_comp = false;
         std::vector<std::string> components;
         OrderedMap<std::string, std::string> modifications_info;
         std::optional<StructuralInference> inference;
@@ -2980,9 +3002,17 @@ CoreSCT build_species_composition_table(
             inference = std::move(tup.inference);
         } else {
             structure = elemental_species(item);
+            if (structure.molecules.size() > 1 &&
+                cross_compartment_species.count(species_id) > 0) {
+                structure = Species{};
+                structure.add_molecule(
+                    Molecule(standardize_name(species_id), species_id));
+                sanitize_structure(structure);
+                flattened_cross_comp = true;
+            }
         }
 
-        if (!multi_pattern.has_value()) {
+        if (!multi_pattern.has_value() && !flattened_cross_comp) {
             apply_name_compartments(item_name, structure);
         }
         if (!item.compartment.empty() &&

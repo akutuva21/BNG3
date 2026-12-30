@@ -577,6 +577,20 @@ OrderedMap<std::string, SBMLCompartment> parse_xml_compartments(
         c.units = attribute(item, "units");
         c.constant = parse_bool(attribute_opt(item, "constant"), true);
         std::string out_val = attribute(item, "outside");
+        if (out_val.empty()) {
+            if (const TiXmlElement* ann = first_child(item, "annotation")) {
+                for (const TiXmlElement* ch = ann->FirstChildElement(); ch != nullptr;
+                     ch = ch->NextSiblingElement()) {
+                    if (local_name(ch) == "outside" && ch->GetText() != nullptr) {
+                        std::string cand = trim_copy(ch->GetText());
+                        if (!cand.empty()) {
+                            out_val = std::move(cand);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         c.outside = out_val.empty() ? std::nullopt : std::optional<std::string>(out_val);
         c.compartment_type = attribute_opt(item, "compartmentType");
         c.is_type = parse_bool(attribute_opt(item, "isType"), false);
@@ -2627,7 +2641,14 @@ void lower_delays_of_static_expressions(SBMLModel& model) {
     std::unordered_set<std::string> controlled;
     for (const auto& r : model.rules) if (r.variable) controlled.insert(standardize_name(*r.variable));
     for (const auto& ev : model.events) for (const auto& ea : ev.assignments) if (!ea.variable.empty()) controlled.insert(standardize_name(ea.variable));
-    for (const auto& ia : model.initial_assignments) if (!ia.symbol.empty()) controlled.insert(standardize_name(ia.symbol));
+    std::unordered_set<std::string> ia_targets;
+    for (const auto& ia : model.initial_assignments) {
+        if (!ia.symbol.empty()) {
+            std::string key = standardize_name(ia.symbol);
+            controlled.insert(key);
+            ia_targets.insert(std::move(key));
+        }
+    }
 
     std::unordered_set<std::string> algebraic_symbols;
     for (const auto& r : model.rules) if (r.type == "algebraic") for (const auto& n : find_identifiers(r.math)) algebraic_symbols.insert(standardize_name(n));
@@ -2643,10 +2664,14 @@ void lower_delays_of_static_expressions(SBMLModel& model) {
 
     std::unordered_map<std::string, double> static_symbols;
     for (const auto& [pid, p] : model.parameters) {
-        if (p.constant || controlled.count(standardize_name(pid)) == 0) static_symbols[pid] = p.value;
+        std::string key = standardize_name(pid);
+        if (ia_targets.count(key) > 0) continue;
+        if (p.constant || controlled.count(key) == 0) static_symbols[pid] = p.value;
     }
     for (const auto& [cid, c] : model.compartments) {
-        if (c.constant || controlled.count(standardize_name(cid)) == 0) static_symbols[cid] = c.size;
+        std::string key = standardize_name(cid);
+        if (ia_targets.count(key) > 0) continue;
+        if (c.constant || controlled.count(key) == 0) static_symbols[cid] = c.size;
     }
 
     std::unordered_map<std::string, std::string> assignment_exprs;
@@ -2796,8 +2821,6 @@ void lower_delays_of_static_expressions(SBMLModel& model) {
 
     std::unordered_set<std::string> ev_targets;
     for (const auto& ev : model.events) for (const auto& ea : ev.assignments) if (!ea.variable.empty()) ev_targets.insert(standardize_name(ea.variable));
-    std::unordered_set<std::string> ia_targets;
-    for (const auto& ia : model.initial_assignments) if (!ia.symbol.empty()) ia_targets.insert(standardize_name(ia.symbol));
 
     std::unordered_map<std::string, std::pair<double, double>> reaction_rate_rules;
     for (const auto& [sid, sp] : model.species) {
@@ -2811,12 +2834,13 @@ void lower_delays_of_static_expressions(SBMLModel& model) {
             for (const auto& [pn, pv] : model.parameters) {
                 if (standardize_name(pn) == fkey) { cp = &pv; break; }
             }
-            if (!cp || !cp->constant) bad = true;
+            if (!cp || !cp->constant || ia_targets.count(fkey) > 0) bad = true;
             else conv = cp->value;
         }
         if (bad) continue;
         auto cit = model.compartments.find(sp.compartment);
         if (cit == model.compartments.end() || !cit->second.constant || cit->second.size <= 0.0) continue;
+        if (!sp.has_only_substance_units && ia_targets.count(standardize_name(sp.compartment)) > 0) continue;
 
         double coeff_sum = 0.0, offset_sum = 0.0;
         bool affected = false, ok = true;
@@ -2827,7 +2851,8 @@ void lower_delays_of_static_expressions(SBMLModel& model) {
             auto accum = [&](const std::vector<SBMLSpeciesReference>& refs, double s) {
                 for (const auto& ref : refs) {
                     if (standardize_name(ref.species) != target) continue;
-                    if (ref.variable_stoichiometry || !std::isfinite(ref.stoichiometry) || ref.stoichiometry < 0.0) {
+                    if (ref.variable_stoichiometry || !std::isfinite(ref.stoichiometry) || ref.stoichiometry < 0.0 ||
+                        (ref.id.has_value() && !ref.id->empty() && ia_targets.count(standardize_name(*ref.id)) > 0)) {
                         ok = false; return;
                     }
                     net += s * ref.stoichiometry;
@@ -2921,6 +2946,9 @@ void lower_delays_of_static_expressions(SBMLModel& model) {
             if (sp_ptr) {
                 auto cit = model.compartments.find(sp_ptr->compartment);
                 if (cit == model.compartments.end() || cit->second.size <= 0.0) return std::nullopt;
+                if (!sp_ptr->has_only_substance_units && ia_targets.count(standardize_name(sp_ptr->compartment)) > 0) {
+                    return std::nullopt;
+                }
                 if (sp_ptr->has_only_substance_units) initial = sp_ptr->initial_amount;
                 else if (sp_ptr->initial_concentration_set.value_or(false)) initial = sp_ptr->initial_concentration;
                 else initial = sp_ptr->initial_amount / cit->second.size;
