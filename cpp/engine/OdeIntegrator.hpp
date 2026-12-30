@@ -87,6 +87,7 @@ struct OdeOptions {
     // Internal: a CPU batch worker owns its RNG/state and must not publish or
     // share the network's resumable single-trajectory session.
     bool isolatedTrajectory = false;
+    bool idaConstraintPreconditioner = false; // Opt-in only for sparse IDA.
 };
 
 struct OdeResult {
@@ -110,6 +111,11 @@ struct OdeResult {
     bool stoppedByCondition = false;                         // true when halted by stop_if / steady_state
     std::string truncationReason;                            // "maxEvents"|"maxSimSteps"|"maxFiringEvents"|"stop_if"|"steady_state"|""
     double lastValidTime = 0.0;                              // exact terminal time (last recorded time point)
+    struct IdaConstraintStats {
+        std::string mode; // dense, dense_retry, unpreconditioned, constraint_block
+        std::size_t setups = 0, identitySetups = 0, solves = 0, analyticJvCalls = 0;
+    };
+    std::optional<IdaConstraintStats> idaConstraintStats; // Native IDA only
     std::vector<FiringLogEntry> firingLog;                   // populated when OdeOptions::recordFirings == true
 };
 
@@ -460,6 +466,9 @@ private:
                                CompiledDiffExpr& out) const;
     bool ensureAnalyticalOdeDiffCache() const;
     bool ensureAnalyticalIdaDiffCache() const;
+    bool hasIndependentAlgebraicTargets(const std::vector<bool>& isAlg) const;
+    template<class Visit>
+    void visitIdaConstraintPartials(double t, const double* yScaled, Visit visit) const;
     std::pair<double, double> evalDiffExprDual(
         const CompiledDiffExpr& expr, double t,
         const double* yPhys, const double* vPhys,

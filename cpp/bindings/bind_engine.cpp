@@ -391,6 +391,16 @@ py::dict result_to_dict(const OdeResult& result, const Model& model) {
     // Device attribution: only set when an accelerator actually produced the
     // result. CPU/native results keep the field absent so callers cannot claim
     // a device execution that did not happen.
+    if (result.idaConstraintStats) {
+        const auto& stats = *result.idaConstraintStats;
+        py::dict info;
+        info["mode"] = stats.mode;
+        info["setups"] = stats.setups;
+        info["identity_setups"] = stats.identitySetups;
+        info["solves"] = stats.solves;
+        info["analytic_jv_calls"] = stats.analyticJvCalls;
+        d["ida_constraint_stats"] = info;
+    }
     if (!result.backend.empty()) d["backend"] = result.backend;
 
     // Batch SSA fields (populated only when opts.batchSize > 0)
@@ -706,6 +716,7 @@ void bind_engine(py::module_& m) {
         .def_readwrite("max_sim_steps", &OdeOptions::maxSimSteps)
         .def_readwrite("output_step_interval", &OdeOptions::outputStepInterval)
         .def_readwrite("sparse", &OdeOptions::sparse)
+        .def_readwrite("ida_constraint_preconditioner", &OdeOptions::idaConstraintPreconditioner)
         .def_readwrite("check_product_scale", &OdeOptions::checkProductScale)
         .def_readwrite("enforce_nonnegative", &OdeOptions::enforceNonnegative)
         .def_readwrite("continue_simulation", &OdeOptions::continueSimulation)
@@ -975,7 +986,7 @@ void bind_engine(py::module_& m) {
                              const std::vector<std::pair<std::string, std::string>>& algebraic_rules,
                              std::int64_t seed,
                              const std::string& source_path,
-                             std::size_t max_num_steps) {
+                             std::size_t max_num_steps, bool ida_constraint_preconditioner) {
         const std::size_t validatedSteps = requireNonNegativeSteps(n_steps);
         requireFiniteTimeSpan(t_start, t_end);
         if (const auto decision = bng::compile::positiveToleranceError(rtol)) {
@@ -1017,6 +1028,7 @@ void bind_engine(py::module_& m) {
         opts.maxSimSteps = max_sim_steps;
         opts.outputStepInterval = output_step_interval;
         opts.sparse = sparse;
+        opts.idaConstraintPreconditioner = ida_constraint_preconditioner;
         opts.checkProductScale = check_product_scale;
         opts.continueSimulation = continue_simulation;
         opts.freshFromInitialState = fresh_from_initial_state;
@@ -1081,6 +1093,7 @@ void bind_engine(py::module_& m) {
         py::arg("seed") = 0,
         py::arg("source_path") = std::string(),
         py::arg("max_num_steps") = 0,
+        py::arg("ida_constraint_preconditioner") = false,
         "Run ODE simulation on a generated network");
 
     m.def("simulate_ssa", [](Model& model, GeneratedNetwork& network,

@@ -30,6 +30,7 @@
 #include <future>
 #include <thread>
 #include "engine/BatchSsa.hpp"
+#include "engine/IdaConstraintBlock.hpp"
 #include "engine/gpu/GpuSsaBackend.hpp"
 #endif
 
@@ -6943,6 +6944,20 @@ void OdeIntegrator::idaDenseJacobian(double t, double cj, const double* yScaled,
         return;
     }
 
+    for (const auto row : algebraicSpeciesIndices_) {
+        for (std::size_t col = 0; col < n; ++col) jacColMajor[col * n + row] = 0.0;
+    }
+    visitIdaConstraintPartials(t, yScaled,
+        [&](std::size_t, std::size_t row, std::size_t col, double value) {
+            jacColMajor[col * n + row] += value;
+        });
+}
+
+// Dense Newton and sparse preconditioning must use the same *scaled* coordinates.
+template<class Visit>
+void OdeIntegrator::visitIdaConstraintPartials(double t, const double* yScaled,
+                                              Visit visit) const {
+    const auto n = nSpecies_;
     const bool hasScale = (cvodeStateScale_.size() == n);
     const double* yPhys = yScaled;
     if (hasScale) {
@@ -6959,9 +6974,6 @@ void OdeIntegrator::idaDenseJacobian(double t, double cj, const double* yScaled,
     // dF_a/dz_j = (dg_k/dy_j) * scale_j.
     for (std::size_t k = 0; k < algebraicSpeciesIndices_.size(); ++k) {
         const std::size_t row = algebraicSpeciesIndices_[k];
-        for (std::size_t col = 0; col < n; ++col) {
-            jacColMajor[col * n + row] = 0.0;
-        }
         const auto& diffExpr = diffCache_.algebraicExprs[k];
         evalDiffExprReverse(
             diffExpr, t, yPhys, groupValues_,
@@ -6972,17 +6984,37 @@ void OdeIntegrator::idaDenseJacobian(double t, double cj, const double* yScaled,
             if (dp == 0.0) continue;
             const std::size_t j = diffExpr.speciesDeps[s];
             const double scaleJ = hasScale ? cvodeStateScale_[j] : 1.0;
-            jacColMajor[j * n + row] += dp * scaleJ;
+            visit(k, row, j, dp * scaleJ);
         }
         for (std::size_t o = 0; o < diffExpr.obsDeps.size(); ++o) {
             const double dObs = diffCache_.obsPartials[o];
             if (dObs == 0.0) continue;
             for (const auto& [spIdx, weight] : compiledGroups_[diffExpr.obsDeps[o]].entries) {
                 const double scaleJ = hasScale ? cvodeStateScale_[spIdx] : 1.0;
-                jacColMajor[spIdx * n + row] += dObs * weight * scaleJ;
+                visit(k, row, spIdx, dObs * weight * scaleJ);
             }
         }
     }
+}
+
+// A derivative zero at t=0 need not stay zero. Gate on structural dependencies.
+bool OdeIntegrator::hasIndependentAlgebraicTargets(const std::vector<bool>& isAlg) const {
+    for (std::size_t k = 0; k < algebraicSpeciesIndices_.size(); ++k) {
+        const auto target = algebraicSpeciesIndices_[k];
+        bool own = false;
+        const auto allowed = [&](std::size_t col) {
+            if (col == target) own = true;
+            return !isAlg[col] || col == target;
+        };
+        const auto& expr = diffCache_.algebraicExprs[k];
+        for (auto col : expr.speciesDeps) if (!allowed(col)) return false;
+        for (auto obs : expr.obsDeps) {
+            for (const auto& entry : compiledGroups_[obs].entries)
+                if (!allowed(entry.first)) return false;
+        }
+        if (!own) return false;
+    }
+    return true;
 }
 
 void OdeIntegrator::idaJacTimesVec(const double* vScaled, double* jvScaled,
@@ -9501,6 +9533,11 @@ double OdeIntegrator::cvodeEventRoot(double time, const double* scaledState) con
 }
 
 OdeResult OdeIntegrator::integrate(const OdeOptions& options) {
+    if (options.idaConstraintPreconditioner &&
+        (!options.sparse || options.method != "cvode" || algebraicResiduals_.empty())) {
+        throw std::invalid_argument(
+            "ida_constraint_preconditioner requires sparse native IDA and algebraic rules");
+    }
     if (options.isolatedTrajectory) {
         if (options.method != "ssa") {
             throw std::runtime_error(
@@ -11329,6 +11366,9 @@ struct IdaUserData {
     double clockLeft = -std::numeric_limits<double>::infinity();
     double clockRight = std::numeric_limits<double>::infinity();
 
+    detail::IdaConstraintBlock* block = nullptr;
+    std::size_t jacTimesCalls = 0;
+
     double residualTime(double time) const {
         // At or within floating-point cancellation chatter of a scheduled RHS
         // discontinuity, IDA must see the branch for the current integration
@@ -11390,6 +11430,7 @@ static int idaJacTimesWrapper(sunrealtype t, N_Vector y, N_Vector /*yp*/,
                               N_Vector /*tmp1*/, N_Vector /*tmp2*/) {
     auto* data = static_cast<IdaUserData*>(user_data);
     try {
+        ++data->jacTimesCalls;
         data->self->idaJacTimesVec(
             NV_DATA_S(v), NV_DATA_S(Jv),
             data->residualTime(data->timeOffset + static_cast<double>(t)),
@@ -13388,19 +13429,62 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
         throw std::runtime_error("IDA DAE solver maximum step setup failed");
     }
     const bool useIdaDense = (forceDense || !opts.sparse);
+    const bool analytical = canUseAnalyticalIdaJacobian();
+    detail::IdaConstraintBlock block;
+    const bool useBlock = opts.idaConstraintPreconditioner && !useIdaDense &&
+        analytical && hasIndependentAlgebraicTargets(isAlgebraic);
+    if (useBlock) {
+        block.initialize(algebraicSpeciesIndices_);
+        idaUserData.block = &block;
+    }
     if (useIdaDense) {
         session.A = SUNDenseMatrix(count, count, session.sunctx);
         session.LS = session.A
             ? SUNLinSol_Dense(session.y, session.A, session.sunctx)
             : nullptr;
     } else {
-        session.LS = SUNLinSol_SPGMR(session.y, SUN_PREC_NONE, 0, session.sunctx);
+        session.LS = SUNLinSol_SPGMR(session.y, useBlock ? SUN_PREC_LEFT : SUN_PREC_NONE,
+                                       0, session.sunctx);
     }
     if (!session.LS ||
         IDASetLinearSolver(session.ida_mem, session.LS, session.A) != IDA_SUCCESS) {
         throw std::runtime_error("IDA DAE solver linear system setup failed");
     }
-    if (canUseAnalyticalIdaJacobian()) {
+    if (useBlock) {
+        const auto setup = [](sunrealtype t, N_Vector y, N_Vector, N_Vector,
+                              sunrealtype cj, void* ptr) -> int {
+            auto& data = *static_cast<IdaUserData*>(ptr);
+            auto& prec = *data.block;
+            try {
+                for (auto& row : prec.rows) {
+                    row.pivot = row.norm = 0.0;
+                    row.lower.clear();
+                }
+                data.self->visitIdaConstraintPartials(
+                    data.residualTime(data.timeOffset + t), NV_DATA_S(y),
+                    [&](std::size_t k, std::size_t row, std::size_t col, double value) {
+                        auto& factor = prec.rows[k];
+                        factor.norm += std::abs(value);
+                        if (col == row) factor.pivot += value;
+                        else factor.lower.emplace_back(col, value);
+                    });
+                prec.finishSetup(cj);
+                return 0;
+            } catch (...) {
+                data.self->captureSolverCallbackException(std::current_exception());
+                return -1;
+            }
+        };
+        const auto solve = [](sunrealtype, N_Vector, N_Vector, N_Vector, N_Vector r,
+                              N_Vector z, sunrealtype, sunrealtype, void* ptr) -> int {
+            auto& data = *static_cast<IdaUserData*>(ptr);
+            return data.block->solve(N_VGetLength_Serial(r), NV_DATA_S(r), NV_DATA_S(z));
+        };
+        if (IDASetPreconditioner(session.ida_mem, setup, solve) != IDA_SUCCESS) {
+            throw std::runtime_error("IDA DAE constraint preconditioner setup failed");
+        }
+    }
+    if (analytical) {
         if (useIdaDense) {
             if (IDASetJacFn(session.ida_mem, idaDenseJacWrapper) != IDA_SUCCESS) {
                 throw std::runtime_error("IDA DAE analytical dense Jacobian setup failed");
@@ -14306,6 +14390,10 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
                         &result.concentrations[step]);
     }
     result.lastValidTime = result.timePoints.empty() ? opts.tStart : result.timePoints.back();
+    result.idaConstraintStats = OdeResult::IdaConstraintStats{
+        useBlock ? "constraint_block" :
+            (forceDense ? "dense_retry" : (useIdaDense ? "dense" : "unpreconditioned")),
+        block.setups, block.identitySetups, block.solves, idaUserData.jacTimesCalls};
     return result;
 #endif
 }
