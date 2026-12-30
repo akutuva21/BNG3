@@ -2,13 +2,10 @@
 
 #include "nfnext/types.hpp"
 
-#include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <cmath>
 #include <cstddef>
-#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -170,211 +167,6 @@ struct Bytecode {
     std::size_t max_stack{0};
 };
 
-inline bool builtin(const std::string& name, std::uint8_t& id) {
-    static const char* names[] = {"exp", "log", "sqrt", "pow", "sin", "cos", "tan", "abs", "min", "max"};
-    for (std::uint8_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
-        if (name == names[i]) { id = i; return true; }
-    }
-    return false;
-}
-
-class Parser {
-public:
-    static constexpr std::size_t kMaxEvalDepth = 256;
-    static constexpr std::size_t kMaxStackDepth = 256;
-
-    Parser(const std::string& source, const FunctionEnvironment& environment,
-           Bytecode& bytecode, std::vector<ParameterId>& parameter_dependencies,
-           std::vector<ObservableId>& observable_dependencies)
-        : source_(source), environment_(environment), bytecode_(bytecode),
-          parameter_dependencies_(parameter_dependencies),
-          observable_dependencies_(observable_dependencies) {}
-
-    void parse() {
-        expression();
-        skipSpace();
-        if (position_ != source_.size()) fail("unexpected trailing input");
-        bytecode_.max_stack = std::max(bytecode_.max_stack, stack_depth_);
-    }
-
-private:
-    struct DepthGuard {
-        std::size_t& depth;
-        const Parser* parser;
-        DepthGuard(std::size_t& d, const Parser* p) : depth(d), parser(p) {
-            if (++depth > kMaxEvalDepth) parser->fail("expression nesting depth exceeds limit");
-        }
-        ~DepthGuard() { --depth; }
-    };
-
-    void skipSpace() {
-        while (position_ < source_.size() && std::isspace(static_cast<unsigned char>(source_[position_]))) ++position_;
-    }
-    bool consume(char value) {
-        skipSpace();
-        if (position_ < source_.size() && source_[position_] == value) { ++position_; return true; }
-        return false;
-    }
-    bool consumePair(char first, char second) {
-        skipSpace();
-        if (position_ + 1 >= source_.size() ||
-            source_[position_] != first || source_[position_ + 1] != second) return false;
-        position_ += 2;
-        return true;
-    }
-    void require(char value) {
-        if (!consume(value)) fail(std::string("expected '") + value + "'");
-    }
-    [[noreturn]] void fail(const std::string& message) const {
-        throw FunctionCompileError(message + " at offset " + std::to_string(position_));
-    }
-
-    void expression() {
-        DepthGuard guard(depth_, this);
-        comparison();
-        for (;;) {
-            if (consumePair('=', '=')) { comparison(); emitBinary(Op::Equal); }
-            else if (consumePair('!', '=')) { comparison(); emitBinary(Op::NotEqual); }
-            else return;
-        }
-    }
-    void comparison() {
-        addSub();
-        for (;;) {
-            if (consumePair('<', '=')) { addSub(); emitBinary(Op::LessEqual); }
-            else if (consumePair('>', '=')) { addSub(); emitBinary(Op::GreaterEqual); }
-            else if (consume('<')) { addSub(); emitBinary(Op::Less); }
-            else if (consume('>')) { addSub(); emitBinary(Op::Greater); }
-            else return;
-        }
-    }
-    void addSub() {
-        multiply();
-        for (;;) {
-            if (consume('+')) { multiply(); emitBinary(function_vm_detail::Op::Add); }
-            else if (consume('-')) { multiply(); emitBinary(function_vm_detail::Op::Subtract); }
-            else return;
-        }
-    }
-    void multiply() {
-        unary();
-        for (;;) {
-            if (consume('*')) { unary(); emitBinary(function_vm_detail::Op::Multiply); }
-            else if (consume('/')) { unary(); emitBinary(function_vm_detail::Op::Divide); }
-            else return;
-        }
-    }
-    void unary() {
-        if (consume('+')) { DepthGuard guard(depth_, this); unary(); return; }
-        if (consume('-')) { DepthGuard guard(depth_, this); unary(); emitUnary(function_vm_detail::Op::Negate); return; }
-        power();
-    }
-    void power() {
-        primary();
-        if (consume('^')) { DepthGuard guard(depth_, this); unary(); emitBinary(function_vm_detail::Op::Power); }
-    }
-    void conditional() {
-        const auto incomingDepth = stack_depth_;
-        expression();
-        require(',');
-        const auto jumpToElse = bytecode_.code.size();
-        bytecode_.code.push_back({Op::JumpIfZero});
-        stack_depth_ = incomingDepth;
-        expression();
-        require(',');
-        const auto jumpToEnd = bytecode_.code.size();
-        bytecode_.code.push_back({Op::Jump});
-        bytecode_.code[jumpToElse].jump_target = bytecode_.code.size();
-        stack_depth_ = incomingDepth;
-        expression();
-        require(')');
-        bytecode_.code[jumpToEnd].jump_target = bytecode_.code.size();
-    }
-    void primary() {
-        skipSpace();
-        if (consume('(')) {
-            expression();
-            require(')');
-            return;
-        }
-        if (position_ >= source_.size()) fail("expected expression");
-        const char first = source_[position_];
-        if (std::isdigit(static_cast<unsigned char>(first)) || first == '.') {
-            const char* begin = source_.c_str() + position_;
-            char* end = nullptr;
-            const double value = std::strtod(begin, &end);
-            if (end == begin) fail("invalid number");
-            position_ += static_cast<std::size_t>(end - begin);
-            bytecode_.code.push_back({Op::Constant, value});
-            pushStack();
-            return;
-        }
-        if (!std::isalpha(static_cast<unsigned char>(first)) && first != '_')
-            fail("expected number, symbol, or parenthesized expression");
-        const auto begin = position_++;
-        while (position_ < source_.size() &&
-               (std::isalnum(static_cast<unsigned char>(source_[position_])) || source_[position_] == '_')) ++position_;
-        const std::string name = source_.substr(begin, position_ - begin);
-        if (consume('(')) {
-            if (name == "if") {
-                conditional();
-                return;
-            }
-            std::uint8_t function_id = 0;
-            if (!builtin(name, function_id)) fail("unknown function: " + name);
-            std::uint8_t argc = 0;
-            skipSpace();
-            if (!consume(')')) {
-                for (;;) {
-                    expression();
-                    if (argc == std::numeric_limits<std::uint8_t>::max()) fail("too many function arguments");
-                    ++argc;
-                    if (consume(')')) break;
-                    require(',');
-                }
-            }
-            const bool valid_arity = (function_id <= 2 && argc == 1) ||
-                                     (function_id == 3 && argc == 2) ||
-                                     (function_id >= 4 && function_id <= 7 && argc == 1) ||
-                                     (function_id >= 8 && argc == 2);
-            if (!valid_arity) fail("wrong number of function arguments: " + name);
-            bytecode_.code.push_back({Op::Function, 0.0, function_id, argc});
-            stack_depth_ -= argc;
-            pushStack();
-            return;
-        }
-        if (!environment_.has(name)) throw FunctionCompileError("unknown function symbol: " + name);
-        const std::uint32_t symSlot = environment_.slotFor(name);
-        bytecode_.code.push_back({Op::Symbol, 0.0, 0, 0, symSlot, name, 0});
-        const auto* parameter = environment_.parameterBinding(name);
-        if (parameter != nullptr) {
-            if (std::find(parameter_dependencies_.begin(), parameter_dependencies_.end(), parameter->id) == parameter_dependencies_.end())
-                parameter_dependencies_.push_back(parameter->id);
-        } else {
-            const auto* observable = environment_.observableBinding(name);
-            if (observable != nullptr && std::find(observable_dependencies_.begin(), observable_dependencies_.end(), observable->id) == observable_dependencies_.end())
-                observable_dependencies_.push_back(observable->id);
-        }
-        pushStack();
-    }
-    void pushStack() {
-        ++stack_depth_;
-        if (stack_depth_ > kMaxStackDepth) fail("expression stack depth exceeds limit");
-        bytecode_.max_stack = std::max(bytecode_.max_stack, stack_depth_);
-    }
-    void emitUnary(Op op) { bytecode_.code.push_back({op}); }
-    void emitBinary(Op op) { if (stack_depth_ < 2) fail("operator stack underflow"); --stack_depth_; bytecode_.code.push_back({op}); }
-
-    const std::string& source_;
-    const FunctionEnvironment& environment_;
-    Bytecode& bytecode_;
-    std::vector<ParameterId>& parameter_dependencies_;
-    std::vector<ObservableId>& observable_dependencies_;
-    std::size_t position_{0};
-    std::size_t stack_depth_{0};
-    std::size_t depth_{0};
-};
-
 inline double evaluateBuiltin(std::uint8_t id, const double* args) {
     switch (id) {
         case 0: return std::exp(args[0]);
@@ -386,9 +178,11 @@ inline double evaluateBuiltin(std::uint8_t id, const double* args) {
         case 6: return std::tan(args[0]);
         case 7: return std::abs(args[0]);
         case 8: return (std::isnan(args[0]) || std::isnan(args[1]))
-            ? std::numeric_limits<double>::quiet_NaN() : std::min(args[0], args[1]);
+            ? std::numeric_limits<double>::quiet_NaN()
+            : ((args[1] < args[0]) ? args[1] : args[0]);
         case 9: return (std::isnan(args[0]) || std::isnan(args[1]))
-            ? std::numeric_limits<double>::quiet_NaN() : std::max(args[0], args[1]);
+            ? std::numeric_limits<double>::quiet_NaN()
+            : ((args[0] < args[1]) ? args[1] : args[0]);
         default: throw FunctionEvaluationError("unknown compiled function");
     }
 }
@@ -498,15 +292,7 @@ class FunctionCompiler {
 public:
     explicit FunctionCompiler(FunctionCompilerOptions options = {}) : options_(options) {}
 
-    CompiledFunction compile(const std::string& source, const FunctionEnvironment& environment) const {
-        auto code = std::make_shared<function_vm_detail::Bytecode>();
-        std::vector<ParameterId> parameters;
-        std::vector<ObservableId> observables;
-        function_vm_detail::Parser parser(source, environment, *code, parameters, observables);
-        parser.parse();
-        return CompiledFunction(std::move(code), options_, std::move(parameters),
-                                std::move(observables), environment.layoutId());
-    }
+    CompiledFunction compile(const std::string& source, const FunctionEnvironment& environment) const;
 
 private:
     FunctionCompilerOptions options_;
