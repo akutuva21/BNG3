@@ -1262,6 +1262,7 @@ BNG_HOST_NOINLINE HostResponse handleAnalyze(const JsonValue& req) {
                 getOptionalFiniteNumber(*optsObj, "regularization", opts.regularization);
                 getOptionalFiniteNumber(*optsObj, "nullspace_tol", opts.nullspaceTol);
                 getOptionalBool(*optsObj, "log_parameters", opts.logParameters);
+                getOptionalBool(*optsObj, "use_exact_sensitivities", opts.useExactSensitivities);
                 getOptionalBool(*optsObj, "scale_by_observable_values", opts.scaleByObservableValues);
             }
             resultJson = bng::analysis::FimAnalyzer::analyze(

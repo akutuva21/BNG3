@@ -23,11 +23,11 @@ struct FimOptions {
     double nullspaceTol = 1e-6;
     bool logParameters = false;
     bool scaleByObservableValues = false;
-    bool useExactSensitivities = true; // exact forward variational sensitivities via SUNDIALS CVODE; falls back to FD when needed
+    bool useExactSensitivities = true; // forward variational equations; coefficient/seed partials use central differences
 };
 
 struct FimResult {
-    std::string sensitivityMode = "finite_difference"; // "exact_forward" or "finite_difference"
+    std::string sensitivityMode = "finite_difference"; // legacy "exact_forward", "block_forward", or "finite_difference"
     std::vector<std::string> parameterNames;
     std::vector<std::string> observationLabels;
     DenseMatrix jacobian;                // N_obs x P
@@ -47,6 +47,9 @@ struct FimResult {
     std::vector<double> normalizedEigenvalues;
     std::vector<std::vector<double>> nullspaceVectors;
     std::vector<std::string> unidentifiableParameters;
+
+    // Separate how parameter dependence was obtained from the solver route.
+    std::string parameterDerivativeMethod = "supplied_jacobian";
 
     std::string toJSON() const;
 };
