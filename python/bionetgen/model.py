@@ -2213,7 +2213,7 @@ class BioNetGenModel:
             Opt in to a constraint-block left preconditioner for native sparse
             IDA. Requires algebraic rules and sparse=True. Smooth constraints
             with independent algebraic targets are supported; other structures
-            use ordinary GMRES. Neither residual nor error tolerances change.
+            use unpreconditioned GMRES. Neither residual nor error tolerances change.
             The returned ida_constraint_stats records the actual solver.
         check_product_scale : float
             Warn when an ODE species exceeds this positive threshold.

@@ -59,7 +59,9 @@ end bng3_events
 """
 
     def simulate(**options):
-        return run(model([("z", "0.125*(z-x^2)")], event, "X() -> 0 0.1*z/x"), **options)
+        return run(
+            model([("z", "0.125*(z-x^2)")], event, "X() -> 0 0.1*z/x"), **options
+        )
 
     dense = simulate()
     sparse = simulate(sparse=True)
@@ -70,12 +72,17 @@ end bng3_events
     assert stats["mode"] == "constraint_block"
     assert stats["setups"] > 0 and stats["solves"] > 0
     assert stats["identity_setups"] == 0 and stats["analytic_jv_calls"] > 0
-    expected = np.where(block.time < 0.45 - 1e-12, 2 / (1 + 0.2 * block.time),
-                        3 / (1 + 0.3 * (block.time - 0.45)))
+    expected = np.where(
+        block.time < 0.45 - 1e-12,
+        2 / (1 + 0.2 * block.time),
+        3 / (1 + 0.3 * (block.time - 0.45)),
+    )
     for result in (dense, sparse, block):
         np.testing.assert_allclose(result.observables["x"], expected, rtol=1e-7)
         np.testing.assert_allclose(result.observables["z"], expected**2, rtol=2e-7)
-        np.testing.assert_allclose(result.observables["z"], result.observables["x"]**2, atol=1e-8)
+        np.testing.assert_allclose(
+            result.observables["z"], result.observables["x"] ** 2, atol=1e-8
+        )
 
 
 def test_cross_coupled_targets_keep_original_solver():
@@ -85,8 +92,10 @@ def test_cross_coupled_targets_keep_original_solver():
     stats = result.ida_constraint_stats
     assert stats["mode"] == "unpreconditioned" and stats["solves"] == 0
     x = 2 * np.exp(-0.4 * result.time)
-    np.testing.assert_allclose(result.observables["w"], 4*x, rtol=1e-6)
-    np.testing.assert_allclose(result.observables["z"], 2*x-(4*x-8)**2/1000, rtol=1e-6)
+    np.testing.assert_allclose(result.observables["w"], 4 * x, rtol=1e-6)
+    np.testing.assert_allclose(
+        result.observables["z"], 2 * x - (4 * x - 8) ** 2 / 1000, rtol=1e-6
+    )
 
 
 def test_tiny_relative_pivot_uses_identity_not_clipped_inverse():
@@ -96,7 +105,9 @@ def test_tiny_relative_pivot_uses_identity_not_clipped_inverse():
     stats = result.ida_constraint_stats
     assert stats["mode"] == "constraint_block"
     assert stats["identity_setups"] == stats["setups"] > 0
-    np.testing.assert_allclose(result.observables["x"], 2*np.exp(-0.4*result.time), rtol=1e-7)
+    np.testing.assert_allclose(
+        result.observables["x"], 2 * np.exp(-0.4 * result.time), rtol=1e-7
+    )
     np.testing.assert_allclose(result.observables["x"], result.observables["u"])
     np.testing.assert_allclose(result.observables["z"], 4, rtol=1e-7)
 
