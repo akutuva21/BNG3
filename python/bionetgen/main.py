@@ -180,12 +180,15 @@ class BNGBase(cement.Controller):
         help = "bionetgen"
         arguments = [
             # TODO: Auto-load in BioNetGen version here
-            (["-v", "--version"], dict(action=versionAction, nargs=0)),
+            (["-v", "--version"], {"action": versionAction, "nargs": 0}),
             # (['-s','--sedml'],dict(type=str,
             #                        default=CONF.config['bionetgen']['bngpath'],
             #                        help="Optional path to SED-ML file, if available the simulation \
             #                              protocol described in SED-ML will be ran")),
-            (["-req", "--require"], dict(action=requireAction, type=str, default=None)),
+            (
+                ["-req", "--require"],
+                {"action": requireAction, "type": str, "default": None},
+            ),
             (
                 ["-ll", "--log-level"],
                 {

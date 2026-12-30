@@ -108,7 +108,7 @@ def _validate_bounds_and_scales(
         scale_key = scale.strip().lower()
         if scale_key not in _SUPPORTED_SCALES:
             raise ValueError(f"Unsupported scale {scale!r}; expected 'linear' or 'log'")
-        scales = {name: scale_key for name in param_names}
+        scales = dict.fromkeys(param_names, scale_key)
     elif isinstance(scale, Mapping):
         unknown_scale_keys = sorted(set(scale.keys()) - set(param_names))
         if unknown_scale_keys:

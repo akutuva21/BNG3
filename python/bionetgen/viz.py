@@ -67,17 +67,17 @@ def write_sbml_multi(model, path: Optional[Union[str, Path]] = None):
     require_export_supported = getattr(model, "_require_export_supported", None)
     if require_export_supported is not None:
         require_export_supported("write_sbml_multi visualization/export")
-    writer = getattr(_viz_module(), "write_sbml_multi")
+    writer = _viz_module().write_sbml_multi
     cpp_model = _unwrap_model(model)
     algebraic_rules = list(getattr(model, "_algebraic_rules", None) or [])
     path_arg = None if path is None else str(path)
     try:
         return writer(cpp_model, path_arg, algebraic_rules=algebraic_rules)
-    except TypeError:
+    except TypeError as exc:
         if algebraic_rules:
             raise ValueError(
                 "SBML-Multi export does not support SBML algebraic rules in this build"
-            )
+            ) from exc
         if path_arg is None:
             return writer(cpp_model)
         return writer(cpp_model, path_arg)

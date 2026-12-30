@@ -215,9 +215,9 @@ def generate_notebook(app):
 
             m = bngmodel(args.input)
             str(m)
-        except:
+        except BaseException as exc:
             app.log.error("Failed to load model", f"{__file__} : notebook()")
-            raise RuntimeError(f"Couldn't import given model: {args.input}!")
+            raise RuntimeError(f"Couldn't import given model: {args.input}!") from exc
         notebook = BNGNotebook(
             app.config["bionetgen"]["notebook"]["template"],
             INPUT_ARG=args.input,

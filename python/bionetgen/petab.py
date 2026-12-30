@@ -775,9 +775,9 @@ def _nan_override_keys(condition: PEtabCondition | None) -> set[str]:
         return set()
     keys: set[str] = set()
     for k, v in condition.overrides.items():
-        if isinstance(v, (int, float)) and math.isnan(float(v)):
-            keys.add(k)
-        elif isinstance(v, str) and v.strip().lower() == "nan":
+        if (isinstance(v, (int, float)) and math.isnan(float(v))) or (
+            isinstance(v, str) and v.strip().lower() == "nan"
+        ):
             keys.add(k)
     return keys
 

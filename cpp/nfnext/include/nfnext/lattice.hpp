@@ -1,6 +1,5 @@
 #pragma once
 
-#include "nfnext/counter_rng.hpp"
 #include "nfnext/fenwick.hpp"
 #include "nfnext/soa_arena.hpp"
 

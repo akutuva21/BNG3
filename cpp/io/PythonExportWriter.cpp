@@ -1,5 +1,6 @@
 #include "compile/CompiledModel.hpp"
 #include "compile/LegacyAstLowering.hpp"
+#include "compile/PatternLowering.hpp"
 #include "compile/TotalRate.hpp"
 #include "PythonExportWriter.hpp"
 

@@ -1,4 +1,5 @@
 #include "nfnext/lattice.hpp"
+#include "nfnext/counter_rng.hpp"
 
 #include <algorithm>
 #include <cmath>

@@ -741,9 +741,7 @@ class ActionList:
             )
 
     def is_before_model(self, action_name):
-        if action_name in self.before_model:
-            return True
-        return False
+        return action_name in self.before_model
 
     def define_parser(self):
         ## Define action grammar
@@ -925,10 +923,7 @@ def test_bngexec(bngexec):
     """
     command = ["perl", bngexec]
     rc, _ = run_command(command)
-    if rc == 0:
-        return True
-    else:
-        return False
+    return rc == 0
 
 
 def run_command(command, suppress=True, timeout=None, cwd=None):

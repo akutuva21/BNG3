@@ -1,13 +1,16 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 
 #include "ast/Model.hpp"
-#include "engine/OdeIntegrator.hpp"
 
 namespace bng::engine {
 
 struct GeneratedNetwork;
+class OdeIntegrator;
+struct OdeOptions;
+struct OdeResult;
 
 /**
  * SsaSimulator - Dedicated first-class exact Gillespie SSA engine.
@@ -24,11 +27,16 @@ class SsaSimulator {
 public:
     SsaSimulator(const ast::Model& model, const GeneratedNetwork& network,
                  std::filesystem::path sourceDir = {});
+    ~SsaSimulator();
+    SsaSimulator(SsaSimulator&&) noexcept;
+    SsaSimulator& operator=(SsaSimulator&&) noexcept;
+    SsaSimulator(const SsaSimulator&) = delete;
+    SsaSimulator& operator=(const SsaSimulator&) = delete;
 
     OdeResult simulate(const OdeOptions& opts);
 
 private:
-    OdeIntegrator integrator_;
+    std::unique_ptr<OdeIntegrator> integrator_;
     std::filesystem::path sourceDir_;
 };
 
