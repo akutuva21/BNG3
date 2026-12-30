@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -921,6 +922,21 @@ private:
         return false;
     }
 
+    // Own keys and store offsets so vector growth cannot invalidate the index.
+    // A duplicate overwrites the value at its original position.
+    static JsonValue* indexedMember(std::vector<JsonValue::Member>& obj,
+                                    std::unordered_map<std::string, std::size_t>& positions,
+                                    const std::string& key) {
+        if (positions.empty()) {
+            positions.reserve(2 * obj.size());
+            for (std::size_t i = 0; i < obj.size(); ++i) {
+                positions.emplace(obj[i].first, i);
+            }
+        }
+        const auto [it, inserted] = positions.try_emplace(key, obj.size());
+        return inserted ? nullptr : &obj[it->second].second;
+    }
+
     bool parseObject(JsonValue& out, std::string& err, int depth) {
         if (depth > kMaxDepth) {
             err = "JSON nesting depth exceeded";
@@ -934,6 +950,10 @@ private:
         skipWs();
         if (consume('}')) return true;
         obj.reserve(4);
+        // Most requests have a handful of fields. Index only wide objects
+        // (e.g. parameter overrides), where repeated scans become quadratic.
+        constexpr std::size_t kIndexThreshold = 32;
+        std::unordered_map<std::string, std::size_t> positions;
         std::string key;
         while (true) {
             skipWs();
@@ -945,11 +965,15 @@ private:
             }
             skipWs();
             JsonValue* target = nullptr;
-            for (auto& kv : obj) {
-                if (kv.first == key) {
-                    target = &kv.second;
-                    break;
+            if (obj.size() < kIndexThreshold) {
+                for (auto& kv : obj) {
+                    if (kv.first == key) {
+                        target = &kv.second;
+                        break;
+                    }
                 }
+            } else {
+                target = indexedMember(obj, positions, key);
             }
             if (!target) {
                 obj.push_back(JsonValue::Member{std::move(key), JsonValue{}});

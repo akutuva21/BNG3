@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "host_abi.h"
+#include "host_json.hpp"
 
 namespace {
 
@@ -94,6 +95,29 @@ private:
 };
 
 }  // namespace
+
+TEST_CASE("Host JSON preserves duplicate keys and order across large objects", "[host][json]") {
+    std::string request = R"({"first":false)";
+    for (int i = 0; i < 160; ++i) {
+        request += ",\"p" + std::to_string(i) + "\":" + std::to_string(i);
+    }
+    request += R"(,"\u0066irst":{"inner":1,"inner":2},"p100":"changed","p159":null})";
+
+    bng::host::JsonValue root;
+    std::string error;
+    REQUIRE(bng::host::JsonParser(request).parseRootObject(root, error));
+    const auto& members = root.asObject();
+    REQUIRE(members.size() == 161);
+    REQUIRE(members.front().first == "first");
+    const auto& nested = members.front().second.asObject();
+    REQUIRE(nested.size() == 1);
+    REQUIRE(nested.front().second.asNumber() == 2);
+    for (int i = 0; i < 160; ++i) {
+        REQUIRE(members[i + 1].first == "p" + std::to_string(i));
+    }
+    REQUIRE(members[101].second.asString() == "changed");
+    REQUIRE(members.back().second.isNull());
+}
 
 TEST_CASE("bng3_finite hello and ABI v1 contract", "[host][finite]") {
     HostTestClient client;
