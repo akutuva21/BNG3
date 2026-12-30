@@ -2494,8 +2494,8 @@ begin seed species
   @EC:A(s~u) 50
 end seed species
 begin reaction rules # rules comment
-  R_dead: @EC:A(s~p) -> \
-    @PM:A(s~p) k_live
+  R_dead: A(s~p)@EC -> \
+    A(s~p)@PM k_live
   R_live: @EC:A(s~u) -> 0 k_live
 end reaction rules
 end model
