@@ -313,7 +313,7 @@ std::string lower_root_fn(const std::vector<std::string>& args) {
         }
         return "((" + radicand + ")^(1/(" + degree + ")))";
     }
-    return "if((" + degree + ")==0,(0/0),"
+    return "if((" + degree + ")==0,(0/(" + degree + ")),"
            "if((" + radicand + ")<0,"
            "if((floor(" + degree + ")==(" + degree + "))&&"
            "((abs(" + degree + ")-2*floor(abs(" + degree + ")/2))==1),"
