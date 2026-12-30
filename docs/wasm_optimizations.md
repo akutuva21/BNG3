@@ -746,3 +746,69 @@ Initial linear memory unchanged (4 MiB); the widened ATN vectors (152 KB) are he
 - `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
 - Byte-for-byte SHA-256 output parity verified (**36/36 exact matches**, excluding `bng3_commit`) against baseline `3effbbae` across `bng3_finite`, `bng3_nf`, and `bng3_interchange` workloads.
 - Native Release `cmake --build` + `ctest --output-on-failure`: **1054/1054 tests passed (0 failures)**, including all `host::`, parser, validator, writer, analysis, and atomizer C++ tests.
+
+## 2026-12-30 — Large Host ABI JSON requests
+
+Base `876eeda35dc003e0600e9ef954ba45b6f4bb7c9c` (PR #57). The JSON parser checked every earlier key for each new object member. In an isolated Node/WASM profile, doubling a numeric object from 512 to 1,024 fields increased parsing time from 520 to 1,889 µs.
+
+`cpp/host/host_json.hpp` keeps the linear lookup for small objects. After 32 distinct keys it builds a temporary hash table with owned keys and vector indices. This costs temporary memory proportional to the keys in a large object. Vector growth preserves indices, and duplicate decoded keys still replace the value in the first slot. An earlier trial with a 64-key cutoff and an index-based linear loop slowed 64-override updates by 5–6%, so the final version uses the original range loop.
+
+The candidate was faster in all 20 pairs at each tested size from 96 to 1,024 overrides. At 33 overrides the index setup cost 1.24 µs (+4.85%). The win is in large-request marshaling. Cold initialization showed no consistent improvement.
+
+### Artifact sizes
+
+Bytes per file with gzip -9 and Brotli quality 11, base → candidate. The builds used the same embedded base revision to isolate the code change.
+
+| Artifact | Raw | Gzip | Brotli |
+| --- | ---: | ---: | ---: |
+| `bng3_finite.wasm` | 2,410,107 → 2,410,370 | 915,710 → 915,894 | 690,009 → 689,561 |
+| `bng3_interchange.wasm` | 4,767,337 → 4,768,607 | 1,828,331 → 1,828,837 | 1,356,357 → 1,357,018 |
+| `bng3_nf.wasm` | 1,977,428 → 1,978,692 | 759,889 → 760,731 | 570,892 → 571,262 |
+| `bng3_finite.mjs` | 6,401 → 6,401 | 3,045 → 3,045 | 2,754 → 2,754 |
+| `bng3_interchange.mjs` | 6,371 → 6,371 | 3,036 → 3,036 | 2,739 → 2,739 |
+| `bng3_nf.mjs` | 6,361 → 6,361 | 3,034 → 3,034 | 2,740 → 2,740 |
+
+Total WASM grew by 2,797 raw bytes (+0.031%), 1,532 gzip bytes and 583 Brotli bytes. Initial linear memory stayed at 4,194,304 bytes per module.
+
+### Node.js timings
+
+Medians of 20 fresh process pairs per module on Apple Silicon with Node 26.10.0 and Emscripten 6.0.10-git. The first process alternated between base and candidate. Cold time covers import, module creation and context open/close. Calls use the v1 smoke helper, including JS encoding, heap copies, response decoding and release.
+
+| Module and operation | Base | Candidate | Time change | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| finite cold | 5.020 ms | 5.146 ms | +2.52% | 7/20 |
+| finite hello | 2.253 µs | 2.273 µs | +0.91% | 9/20 |
+| finite session_update, no overrides, N = 8 | 4.609 µs | 4.588 µs | -0.45% | 8/20 |
+| finite session_update, overrides = 8 | 8.155 µs | 8.152 µs | -0.04% | 10/20 |
+| finite session_update, no overrides, N = 32 | 10.915 µs | 10.886 µs | -0.27% | 10/20 |
+| finite session_update, overrides = 32 | 25.283 µs | 25.713 µs | +1.70% | 1/20 |
+| finite session_update, no overrides, N = 33 | 10.676 µs | 10.704 µs | +0.26% | 14/20 |
+| finite session_update, overrides = 33 | 25.618 µs | 26.861 µs | +4.85% | 1/20 |
+| finite session_update, no overrides, N = 48 | 14.308 µs | 14.269 µs | -0.27% | 12/20 |
+| finite session_update, overrides = 48 | 37.044 µs | 36.822 µs | -0.60% | 14/20 |
+| finite session_update, no overrides, N = 64 | 18.171 µs | 18.323 µs | +0.84% | 10/20 |
+| finite session_update, overrides = 64 | 48.959 µs | 47.537 µs | -2.90% | 19/20 |
+| finite session_update, no overrides, N = 65 | 18.478 µs | 18.394 µs | -0.46% | 9/20 |
+| finite session_update, overrides = 65 | 49.751 µs | 48.356 µs | -2.80% | 20/20 |
+| finite session_update, no overrides, N = 96 | 26.539 µs | 26.460 µs | -0.30% | 11/20 |
+| finite session_update, overrides = 96 | 75.203 µs | 68.771 µs | -8.55% | 20/20 |
+| finite session_update, no overrides, N = 128 | 34.333 µs | 34.325 µs | -0.02% | 11/20 |
+| finite session_update, overrides = 128 | 102.753 µs | 89.323 µs | -13.07% | 20/20 |
+| finite session_update, no overrides, N = 256 | 67.923 µs | 66.995 µs | -1.37% | 13/20 |
+| finite session_update, overrides = 256 | 235.505 µs | 179.030 µs | -23.98% | 20/20 |
+| finite session_update, no overrides, N = 512 | 128.981 µs | 128.138 µs | -0.65% | 10/20 |
+| finite session_update, overrides = 512 | 589.977 µs | 355.880 µs | -39.68% | 20/20 |
+| finite session_update, no overrides, N = 1024 | 266.960 µs | 258.186 µs | -3.29% | 13/20 |
+| finite session_update, overrides = 1024 | 1712.553 µs | 762.951 µs | -55.45% | 20/20 |
+| nf cold | 4.501 ms | 4.549 ms | +1.07% | 10/20 |
+| nf hello | 2.039 µs | 2.033 µs | -0.32% | 11/20 |
+| interchange cold | 7.843 ms | 7.832 ms | -0.14% | 7/20 |
+| interchange hello | 2.024 µs | 2.044 µs | +0.96% | 8/20 |
+
+Each finite case opened one A → B model with N parameters named `rate0000` onward, initialized to 1. The rule used `rate0000`. For each N, `session_update` first returned the parameter list without overrides, then set all N values to 1 through N on every call. Each measurement averaged max(10, floor(12000/N)) calls after twice that many warmups. Each hello measurement used 1,000 calls after 2,000 warmups.
+
+### Local verification
+
+- All v1 module and manifest checks and the native and WASM B0 smoke tests passed. Module imports, exports, JS surface, ABI version and glue bytes matched. Buffer 0 matched byte for byte on 405 requests (167 finite, 119 per other module), including malformed JSON, escaped duplicates and nested objects. The benchmark also checked returned parameter names and values.
+- Native Release CTest passed 1,055 of 1,055. The new test checks duplicate keys across vector growth, changed value types, nested objects and member order.
+- Python tests in batches had 6,038 passes, 32 skips, two expected failures and one failure. The same JAX float32 overflow in `test_b18_jax_ssa_never_fires_zero_propensity_or_goes_negative` reproduced on a separately built base. One earlier batch crashed inside libRoadRunner. All 23 tests in that writer file passed separately. The Python extension does not compile the changed Host ABI header.
