@@ -2,6 +2,7 @@
 
 #include "nfnext/fenwick.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <vector>
