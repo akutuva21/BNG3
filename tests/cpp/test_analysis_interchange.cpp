@@ -3588,3 +3588,49 @@ end model
         CHECK(sawComplexDeletion);
     }
 }
+
+TEST_CASE("Pseudo-arclength preserves conserved totals and restores the parameter", "[analysis][bifurcation][arclength]") {
+    using namespace bng::analysis;
+    auto [m,net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+ k0 2
+ k 2*k0
+ off 1
+end parameters
+begin molecule types
+ A()
+ B()
+end molecule types
+begin seed species
+ A() 6
+ B() 0
+end seed species
+begin reaction rules
+ A() <-> B() k,off
+end reaction rules
+end model
+)bngl");
+    ArcOptions o; o.startParameter = 1; o.maxSteps = 15;
+    const auto r = BifurcationAnalyzer::traceBranch(*m,net,"k",o);
+    REQUIRE(r.termination == "step_budget");
+    REQUIRE(r.points.size() == 16);
+    REQUIRE(r.speciesNames.size() == 2);
+    const auto a = r.speciesNames[0].find("A(") == std::string::npos ? 1u : 0u;
+    for (const auto& p : r.points) {
+        CHECK(p.state[a] == Approx(6.0/(1+p.parameter)).margin(2e-9));
+        CHECK(p.state[0]+p.state[1] == Approx(6));
+    }
+    CHECK(m->getParameters().evaluate("k") == 4);
+    CHECK(m->getParameters().get("k").getExpression().kind() == bng::ast::ExpressionKind::Binary);
+    BifurcationOptions legacy;
+    legacy.paramMin=-2; legacy.paramMax=-1; legacy.numSteps=7;
+    const auto old = BifurcationAnalyzer::analyzeCustomRhs(
+        [](double p,const auto& x,auto& f){ f[0]=p+3*x[0]-x[0]*x[0]*x[0]; },{-2},{"x"},legacy);
+    REQUIRE(old.forwardBranch.size()==7);
+    REQUIRE(old.backwardBranch.size()==7);
+    for (std::size_t i=0; i<7; ++i) {
+        CHECK(old.forwardBranch[i].paramValue == Approx(-2.0+i/6.0));
+        CHECK(old.backwardBranch[i].paramValue == Approx(-1.0-i/6.0));
+    }
+}

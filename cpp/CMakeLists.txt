@@ -290,6 +290,7 @@ if(BNG3_BUILD_HOSTED)
         analysis/FimAnalyzer.cpp
         analysis/FluxAnalyzer.cpp
         analysis/BifurcationAnalyzer.cpp
+        analysis/ArcContinuation.cpp
         analysis/BpslEvaluator.cpp
         analysis/NetworkMetrics.cpp
         analysis/LnaAnalyzer.cpp
@@ -692,6 +693,7 @@ add_library(bng_analysis STATIC
     analysis/FimAnalyzer.cpp
     analysis/FluxAnalyzer.cpp
     analysis/BifurcationAnalyzer.cpp
+    analysis/ArcContinuation.cpp
     analysis/BpslEvaluator.cpp
     analysis/NetworkMetrics.cpp
     analysis/LnaAnalyzer.cpp

@@ -653,3 +653,7 @@ target_link_libraries(test_atomizer_stage1 PRIVATE
     Catch2::Catch2WithMain Catch2::Catch2 bng_atomizer)
 add_test(NAME atomizer_stage1 COMMAND test_atomizer_stage1)
 catch_discover_tests(test_atomizer_stage1)
+
+add_executable(test_arc_oracle test_arc_oracle.cpp)
+target_link_libraries(test_arc_oracle PRIVATE bng_analysis)
+add_test(NAME analysis::pseudo_arclength_oracle COMMAND test_arc_oracle)
