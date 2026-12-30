@@ -13691,6 +13691,7 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
                     for (std::size_t i = 0; i < nSpecies_; ++i) {
                         dueState[i] = NV_Ith_S(session.y, i) * cvodeStateScale_[i];
                     }
+                    correctAlgebraicState(dueState, time, algebraicTol);
                     const auto dueYdot = readPhysicalIdaYdot();
                     if (applyDueEvents(time, dueState, &dueYdot,
                                        &idaContinuousSpecies, algebraicTol)) {
@@ -13795,6 +13796,7 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
                     for (std::size_t i = 0; i < nSpecies_; ++i) {
                         pollState[i] = NV_Ith_S(session.y, i) * cvodeStateScale_[i];
                     }
+                    correctAlgebraicState(pollState, time, algebraicTol);
                     for (std::size_t groupIndex = 0;
                          groupIndex < nativeEventGroups_.size(); ++groupIndex) {
                         if (!zeroRootStrictGroups_[groupIndex]) continue;
@@ -13865,6 +13867,7 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
                         for (std::size_t i = 0; i < nSpecies_; ++i) {
                             state[i] = NV_Ith_S(session.y, i) * cvodeStateScale_[i];
                         }
+                        correctAlgebraicState(state, time, algebraicTol);
                         recordHistoryPoint(time, state);
                         const std::vector<double> derivatives = readPhysicalIdaYdot();
                         const bool atEndOfHorizon = time >= opts.tEnd - endEps;
@@ -14162,6 +14165,7 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
                 for (std::size_t i = 0; i < nSpecies_; ++i) {
                     dueState[i] = NV_Ith_S(session.y, i) * cvodeStateScale_[i];
                 }
+                correctAlgebraicState(dueState, time, algebraicTol);
                 if (hillExhaustionModeActive_) {
                     bool hillModeChanged = false;
                     const double probeT =
@@ -14275,9 +14279,7 @@ OdeResult OdeIntegrator::integrateIda(const OdeOptions& opts, bool forceDense) {
             for (std::size_t i = 0; i < nSpecies_; ++i) {
                 state[i] = NV_Ith_S(session.y, i) * cvodeStateScale_[i];
             }
-            if (idaTotalRootCount > 0) {
-                correctAlgebraicState(state, outputTime, algebraicTol);
-            }
+            correctAlgebraicState(state, outputTime, algebraicTol);
         }
         result.concentrations.push_back(state);
         recordHistoryPoint(outputTime, state);
