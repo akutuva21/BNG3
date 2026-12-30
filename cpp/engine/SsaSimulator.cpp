@@ -1,5 +1,6 @@
 #include "engine/SsaSimulator.hpp"
 #include "engine/NetworkGenerator.hpp"
+#include "engine/OdeIntegrator.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -80,7 +81,8 @@ void loadSsaTfunRefs(OdeIntegrator& integrator,
 SsaSimulator::SsaSimulator(const ast::Model& model,
                            const GeneratedNetwork& network,
                            std::filesystem::path sourceDir)
-    : integrator_(model, network), sourceDir_(std::move(sourceDir)) {
+    : integrator_(std::make_unique<OdeIntegrator>(model, network)),
+      sourceDir_(std::move(sourceDir)) {
     if (!sourceDir_.empty()) {
         std::vector<SsaTfunFileRef> refs;
         for (const auto& fn : model.getFunctions()) {
@@ -106,9 +108,13 @@ SsaSimulator::SsaSimulator(const ast::Model& model,
             }
         }
         std::set<std::string> loaded;
-        loadSsaTfunRefs(integrator_, refs, sourceDir_, loaded);
+        loadSsaTfunRefs(*integrator_, refs, sourceDir_, loaded);
     }
 }
+
+SsaSimulator::~SsaSimulator() = default;
+SsaSimulator::SsaSimulator(SsaSimulator&&) noexcept = default;
+SsaSimulator& SsaSimulator::operator=(SsaSimulator&&) noexcept = default;
 
 OdeResult SsaSimulator::simulate(const OdeOptions& opts) {
     if (!sourceDir_.empty() && !opts.stopIf.empty()) {
@@ -117,14 +123,14 @@ OdeResult SsaSimulator::simulate(const OdeOptions& opts) {
             std::vector<SsaTfunFileRef> refs;
             collectSsaTfunFiles(parsed, refs);
             std::set<std::string> loaded;
-            loadSsaTfunRefs(integrator_, refs, sourceDir_, loaded);
+            loadSsaTfunRefs(*integrator_, refs, sourceDir_, loaded);
         } catch (const std::exception&) {
             // Let integrateSSA report parse errors consistently.
         }
     }
     OdeOptions ssaOpts = opts;
     ssaOpts.method = "ssa";
-    return integrator_.integrate(ssaOpts);
+    return integrator_->integrate(ssaOpts);
 }
 
 void OdeIntegrator::buildSsaFastPlan() {

@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "engine/NetworkGenerator.hpp"
+#include "engine/OdeIntegrator.hpp"
 #include "engine/PsaSimulator.hpp"
 #include "engine/SsaSimulator.hpp"
 #include "parser/ParseBngl.hpp"
