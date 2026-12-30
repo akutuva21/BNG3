@@ -2151,6 +2151,7 @@ class BioNetGenModel:
         batch_gpu_preferred: bool = True,
         batch_gpu_backend: str = "auto",
         max_num_steps: int = 0,
+        ida_constraint_preconditioner: bool = False,
     ) -> SimResult:
         """Run a simulation using the specified method.
 
@@ -2208,6 +2209,12 @@ class BioNetGenModel:
             Request the iterative sparse (GMRES) CVODE linear solver. When
             ``False`` (default), uses the dense linear solver at any network
             size, matching BNG2.
+        ida_constraint_preconditioner : bool
+            Opt in to a constraint-block left preconditioner for native sparse
+            IDA. Requires algebraic rules and sparse=True. Smooth constraints
+            with independent algebraic targets are supported; other structures
+            use ordinary GMRES. Neither residual nor error tolerances change.
+            The returned ida_constraint_stats records the actual solver.
         check_product_scale : float
             Warn when an ODE species exceeds this positive threshold.
         equilibrate : float
@@ -2249,6 +2256,14 @@ class BioNetGenModel:
             )
         if self._algebraic_rules and method != "ode":
             raise ValueError("SBML algebraic rules require method='ode'")
+        if not isinstance(ida_constraint_preconditioner, bool):
+            raise TypeError("ida_constraint_preconditioner must be a boolean")
+        if ida_constraint_preconditioner and (
+            not sparse or method != "ode" or not self._algebraic_rules
+        ):
+            raise ValueError(
+                "ida_constraint_preconditioner requires sparse native IDA and algebraic rules"
+            )
         nf_method = "nfnext" if method == "nf" else method
         is_network_free = nf_method in {"nfcore", "nfnext", "rm"}
         retain_nf_state = nf_method in {"nfcore", "nfnext"}
@@ -2706,6 +2721,7 @@ class BioNetGenModel:
                             sparse=sparse,
                             check_product_scale=ode_check_product_scale,
                             algebraic_rules=self._algebraic_rules,
+                            ida_constraint_preconditioner=ida_constraint_preconditioner,
                             max_num_steps=max_num_steps,
                         )
                     except Exception:

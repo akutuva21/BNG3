@@ -27,6 +27,9 @@ class SimResult:
     backend : str or None
         Finite-network backend that produced the result: ``"native"``,
         ``"bngsim"``, or ``"nfsim"`` (diagnostic, ADR 0003).
+    ida_constraint_stats : dict or None
+        For native IDA, the returned attempt's actual linear solver, preconditioner
+        setups/identity fallbacks/solves, and analytical Jacobian-vector calls.
     direct_unavailable_reason : str or None
         For NFsim, the precise reason the direct AST path declined, when it did.
         Empty or ``None`` on the ``"direct"`` path. Names the failing
@@ -51,6 +54,7 @@ class SimResult:
         self.construction_path: Optional[str] = raw.get("construction_path", None)
         # Finite-network backend diagnostic (ADR 0003): "native", "bngsim", or "nfsim".
         self.backend: Optional[str] = raw.get("backend", None)
+        self.ida_constraint_stats: Optional[dict] = raw.get("ida_constraint_stats")
         self.direct_unavailable_reason: Optional[str] = raw.get(
             "direct_unavailable_reason", None
         )

@@ -4,6 +4,7 @@
 
 #include <string>
 
+#include "engine/IdaConstraintBlock.hpp"
 #include "engine/NetworkGenerator.hpp"
 #include "engine/OdeIntegrator.hpp"
 #include "parser/ParseBngl.hpp"
@@ -124,4 +125,28 @@ TEST_CASE("IDA reports an inconsistent nonlinear algebraic constraint",
           "[OdeIntegrator][IDA][DAE]") {
     CHECK_THROWS_WITH(simulate(false, "Z^2+1", 0.5),
                       Catch::Matchers::ContainsSubstring("algebraic constraint"));
+}
+
+TEST_CASE("IDA constraint block solves interleaved triangular rows without pivot clipping",
+          "[OdeIntegrator][IDA][DAE]") {
+    bng::engine::detail::IdaConstraintBlock block;
+    block.initialize({2, 0});
+    block.rows[0] = {2, -0.25, 5.25, {{1, 3.0}, {3, -2.0}}};
+    block.rows[1] = {0, 2.0, 3.0, {{3, 1.0}}};
+    block.finishSetup(4);
+    REQUIRE(block.valid);
+    // P*[1,2,3,4] in species order, not algebraic rule order.
+    std::vector<double> b{6.0, 8.0, -2.75, 16.0};
+    REQUIRE(block.solve(b.size(), b.data(), b.data()) == 0);
+    REQUIRE(b == std::vector<double>{1.0, 2.0, 3.0, 4.0});
+    for (double p : {0.0, 1e-17, std::numeric_limits<double>::infinity()}) {
+        block.rows[0].pivot = p;
+        block.rows[0].norm = std::abs(p) + 1.0;
+        block.finishSetup(4);
+        CHECK_FALSE(block.valid);
+        const auto saved = b;
+        REQUIRE(block.solve(b.size(), b.data(), b.data()) == 0);
+        CHECK(b == saved);
+    }
+    REQUIRE(block.identitySetups == 3);
 }
