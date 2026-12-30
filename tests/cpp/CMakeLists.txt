@@ -133,6 +133,10 @@ target_link_libraries(test_psa_simulator PRIVATE
     Catch2::Catch2WithMain Catch2::Catch2 bng_engine bng_ast)
 catch_discover_tests(test_psa_simulator)
 
+add_executable(test_catalytic_families test_catalytic_families.cpp)
+target_link_libraries(test_catalytic_families PRIVATE Catch2::Catch2WithMain bng_engine)
+catch_discover_tests(test_catalytic_families)
+
 # test_ode_options
 add_executable(test_ode_options test_ode_options.cpp)
 target_include_directories(test_ode_options PRIVATE

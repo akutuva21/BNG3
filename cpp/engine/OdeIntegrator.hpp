@@ -13,6 +13,7 @@
 #include "compile/CompiledRateLaw.hpp"
 #include "engine/SsaFunctionalVm.hpp"
 #include "NetworkGenerator.hpp"
+#include "CatalyticFamilyPlan.hpp"
 
 namespace bng::engine {
 
@@ -247,6 +248,9 @@ public:
     const std::vector<CompiledReaction>& getCompiledReactions() const { return compiledRxns_; }
     const std::vector<CompiledGroup>& getCompiledGroups() const { return compiledGroups_; }
     const std::vector<bool>& getFixedSpecies() const { return fixedSpecies_; }
+    std::size_t factoredReactionCount() const noexcept {
+        return algebraicResiduals_.empty() ? catalyticPlan_.count : 0;
+    }
     bool hasFunctionalRates() const { return hasFunctionalRates_; }
 
 private:
@@ -264,6 +268,8 @@ private:
         bool isAbsoluteFlux = false;
     };
 
+    CatalyticFamilyPlan catalyticPlan_;
+    void compileCatalyticPlan();
     std::vector<CompiledReaction> compiledRxns_;
     std::vector<std::size_t> delayedRxnIndices_;
     std::vector<double> historyDelays_;

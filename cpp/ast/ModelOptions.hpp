@@ -84,6 +84,10 @@ inline Validation validate(const std::string& key, const std::string& value) {
         return Validation{Validation::Status::Accepted, std::move(message)};
     };
 
+    if (key == "FactorCatalyticFamilies") {
+        if (value == "0" || value == "1") return accepted();
+        return unsupported("expected 0 or 1");
+    }
     if (key == "SpeciesLabel") {
         // Oracle: legacy/perl/Perl2/SpeciesGraph.pm:128 — Auto|HNauty|Quasi.
         if (value == "Auto" || value == "HNauty") {
