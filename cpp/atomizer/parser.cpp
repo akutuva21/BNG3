@@ -1030,6 +1030,55 @@ bool function_is_called(const TiXmlElement* model,
     return found;
 }
 
+// Formula text cannot distinguish <apply><ci>sin</ci>... from <apply><sin/>...
+// Give conflicting definitions and their explicit calls a fresh name while
+// the operator nodes still distinguish them from built-ins and bound variables.
+void disambiguate_mathml_functions(TiXmlElement* model) {
+    std::map<std::string, TiXmlElement*> conflicts;
+    for (auto* list = model->FirstChildElement(); list; list = list->NextSiblingElement()) {
+        if (local_name(list) != "listOfFunctionDefinitions") continue;
+        for (auto* fn = list->FirstChildElement(); fn; fn = fn->NextSiblingElement()) {
+            if (local_name(fn) != "functionDefinition") continue;
+            auto id = attribute(fn, "id");
+            if (is_intrinsic_function(id)) conflicts.emplace(id, fn);
+        }
+    }
+    if (conflicts.empty()) return;
+
+    std::unordered_set<std::string> used;
+    std::vector<TiXmlElement*> calls;
+    auto collect = [&](auto& self, TiXmlElement* elem) -> void {
+        const auto tag = local_name(elem);
+        if (tag == "annotation" || tag == "notes") return;
+        if (const char* id = elem->Attribute("id")) used.insert(id);
+        if (const char* name = elem->Attribute("name")) used.insert(standardize_name(name));
+        if (tag == "ci") {
+            used.insert(trim_copy(text_content(elem)));
+            return;
+        }
+        if (tag == "apply") {
+            auto* op = elem->FirstChildElement();
+            if (op && local_name(op) == "ci") calls.push_back(op);
+        }
+        for (auto* ch = elem->FirstChildElement(); ch; ch = ch->NextSiblingElement()) {
+            self(self, ch);
+        }
+    };
+    collect(collect, model);
+
+    for (const auto& [id, fn] : conflicts) {
+        std::string alias = "sbml_fn_" + id;
+        while (!used.insert(alias).second) alias += '_';
+        fn->SetAttribute("id", alias);
+    }
+    for (auto* op : calls) {
+        auto it = conflicts.find(trim_copy(text_content(op)));
+        if (it == conflicts.end()) continue;
+        op->Clear();
+        op->LinkEndChild(new TiXmlText(it->second->Attribute("id")));
+    }
+}
+
 OrderedMap<std::string, SBMLFunctionDefinition> parse_xml_functions(
     const TiXmlElement* model,
     const XmlNsScope& model_scope,
@@ -3714,7 +3763,7 @@ SBMLModel SBMLParser::parse(std::string_view sbml_xml, const ParseOptions& optio
     if (!doc.parse(active_xml, xml_err)) {
         throw std::runtime_error("Invalid SBML XML: " + xml_err);
     }
-    const TiXmlElement* root = doc.root();
+    TiXmlElement* root = doc.root();
     if (!root) {
         throw std::runtime_error("Invalid SBML XML: missing root element");
     }
@@ -3766,11 +3815,11 @@ SBMLModel SBMLParser::parse(std::string_view sbml_xml, const ParseOptions& optio
     }
 
     // Find <model>
-    const TiXmlElement* model_elem = nullptr;
+    TiXmlElement* model_elem = nullptr;
     XmlNsScope model_parent_scope;
     {
-        std::function<void(const TiXmlElement*, const XmlNsScope&)> find_model =
-            [&](const TiXmlElement* el, const XmlNsScope& pscope) {
+        std::function<void(TiXmlElement*, const XmlNsScope&)> find_model =
+            [&](TiXmlElement* el, const XmlNsScope& pscope) {
                 if (!el || model_elem) return;
                 if (local_name(el) == "model") {
                     model_elem = el;
@@ -3778,7 +3827,7 @@ SBMLModel SBMLParser::parse(std::string_view sbml_xml, const ParseOptions& optio
                     return;
                 }
                 XmlNsScope scope = pscope.push_element(el);
-                for (const TiXmlElement* ch = el->FirstChildElement(); ch != nullptr;
+                for (TiXmlElement* ch = el->FirstChildElement(); ch != nullptr;
                      ch = ch->NextSiblingElement()) {
                     find_model(ch, scope);
                     if (model_elem) return;
@@ -3790,6 +3839,7 @@ SBMLModel SBMLParser::parse(std::string_view sbml_xml, const ParseOptions& optio
         throw std::runtime_error("SBML document has no model");
     }
 
+    disambiguate_mathml_functions(model_elem);
     XmlNsScope root_scope = XmlNsScope{}.push_element(root);
     XmlNsScope model_scope = model_parent_scope.push_element(model_elem);
 
