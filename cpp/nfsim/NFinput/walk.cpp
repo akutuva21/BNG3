@@ -186,7 +186,7 @@ void printSpecificMoleculeByUid(System *s)
 
 		cout<<endl;
 		Molecule *mol = s->getMoleculeByUid(selection);
-		if(mol!=0) mol->printDetails();
+		if(mol!=nullptr) mol->printDetails();
 	}
 }
 

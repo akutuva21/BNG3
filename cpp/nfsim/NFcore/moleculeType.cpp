@@ -207,7 +207,7 @@ void MoleculeType::init(
 	reactionMappingIndices.clear();
 	reactionMappingCount = 0;
 	compactPartnerPools.assign(numOfComponents,
-			static_cast<CompactPartnerPool *>(0));
+			static_cast<CompactPartnerPool *>(nullptr));
 	compactEnergyCenterCandidateBits.assign(
 			numOfComponents, vector<std::uint64_t>());
 	compactEnergyContextCandidateBits.assign(
@@ -465,7 +465,7 @@ void MoleculeType::addMoleculeToRunningSystemButDontUpdate(Molecule *&mol)
 	mol->setUpLocalFunctionList();
 	mol->prepareForSimulation();
 	mol->setAlive(true);
-	if (system != 0) system->recordNewMembershipMolecule(mol);
+	if (system != nullptr) system->recordNewMembershipMolecule(mol);
 
 	//We assume observables and reaction membership will be updated later
 	// (this is now the case for reaction firing)
@@ -575,8 +575,8 @@ CompactPartnerPool *MoleculeType::getOrCreateCompactPartnerPool(
 		int componentIndex)
 {
 	if (componentIndex < 0 || componentIndex >= numOfComponents)
-		return 0;
-	if (compactPartnerPools[componentIndex] == 0)
+		return nullptr;
+	if (compactPartnerPools[componentIndex] == nullptr)
 		compactPartnerPools[componentIndex] = new CompactPartnerPool();
 	return compactPartnerPools[componentIndex];
 }
@@ -675,7 +675,7 @@ void MoleculeType::addReactionClass(ReactionClass * r, int rPosition)
 	}
 	if (compactPartnerRegistration) {
 		CompactPartnerPool *partnerPool = r->getCompactPartnerPool();
-		if (partnerPool != 0)
+		if (partnerPool != nullptr)
 			partnerPool->registerReaction(
 					r, r->supportsCompactPartnerPoolUpdate());
 		setCompactMembershipCandidateBit(
@@ -761,7 +761,7 @@ namespace {
 			 * oracle requires to be byte-identical. NFSIM_MEMFILTER=1 enables it
 			 * for same-binary throughput measurements only. */
 			const char *value = getenv("NFSIM_MEMFILTER");
-			enabled = (value != 0 && value[0] != '\0' && value[0] != '0') ? 1 : 0;
+			enabled = (value != nullptr && value[0] != '\0' && value[0] != '0') ? 1 : 0;
 		}
 		return enabled == 1;
 	}
@@ -770,7 +770,7 @@ namespace {
 		static int enabled = -1;
 		if (enabled < 0) {
 			const char *value = getenv("NFSIM_MEMFILTER_DIFF");
-			enabled = (value != 0 && value[0] != '\0' && value[0] != '0') ? 1 : 0;
+			enabled = (value != nullptr && value[0] != '\0' && value[0] != '0') ? 1 : 0;
 		}
 		return enabled == 1;
 	}
@@ -778,7 +778,7 @@ namespace {
 		static int enabled = -1;
 		if (enabled < 0) {
 			const char *value = getenv("NFSIM_MEMFILTER_FORCE");
-			enabled = (value != 0 && value[0] != '\0' && value[0] != '0') ? 1 : 0;
+			enabled = (value != nullptr && value[0] != '\0' && value[0] != '0') ? 1 : 0;
 		}
 		return enabled == 1;
 	}
@@ -793,8 +793,8 @@ namespace {
 			 * override for diagnostics/tuning. */
 			threshold = 1;
 			const char *value = getenv("NFSIM_MEMFILTER_MIN_REGISTRATIONS");
-			if (value != 0) {
-				char *end = 0;
+			if (value != nullptr) {
+				char *end = nullptr;
 				long parsed = strtol(value, &end, 10);
 				if (end != value && parsed >= 0) threshold = static_cast<int>(parsed);
 			}
@@ -804,8 +804,8 @@ namespace {
 	static unsigned int generalMembershipFilterTuning(
 			const char *name, unsigned int fallback) {
 		const char *value = getenv(name);
-		if (value != 0) {
-			char *end = 0;
+		if (value != nullptr) {
+			char *end = nullptr;
 			long parsed = strtol(value, &end, 10);
 			if (end != value && *end == '\0' && parsed >= 0 &&
 					static_cast<unsigned long>(parsed) <=
@@ -827,7 +827,7 @@ namespace {
 	static bool candidateTraceEnabled() {
 		static int enabled = -1;
 		if (enabled < 0)
-			enabled = getenv("NFSIM_CANDTRACE") != 0 ? 1 : 0;
+			enabled = getenv("NFSIM_CANDTRACE") != nullptr ? 1 : 0;
 		return enabled == 1;
 	}
 	bool memprofEnabled();
@@ -876,8 +876,8 @@ void MoleculeType::buildMembershipDependencyIndex()
 	membershipEventPlanGeneration = ~0ULL;
 	membershipEventPlanCache.clear();
 	membershipEventPlanCacheSize = 0;
-	activeMembershipEventPlan = 0;
-	activeMembershipLossUnion = 0;
+	activeMembershipEventPlan = nullptr;
+	activeMembershipLossUnion = nullptr;
 	activeMembershipLossTotal = 0;
 	membershipCandidateGeneration = 0;
 
@@ -895,7 +895,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 		TemplateMolecule *root = reactions[r]->getReactantTemplate(
 				reactionPositions[r]);
 		vector<MembershipPatternDependency> dependencies;
-		if (root == 0 || !root->collectMembershipDependencies(dependencies)) {
+		if (root == nullptr || !root->collectMembershipDependencies(dependencies)) {
 			appendUniqueMembershipIndex(unconditionalMembershipCandidates, r);
 			continue;
 		}
@@ -944,7 +944,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 				 * positional polymers remain exact rather than collapsing to a generic
 				 * molecule-type bucket. */
 				if (rit->kind == MembershipPatternDependency::TOPOLOGY &&
-						rit->componentIndex >= 0 && rit->partnerType != 0 &&
+						rit->componentIndex >= 0 && rit->partnerType != nullptr &&
 						rit->partnerComponentIndex >= 0) {
 					/* Prefer the anchor whose partner type has the largest component
 					 * space.  In positional polymer models this selects, for example,
@@ -964,7 +964,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 		for (vector<MembershipPatternDependency>::const_iterator it =
 				dependencies.begin(); it != dependencies.end(); ++it) {
 			const MembershipPatternDependency &d = *it;
-			if (d.moleculeType == 0 || d.componentIndex < 0) {
+			if (d.moleculeType == nullptr || d.componentIndex < 0) {
 				appendUniqueMembershipIndex(unconditionalMembershipCandidates, r);
 				continue;
 			}
@@ -1037,7 +1037,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 				 * bond endpoint; retain them only in membershipRootContexts/views. */
 				break;
 			case MembershipPatternDependency::TOPOLOGY: {
-				if (d.partnerType == 0 || d.partnerComponentIndex < 0) {
+				if (d.partnerType == nullptr || d.partnerComponentIndex < 0) {
 					appendUniqueMembershipIndex(unconditionalMembershipCandidates, r);
 					break;
 				}
@@ -1099,7 +1099,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 	 * crossover. Large vectors get O(1) membership tests; smaller ones keep the
 	 * existing binary-search path. */
 	auto ensureLossBitmap = [&](const vector<unsigned int> *vec) {
-		if (vec == 0 || vec->size() < generalMembershipFilterLossBitmapMin() ||
+		if (vec == nullptr || vec->size() < generalMembershipFilterLossBitmapMin() ||
 				membershipLossCandidateBitmaps.count(vec))
 			return;
 		vector<std::uint64_t> bitmap((reactions.size() + 63u) / 64u, 0);
@@ -1127,8 +1127,8 @@ void MoleculeType::buildMembershipDependencyIndex()
 		 * save at most a couple of cheap checks per affected event. */
 		static const std::size_t minCandidateViewSize = []() -> std::size_t {
 			const char *value = getenv("NFSIM_MEMFILTER_MIN_VIEW_SIZE");
-			if (value != 0) {
-				char *end = 0;
+			if (value != nullptr) {
+				char *end = nullptr;
 				unsigned long parsed = strtoul(value, &end, 10);
 				if (end != value && *end == '\0' && parsed <= 65536UL)
 					return static_cast<std::size_t>(parsed);
@@ -1140,7 +1140,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 			 * path that delivers the large event-loop gains. */
 			return std::size_t(16);
 		}();
-		if (vec == 0 || vec->size() < minCandidateViewSize ||
+		if (vec == nullptr || vec->size() < minCandidateViewSize ||
 				membershipCandidateViews.count(vec)) return;
 		MembershipCandidateView view; view.candidates = vec;
 		if (smallOccupancyRoot && vec->size() >= 4) {
@@ -1245,7 +1245,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 					if (pit->kind != MembershipPatternDependency::PARTNER_STATE_REQUIRED &&
 						pit->kind != MembershipPatternDependency::PARTNER_STATE_EXCLUDED) continue;
 					if (pit->componentIndex < 0 || pit->componentIndex >= numOfComponents ||
-						pit->partnerType == 0 || pit->partnerComponentIndex < 0 ||
+						pit->partnerType == nullptr || pit->partnerComponentIndex < 0 ||
 						pit->partnerStateComponentIndex < 0 ||
 						pit->partnerStateComponentIndex >= pit->partnerType->numOfComponents) continue;
 					PartnerSelector candidate = {pit->componentIndex, pit->partnerType,
@@ -1446,7 +1446,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 				}
 			}
 		}
-		const MembershipRootPredicate *common = 0;
+		const MembershipRootPredicate *common = nullptr;
 		bool commonTopology = true;
 		for (vector<unsigned int>::const_iterator it=vec->begin();
 				it!=vec->end(); ++it) {
@@ -1458,7 +1458,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 				break;
 			}
 			const MembershipRootPredicate &candidate = membershipRootContexts[r][0];
-			if (common == 0) common = &candidate;
+			if (common == nullptr) common = &candidate;
 			else if (common->componentIndex != candidate.componentIndex ||
 					common->partnerType != candidate.partnerType ||
 					common->partnerComponentIndex != candidate.partnerComponentIndex) {
@@ -1466,7 +1466,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 				break;
 			}
 		}
-		if (commonTopology && common != 0) {
+		if (commonTopology && common != nullptr) {
 			view.hasCommonRootTopology = true;
 			view.commonRootTopology = *common;
 		}
@@ -1485,7 +1485,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 	for (auto &kv : membershipTopologyGainCompositeCandidates) ensureView(&kv.second);
 	auto candidateViewFor = [&](const vector<unsigned int> *vec) -> const MembershipCandidateView * {
 		auto it = membershipCandidateViews.find(vec);
-		return it == membershipCandidateViews.end() ? 0 : &it->second;
+		return it == membershipCandidateViews.end() ? nullptr : &it->second;
 	};
 
 	/* Resolve composite gain hashes into small static tables.  Candidate-vector
@@ -1506,8 +1506,8 @@ void MoleculeType::buildMembershipDependencyIndex()
 	auto setFallbackCommonTopology = [&](MembershipGainLookup &lookup) {
 		lookup.fallbackHasCommonTopology = false;
 		const vector<unsigned int> *vec = lookup.fallback;
-		if (lookup.fallbackView != 0 || vec == 0 || vec->size() < 2) return;
-		const MembershipRootPredicate *common = 0;
+		if (lookup.fallbackView != nullptr || vec == nullptr || vec->size() < 2) return;
+		const MembershipRootPredicate *common = nullptr;
 		for (vector<unsigned int>::const_iterator it = vec->begin(); it != vec->end(); ++it) {
 			unsigned int r = *it;
 			if (r >= membershipRootContexts.size() || !membershipRootContextSafe[r] ||
@@ -1515,13 +1515,13 @@ void MoleculeType::buildMembershipDependencyIndex()
 					membershipRootContexts[r][0].kind != MembershipPatternDependency::TOPOLOGY)
 				return;
 			const MembershipRootPredicate &candidate = membershipRootContexts[r][0];
-			if (common == 0) common = &candidate;
+			if (common == nullptr) common = &candidate;
 			else if (common->componentIndex != candidate.componentIndex ||
 					common->partnerType != candidate.partnerType ||
 					common->partnerComponentIndex != candidate.partnerComponentIndex)
 				return;
 		}
-		if (common == 0) return;
+		if (common == nullptr) return;
 		lookup.fallbackHasCommonTopology = true;
 		lookup.fallbackCommonTopology = *common;
 	};
@@ -1534,9 +1534,9 @@ void MoleculeType::buildMembershipDependencyIndex()
 			const MembershipBondContextKey &key, const vector<unsigned int> *candidates) {
 		MembershipComponentKey trigger(key.triggerType, key.triggerComponent);
 		MembershipGainLookup &lookup = lookups[trigger];
-		MembershipAnchorCandidateLookup *anchor = 0;
+		MembershipAnchorCandidateLookup *anchor = nullptr;
 		for (auto &a : lookup.anchors) if (a.anchorComponent == key.anchorComponent) { anchor = &a; break; }
-		if (anchor == 0) {
+		if (anchor == nullptr) {
 			MembershipAnchorCandidateLookup fresh; fresh.anchorComponent = key.anchorComponent;
 			lookup.anchors.push_back(fresh); anchor = &lookup.anchors.back();
 		}
@@ -1556,9 +1556,9 @@ void MoleculeType::buildMembershipDependencyIndex()
 		MembershipTopologyKey trigger(key.triggerType, key.triggerComponent,
 				key.triggerPartnerType, key.triggerPartnerComponent);
 		MembershipGainLookup &lookup = membershipTopologyGainLookups[trigger];
-		MembershipAnchorCandidateLookup *anchor = 0;
+		MembershipAnchorCandidateLookup *anchor = nullptr;
 		for (auto &a : lookup.anchors) if (a.anchorComponent == key.anchorComponent) { anchor = &a; break; }
-		if (anchor == 0) {
+		if (anchor == nullptr) {
 			MembershipAnchorCandidateLookup fresh; fresh.anchorComponent = key.anchorComponent;
 			lookup.anchors.push_back(fresh); anchor = &lookup.anchors.back();
 		}
@@ -1592,7 +1592,7 @@ void MoleculeType::buildMembershipDependencyIndex()
 bool MoleculeType::membershipRootPredicateMatches(
 		Molecule *m, const MembershipRootPredicate &d) const
 {
-	if (m == 0 || d.componentIndex < 0 ||
+	if (m == nullptr || d.componentIndex < 0 ||
 			d.componentIndex >= m->getMoleculeType()->getNumOfComponents())
 		return false;
 	switch (d.kind) {
@@ -1610,7 +1610,7 @@ bool MoleculeType::membershipRootPredicateMatches(
 				d.partnerComponentIndex)
 			return false;
 		Molecule *partner = m->getBondedMolecule(d.componentIndex);
-		return partner != 0 && partner->getMoleculeType() == d.partnerType;
+		return partner != nullptr && partner->getMoleculeType() == d.partnerType;
 	}
 	case MembershipPatternDependency::PARTNER_STATE_REQUIRED:
 	case MembershipPatternDependency::PARTNER_STATE_EXCLUDED: {
@@ -1618,7 +1618,7 @@ bool MoleculeType::membershipRootPredicateMatches(
 				d.partnerComponentIndex)
 			return false;
 		Molecule *partner = m->getBondedMolecule(d.componentIndex);
-		if (partner == 0 || partner->getMoleculeType() != d.partnerType ||
+		if (partner == nullptr || partner->getMoleculeType() != d.partnerType ||
 				d.partnerStateComponentIndex < 0 ||
 				d.partnerStateComponentIndex >= d.partnerType->getNumOfComponents())
 			return false;
@@ -1636,7 +1636,7 @@ bool MoleculeType::membershipRootContextMatches(
 		int skipPartnerStateRootComponent, MoleculeType *skipPartnerStateType,
 		int skipPartnerStateBondComponent, int skipPartnerStateComponent) const
 {
-	if (m == 0 || reactionIndex >= membershipRootContexts.size() ||
+	if (m == nullptr || reactionIndex >= membershipRootContexts.size() ||
 			reactionIndex >= membershipRootContextSafe.size() ||
 			!membershipRootContextSafe[reactionIndex])
 		return true;
@@ -1676,11 +1676,11 @@ void MoleculeType::appendMembershipCandidateVector(
 		bool requireCurrentRootContext, const MembershipCandidateView *candidateView,
 		const vector<std::uint64_t> *resolvedLossBitmap, bool lossBitmapResolved)
 {
-	if (candidates == 0) return;
+	if (candidates == nullptr) return;
 	// Reject a shared topology failure before resolving state/occupancy views.
 	// View selection only reads the molecule; it cannot change this predicate.
 	bool commonTopologyProven = false;
-	if (requireCurrentRootContext && candidateView != 0 &&
+	if (requireCurrentRootContext && candidateView != nullptr &&
 			candidateView->hasCommonRootTopology) {
 		if (!membershipRootPredicateMatches(m, candidateView->commonRootTopology))
 			return;
@@ -1689,11 +1689,11 @@ void MoleculeType::appendMembershipCandidateVector(
 	bool occupancyProven = false;
 	int stateComponentProven = -1;
 	bool partnerStateProven = false;
-	if (requireCurrentRootContext && candidateView != 0 && m != 0) {
-		const vector<unsigned int> *occupancyCandidates = 0;
-		const vector<unsigned int> *stateCandidates = 0;
-		const vector<unsigned int> *partnerStateCandidates = 0;
-		const vector<unsigned int> *combinedStateCandidates = 0;
+	if (requireCurrentRootContext && candidateView != nullptr && m != nullptr) {
+		const vector<unsigned int> *occupancyCandidates = nullptr;
+		const vector<unsigned int> *stateCandidates = nullptr;
+		const vector<unsigned int> *partnerStateCandidates = nullptr;
+		const vector<unsigned int> *combinedStateCandidates = nullptr;
 		int rootStateValue = -1;
 		int partnerStateValue = -1;
 		unsigned int mask = static_cast<unsigned int>(m->getBoundComponentMask());
@@ -1708,11 +1708,11 @@ void MoleculeType::appendMembershipCandidateVector(
 		}
 		if (candidateView->partnerStateRootComponentIndex >= 0 &&
 				candidateView->partnerStateRootComponentIndex < numOfComponents &&
-				candidateView->partnerStateType != 0 &&
+				candidateView->partnerStateType != nullptr &&
 				m->getBondedMoleculeBindingSiteIndex(candidateView->partnerStateRootComponentIndex) ==
 					candidateView->partnerStateBondComponentIndex) {
 			Molecule *partner = m->getBondedMolecule(candidateView->partnerStateRootComponentIndex);
-			if (partner != 0 && partner->getMoleculeType() == candidateView->partnerStateType &&
+			if (partner != nullptr && partner->getMoleculeType() == candidateView->partnerStateType &&
 					candidateView->partnerStateComponentIndex >= 0 &&
 					candidateView->partnerStateComponentIndex < candidateView->partnerStateType->getNumOfComponents()) {
 				partnerStateValue = partner->getComponentState(candidateView->partnerStateComponentIndex);
@@ -1730,11 +1730,11 @@ void MoleculeType::appendMembershipCandidateVector(
 		/* All views are exact ordered subsequences.  Select the smallest; any
 		 * unselected predicate class is still checked by the normal root filter. */
 		const vector<unsigned int> *best = occupancyCandidates;
-		int bestKind = occupancyCandidates != 0 ? 1 : 0;
-		if (stateCandidates != 0 && (best == 0 || stateCandidates->size() < best->size())) { best = stateCandidates; bestKind = 2; }
-		if (partnerStateCandidates != 0 && (best == 0 || partnerStateCandidates->size() < best->size())) { best = partnerStateCandidates; bestKind = 3; }
-		if (combinedStateCandidates != 0 && (best == 0 || combinedStateCandidates->size() < best->size())) { best = combinedStateCandidates; bestKind = 4; }
-		if (best != 0) {
+		int bestKind = occupancyCandidates != nullptr ? 1 : 0;
+		if (stateCandidates != nullptr && (best == nullptr || stateCandidates->size() < best->size())) { best = stateCandidates; bestKind = 2; }
+		if (partnerStateCandidates != nullptr && (best == nullptr || partnerStateCandidates->size() < best->size())) { best = partnerStateCandidates; bestKind = 3; }
+		if (combinedStateCandidates != nullptr && (best == nullptr || combinedStateCandidates->size() < best->size())) { best = combinedStateCandidates; bestKind = 4; }
+		if (best != nullptr) {
 			candidates = best;
 			if (bestKind == 1) occupancyProven = true;
 			else if (bestKind == 2) stateComponentProven = candidateView->stateComponentIndex;
@@ -1750,13 +1750,13 @@ void MoleculeType::appendMembershipCandidateVector(
 				membershipRootContextMatches(m, r, commonTopologyProven,
 						occupancyProven, stateComponentProven,
 						partnerStateProven ? candidateView->partnerStateRootComponentIndex : -1,
-						partnerStateProven ? candidateView->partnerStateType : 0,
+						partnerStateProven ? candidateView->partnerStateType : nullptr,
 						partnerStateProven ? candidateView->partnerStateBondComponentIndex : -1,
 						partnerStateProven ? candidateView->partnerStateComponentIndex : -1) ? 1 : 0;
 		}
 		return membershipRootContextResult[r] != 0;
 	};
-	if (lossOnly && m != 0) {
+	if (lossOnly && m != nullptr) {
 		const vector<int> &active = m->getActiveReactionMembershipIndices();
 		/* Broad loss lists are especially pathological in translation models:
 		 * hundreds or thousands of rules may require a generic bound/unbound
@@ -1771,7 +1771,7 @@ void MoleculeType::appendMembershipCandidateVector(
 			if (!lossBitmapResolved) {
 				auto bitmapIt = membershipLossCandidateBitmaps.find(candidates);
 				bitmap = bitmapIt == membershipLossCandidateBitmaps.end()
-						? 0 : &bitmapIt->second;
+						? nullptr : &bitmapIt->second;
 			}
 			if (memprofEnabled())
 				NFcore::memprofCandidateProbe(name, 0,
@@ -1780,7 +1780,7 @@ void MoleculeType::appendMembershipCandidateVector(
 					ait != active.end(); ++ait) {
 				if (*ait < 0) continue;
 				unsigned int r = static_cast<unsigned int>(*ait);
-				if (bitmap != 0) {
+				if (bitmap != nullptr) {
 					if ((r >> 6) >= bitmap->size() ||
 							((*bitmap)[r >> 6] &
 							 (std::uint64_t(1) << (r & 63u))) == 0)
@@ -1826,9 +1826,9 @@ void MoleculeType::appendMembershipBondFreeGainCandidates(
 	auto fallback = membershipBondFreeGainFallbackCandidates.find(trigger);
 	appendMembershipCandidateVector(
 			fallback == membershipBondFreeGainFallbackCandidates.end()
-				? 0 : &fallback->second, m, false, true);
+				? nullptr : &fallback->second, m, false, true);
 	auto anchors = membershipBondFreeGainAnchorComponents.find(trigger);
-	if (anchors == membershipBondFreeGainAnchorComponents.end() || m == 0)
+	if (anchors == membershipBondFreeGainAnchorComponents.end() || m == nullptr)
 		return;
 	for (vector<int>::const_iterator ait = anchors->second.begin();
 			ait != anchors->second.end(); ++ait) {
@@ -1838,14 +1838,14 @@ void MoleculeType::appendMembershipBondFreeGainCandidates(
 				!m->isBindingSiteBonded(anchorComponent))
 			continue;
 		Molecule *partner = m->getBondedMolecule(anchorComponent);
-		if (partner == 0) continue;
+		if (partner == nullptr) continue;
 		MembershipBondContextKey key(trigger.type, trigger.component,
 				anchorComponent, partner->getMoleculeType(),
 				m->getBondedMoleculeBindingSiteIndex(anchorComponent));
 		auto composite = membershipBondFreeGainCompositeCandidates.find(key);
 		appendMembershipCandidateVector(
 				composite == membershipBondFreeGainCompositeCandidates.end()
-					? 0 : &composite->second, m, false, true);
+					? nullptr : &composite->second, m, false, true);
 	}
 }
 
@@ -1857,10 +1857,10 @@ void MoleculeType::appendMembershipBondBoundGainCandidates(
 	auto fallback = membershipBondBoundGainFallbackCandidates.find(trigger);
 	appendMembershipCandidateVector(
 			fallback == membershipBondBoundGainFallbackCandidates.end()
-				? 0 : &fallback->second, m, false, true);
+				? nullptr : &fallback->second, m, false, true);
 
 	auto anchors = membershipBondBoundGainAnchorComponents.find(trigger);
-	if (anchors == membershipBondBoundGainAnchorComponents.end() || m == 0)
+	if (anchors == membershipBondBoundGainAnchorComponents.end() || m == nullptr)
 		return;
 	for (vector<int>::const_iterator ait = anchors->second.begin();
 			ait != anchors->second.end(); ++ait) {
@@ -1870,7 +1870,7 @@ void MoleculeType::appendMembershipBondBoundGainCandidates(
 				!m->isBindingSiteBonded(anchorComponent))
 			continue;
 		Molecule *partner = m->getBondedMolecule(anchorComponent);
-		if (partner == 0) continue;
+		if (partner == nullptr) continue;
 		int partnerComponent =
 			m->getBondedMoleculeBindingSiteIndex(anchorComponent);
 		MembershipBondContextKey key(trigger.type, trigger.component,
@@ -1878,7 +1878,7 @@ void MoleculeType::appendMembershipBondBoundGainCandidates(
 		auto composite = membershipBondBoundGainCompositeCandidates.find(key);
 		appendMembershipCandidateVector(
 				composite == membershipBondBoundGainCompositeCandidates.end()
-					? 0 : &composite->second, m, false, true);
+					? nullptr : &composite->second, m, false, true);
 	}
 }
 
@@ -1888,10 +1888,10 @@ void MoleculeType::appendMembershipTopologyGainCandidates(
 	auto fallback = membershipTopologyGainFallbackCandidates.find(trigger);
 	appendMembershipCandidateVector(
 			fallback == membershipTopologyGainFallbackCandidates.end()
-				? 0 : &fallback->second, m, false, true);
+				? nullptr : &fallback->second, m, false, true);
 
 	auto anchors = membershipTopologyGainAnchorComponents.find(trigger);
-	if (anchors == membershipTopologyGainAnchorComponents.end() || m == 0)
+	if (anchors == membershipTopologyGainAnchorComponents.end() || m == nullptr)
 		return;
 	for (vector<int>::const_iterator ait = anchors->second.begin();
 			ait != anchors->second.end(); ++ait) {
@@ -1901,7 +1901,7 @@ void MoleculeType::appendMembershipTopologyGainCandidates(
 				!m->isBindingSiteBonded(anchorComponent))
 			continue;
 		Molecule *partner = m->getBondedMolecule(anchorComponent);
-		if (partner == 0) continue;
+		if (partner == nullptr) continue;
 		int partnerComponent =
 			m->getBondedMoleculeBindingSiteIndex(anchorComponent);
 		MembershipTopologyContextKey key(
@@ -1911,13 +1911,13 @@ void MoleculeType::appendMembershipTopologyGainCandidates(
 		auto composite = membershipTopologyGainCompositeCandidates.find(key);
 		appendMembershipCandidateVector(
 				composite == membershipTopologyGainCompositeCandidates.end()
-					? 0 : &composite->second, m, false, true);
+					? nullptr : &composite->second, m, false, true);
 	}
 }
 
 void MoleculeType::prepareMembershipEventPlan(unsigned long long eventGeneration)
 {
-	if (system == 0) return;
+	if (system == nullptr) return;
 	/* The hot membership path refreshes several molecules for the same event.
 	 * Check the generation in the caller so this comparatively large function is
 	 * entered only when the root-independent plan actually has to be rebuilt. */
@@ -1992,7 +1992,7 @@ void MoleculeType::buildMembershipEventPlan()
 
 	auto addDirect = [&](const vector<unsigned int> *candidates,
 			bool lossOnly, bool requireRoot) {
-		if (candidates == 0 || candidates->empty()) return;
+		if (candidates == nullptr || candidates->empty()) return;
 		MembershipEventCandidateAction action;
 		action.kind = MembershipEventCandidateAction::DIRECT;
 		action.candidates = candidates;
@@ -2005,14 +2005,14 @@ void MoleculeType::buildMembershipEventPlan()
 		if (lossOnly) {
 			auto bitmapIt = membershipLossCandidateBitmaps.find(candidates);
 			action.lossBitmap = bitmapIt == membershipLossCandidateBitmaps.end()
-					? 0 : &bitmapIt->second;
+					? nullptr : &bitmapIt->second;
 			action.lossBitmapResolved = true;
 		}
 		membershipEventCandidatePlan.push_back(action);
 	};
 	auto addGainLookup = [&](MembershipEventCandidateAction::Kind kind,
 			const MembershipGainLookup *lookup) {
-		if (lookup == 0 || ((lookup->fallback == 0 || lookup->fallback->empty()) &&
+		if (lookup == nullptr || ((lookup->fallback == nullptr || lookup->fallback->empty()) &&
 				lookup->anchors.empty())) return;
 		MembershipEventCandidateAction action;
 		action.kind = kind;
@@ -2032,16 +2032,16 @@ void MoleculeType::buildMembershipEventPlan()
 					mutation.newState);
 			auto reqNew = membershipStateRequiredCandidates.find(newKey);
 			addDirect(reqNew == membershipStateRequiredCandidates.end()
-					? 0 : &reqNew->second, false, true);
+					? nullptr : &reqNew->second, false, true);
 			auto excOld = membershipStateExcludedCandidates.find(oldKey);
 			addDirect(excOld == membershipStateExcludedCandidates.end()
-					? 0 : &excOld->second, false, true);
+					? nullptr : &excOld->second, false, true);
 			auto reqOld = membershipStateRequiredCandidates.find(oldKey);
 			addDirect(reqOld == membershipStateRequiredCandidates.end()
-					? 0 : &reqOld->second, true, false);
+					? nullptr : &reqOld->second, true, false);
 			auto excNew = membershipStateExcludedCandidates.find(newKey);
 			addDirect(excNew == membershipStateExcludedCandidates.end()
-					? 0 : &excNew->second, true, false);
+					? nullptr : &excNew->second, true, false);
 			continue;
 		}
 
@@ -2055,43 +2055,43 @@ void MoleculeType::buildMembershipEventPlan()
 		if (mutation.kind == MembershipEventMutation::BOND_ADD) {
 			auto topo12Lookup = membershipTopologyGainLookups.find(t12);
 			addGainLookup(MembershipEventCandidateAction::TOPOLOGY_GAIN,
-				topo12Lookup == membershipTopologyGainLookups.end() ? 0 : &topo12Lookup->second);
+				topo12Lookup == membershipTopologyGainLookups.end() ? nullptr : &topo12Lookup->second);
 			auto topo21Lookup = membershipTopologyGainLookups.find(t21);
 			addGainLookup(MembershipEventCandidateAction::TOPOLOGY_GAIN,
-				topo21Lookup == membershipTopologyGainLookups.end() ? 0 : &topo21Lookup->second);
+				topo21Lookup == membershipTopologyGainLookups.end() ? nullptr : &topo21Lookup->second);
 
 			auto bound1Lookup = membershipBondBoundGainLookups.find(c1);
 			addGainLookup(MembershipEventCandidateAction::BOND_BOUND_GAIN,
-				bound1Lookup == membershipBondBoundGainLookups.end() ? 0 : &bound1Lookup->second);
+				bound1Lookup == membershipBondBoundGainLookups.end() ? nullptr : &bound1Lookup->second);
 			auto bound2Lookup = membershipBondBoundGainLookups.find(c2);
 			addGainLookup(MembershipEventCandidateAction::BOND_BOUND_GAIN,
-				bound2Lookup == membershipBondBoundGainLookups.end() ? 0 : &bound2Lookup->second);
+				bound2Lookup == membershipBondBoundGainLookups.end() ? nullptr : &bound2Lookup->second);
 
 			auto free1 = membershipBondFreeCandidates.find(c1);
-			addDirect(free1 == membershipBondFreeCandidates.end() ? 0 : &free1->second,
+			addDirect(free1 == membershipBondFreeCandidates.end() ? nullptr : &free1->second,
 					true, false);
 			auto free2 = membershipBondFreeCandidates.find(c2);
-			addDirect(free2 == membershipBondFreeCandidates.end() ? 0 : &free2->second,
+			addDirect(free2 == membershipBondFreeCandidates.end() ? nullptr : &free2->second,
 					true, false);
 		} else if (mutation.kind == MembershipEventMutation::BOND_DEL) {
 			auto free1Lookup = membershipBondFreeGainLookups.find(c1);
 			addGainLookup(MembershipEventCandidateAction::BOND_FREE_GAIN,
-				free1Lookup == membershipBondFreeGainLookups.end() ? 0 : &free1Lookup->second);
+				free1Lookup == membershipBondFreeGainLookups.end() ? nullptr : &free1Lookup->second);
 			auto free2Lookup = membershipBondFreeGainLookups.find(c2);
 			addGainLookup(MembershipEventCandidateAction::BOND_FREE_GAIN,
-				free2Lookup == membershipBondFreeGainLookups.end() ? 0 : &free2Lookup->second);
+				free2Lookup == membershipBondFreeGainLookups.end() ? nullptr : &free2Lookup->second);
 
 			auto topo12 = membershipTopologyCandidates.find(t12);
-			addDirect(topo12 == membershipTopologyCandidates.end() ? 0 : &topo12->second,
+			addDirect(topo12 == membershipTopologyCandidates.end() ? nullptr : &topo12->second,
 					true, false);
 			auto topo21 = membershipTopologyCandidates.find(t21);
-			addDirect(topo21 == membershipTopologyCandidates.end() ? 0 : &topo21->second,
+			addDirect(topo21 == membershipTopologyCandidates.end() ? nullptr : &topo21->second,
 					true, false);
 			auto bound1 = membershipBondBoundCandidates.find(c1);
-			addDirect(bound1 == membershipBondBoundCandidates.end() ? 0 : &bound1->second,
+			addDirect(bound1 == membershipBondBoundCandidates.end() ? nullptr : &bound1->second,
 					true, false);
 			auto bound2 = membershipBondBoundCandidates.find(c2);
-			addDirect(bound2 == membershipBondBoundCandidates.end() ? 0 : &bound2->second,
+			addDirect(bound2 == membershipBondBoundCandidates.end() ? nullptr : &bound2->second,
 					true, false);
 		}
 	}
@@ -2101,7 +2101,7 @@ void MoleculeType::buildMembershipEventPlan()
 			membershipEventCandidatePlan.begin();
 			ait != membershipEventCandidatePlan.end(); ++ait) {
 		if (ait->kind != MembershipEventCandidateAction::DIRECT || !ait->lossOnly ||
-				ait->candidates == 0)
+				ait->candidates == nullptr)
 			continue;
 		membershipEventLossTotal += ait->candidates->size();
 		for (vector<unsigned int>::const_iterator cit = ait->candidates->begin();
@@ -2114,13 +2114,13 @@ void MoleculeType::buildMembershipEventPlan()
 void MoleculeType::applyMembershipEventPlan(Molecule *m)
 {
 	const vector<MembershipEventCandidateAction> &plan =
-			activeMembershipEventPlan != 0 ? *activeMembershipEventPlan
+			activeMembershipEventPlan != nullptr ? *activeMembershipEventPlan
 				: membershipEventCandidatePlan;
 	/* Loss candidates are (union of loss-only lists) intersected with the
 	 * molecule's active memberships.  When the lists are long relative to the
 	 * active set, intersect once against the union instead of once per list. */
 	bool lossListsHandled = false;
-	if (m != 0 && activeMembershipLossUnion != 0 && activeMembershipLossTotal > 0) {
+	if (m != nullptr && activeMembershipLossUnion != nullptr && activeMembershipLossTotal > 0) {
 		const vector<int> &active = m->getActiveReactionMembershipIndices();
 		if (activeMembershipLossTotal >
 				active.size() * generalMembershipFilterLossActiveMultiplier()) {
@@ -2152,12 +2152,12 @@ void MoleculeType::applyMembershipEventPlan(Molecule *m)
 		}
 
 		const MembershipGainLookup *lookup = action.gainLookup;
-		if (lookup == 0) continue;
-		if (lookup->fallback != 0 && !lookup->fallback->empty() &&
-				!(lookup->fallbackHasCommonTopology && m != 0 &&
+		if (lookup == nullptr) continue;
+		if (lookup->fallback != nullptr && !lookup->fallback->empty() &&
+				!(lookup->fallbackHasCommonTopology && m != nullptr &&
 				!membershipRootPredicateMatches(m, lookup->fallbackCommonTopology)))
 			appendMembershipCandidateVector(lookup->fallback, m, false, true, lookup->fallbackView);
-		if (m == 0 || lookup->anchors.empty()) continue;
+		if (m == nullptr || lookup->anchors.empty()) continue;
 
 		const vector<int> &bonded = m->getBondedComponentIndices();
 		if (bonded.empty()) continue;
@@ -2167,7 +2167,7 @@ void MoleculeType::applyMembershipEventPlan(Molecule *m)
 			if (c < 0 || c >= m->getMoleculeType()->getNumOfComponents() ||
 					!m->isBindingSiteBonded(c)) return;
 			Molecule *partner = m->getBondedMolecule(c);
-			if (partner == 0) return;
+			if (partner == nullptr) return;
 			int pc = m->getBondedMoleculeBindingSiteIndex(c);
 			MoleculeType *pt = partner->getMoleculeType();
 			vector<MembershipPartnerCandidateEntry>::const_iterator first = anchor.entries.begin();
@@ -2235,7 +2235,7 @@ void MoleculeType::prepareMembershipCandidates(Molecule *m)
 	 * connected pattern.  Unsafe/symmetric/connectedTo/compartment roles remain
 	 * unconditional. Population types keep the legacy path until their count
 	 * semantics are explicitly indexed. */
-	if (m == 0 || population_type || system == 0) {
+	if (m == nullptr || population_type || system == nullptr) {
 		for (unsigned int r = 0; r < reactions.size(); ++r) {
 			membershipCandidateSeen[r] = membershipCandidateGeneration;
 			membershipCandidateScratch.push_back(r);
@@ -2308,7 +2308,7 @@ void MoleculeType::prepareForSimulation()
 			values[2] = -1;
 			if (candidate->isBindingSiteBonded(c)) {
 				Molecule *partner = candidate->getBondedMolecule(c);
-				if (partner != 0) {
+				if (partner != nullptr) {
 					values[1] = partner->getMoleculeType()->getTypeID();
 					values[2] = candidate->getBondedMoleculeBindingSiteIndex(c);
 				}
@@ -2382,7 +2382,7 @@ void MoleculeType::prepareForSimulation()
 namespace {
 	bool memprofEnabled() {
 		static int on = -1;
-		if (on < 0) on = (getenv("NFSIM_MEMPROF") != 0) ? 1 : 0;
+		if (on < 0) on = (getenv("NFSIM_MEMPROF") != nullptr) ? 1 : 0;
 		return on == 1;
 	}
 	static inline double memprofNow() {
@@ -2426,7 +2426,7 @@ namespace NFcore {
 		e.candidateRootChecks += rootChecks;
 	}
 	void memprofReport() {
-		if (getenv("NFSIM_MEMPROF") == 0) return;
+		if (getenv("NFSIM_MEMPROF") == nullptr) return;
 		for (std::map<std::string, MemprofType>::const_iterator it =
 				memprofByType.begin(); it != memprofByType.end(); ++it) {
 			cout << "#MEMPROF_TYPE " << it->first
@@ -2492,10 +2492,10 @@ const vector<unsigned int> &MoleculeType::getCompactPoolScaleCandidates()
 void MoleculeType::updateRxnMembership(Molecule * m,
 		ReactionClass *firedReaction, bool directProduct)
 {
-	const vector<unsigned char> *cachedDecisions = 0;
-	const DirectMembershipDecisionCacheEntry *cachedDecisionEntry = 0;
+	const vector<unsigned char> *cachedDecisions = nullptr;
+	const DirectMembershipDecisionCacheEntry *cachedDecisionEntry = nullptr;
 	IncrementalMembershipChange membershipChange;
-	bool hasMembershipChange = directProduct && firedReaction != 0 &&
+	bool hasMembershipChange = directProduct && firedReaction != nullptr &&
 		firedReaction->usesIncrementalMembership() &&
 		firedReaction->getIncrementalMembershipChange(membershipChange);
 	bool refineMembershipChange = hasMembershipChange &&
@@ -2564,7 +2564,7 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 		membershipChange.moleculeType1 != membershipChange.moleculeType2 &&
 		nonCompactMembershipCandidateBits.empty();
 	if (!compactMembershipDecisionsComplete && directProduct &&
-			firedReaction != 0 && firedReaction->usesIncrementalMembership()) {
+			firedReaction != nullptr && firedReaction->usesIncrementalMembership()) {
 		std::unordered_map<ReactionClass *, bool>::iterator safe =
 			directMembershipDecisionCacheSafe.find(firedReaction);
 		if (safe == directMembershipDecisionCacheSafe.end()) {
@@ -2613,9 +2613,9 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 	}
 	bool compactPartnerPoolChanged = false;
 	bool compactPartnerPoolBatchScheduled = false;
-	CompactPartnerPool *compactPartnerPool = 0;
+	CompactPartnerPool *compactPartnerPool = nullptr;
 	int oldCompactPartnerPoolSize = 0;
-	const vector<std::uint64_t> *partnerCandidates = 0;
+	const vector<std::uint64_t> *partnerCandidates = nullptr;
 	if (useCompactPartnerPoolIndex) {
 		int partnerComponent = membershipChange.componentIndex2;
 		partnerCandidates = &compactPartnerCandidateBits[partnerComponent];
@@ -2624,12 +2624,12 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 		unsigned int firstPartnerReaction = partnerReactions.front();
 		compactPartnerPool = reactions[firstPartnerReaction]->
 				getCompactPartnerPool();
-		if (compactPartnerPool != 0)
+		if (compactPartnerPool != nullptr)
 			oldCompactPartnerPoolSize = compactPartnerPool->size();
 		compactPartnerPoolChanged = reactions[firstPartnerReaction]->
 				refreshCompactPartnerPool(
 					m, reactionPositions[firstPartnerReaction]);
-		if (compactPartnerPoolChanged && compactPartnerPool != 0 &&
+		if (compactPartnerPoolChanged && compactPartnerPool != nullptr &&
 				this->system->isDeferringMembershipPropensityUpdates() &&
 				compactPartnerPool->supportsBatchUpdate()) {
 			this->system->deferCompactPartnerPoolUpdate(
@@ -2678,14 +2678,14 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 		unsigned int r = *scaleIt;
 		ReactionClass *scaleRxn = reactions.at(r);
 		CompactPartnerPool *pool = scaleRxn->getCompactPartnerPool();
-		if (pool == 0 || !pool->supportsBatchUpdate())
+		if (pool == nullptr || !pool->supportsBatchUpdate())
 			continue;
 		bool allReactionsSupportScale = true;
 		const vector<ReactionClass *> &registered =
 				pool->getRegisteredReactions();
 		for (vector<ReactionClass *>::const_iterator it = registered.begin();
 				it != registered.end(); ++it) {
-			if (*it == 0 || !(*it)->supportsCompactPartnerPoolScale()) {
+			if (*it == nullptr || !(*it)->supportsCompactPartnerPoolScale()) {
 				allReactionsSupportScale = false;
 				break;
 			}
@@ -2721,7 +2721,7 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 	}
 	}
 
-	if (cachedDecisionEntry != 0 &&
+	if (cachedDecisionEntry != nullptr &&
 			cachedDecisionEntry->useReactionIndices &&
 			!useCompactMembershipIndex) {
 		for (vector<unsigned int>::const_iterator it =
@@ -2820,7 +2820,7 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 						m->getRxnListMappingId(r) < 0)
 					continue;
 				if (!compactMembershipDecisionsComplete) {
-					if (cachedDecisions != 0) {
+					if (cachedDecisions != nullptr) {
 						if (!(*cachedDecisions)[r])
 							continue;
 					} else if (!candRxn->shouldUpdateMembership(
@@ -2888,10 +2888,10 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 		}
 	}
 	const bool membershipDiff = generalMembershipDiffEnabled() &&
-			firedReaction != 0 && system != 0 &&
+			firedReaction != nullptr && system != nullptr &&
 			system->isMembershipMutationCaptureActive();
 	const bool membershipFilter = generalMembershipFilterEnabled() &&
-			!membershipDiff && firedReaction != 0 && system != 0 &&
+			!membershipDiff && firedReaction != nullptr && system != nullptr &&
 			system->isMembershipMutationCaptureActive() &&
 			(generalMembershipFilterForceEnabled() ||
 			 reactions.size() >= generalMembershipFilterMinRegistrations());
@@ -2928,7 +2928,7 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 	const bool useSparseGeneralMembershipLoop = membershipFilter &&
 			!NFcore::shadowOn() && !hasMembershipChange &&
 			!useCompactMembershipIndex && !useCompactPartnerPoolIndex &&
-			!refineMembershipChange && cachedDecisions == 0;
+			!refineMembershipChange && cachedDecisions == nullptr;
 	if (useSparseGeneralMembershipLoop) {
 		std::sort(membershipCandidateScratch.begin(),
 				membershipCandidateScratch.end());
@@ -3036,10 +3036,10 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 			continue;
 		}
 		if (!compactMembershipDecisionsComplete) {
-			if (cachedDecisions != 0) {
+			if (cachedDecisions != nullptr) {
 				if (!(*cachedDecisions)[r])
 					continue;
-				} else if (firedReaction != 0 &&
+				} else if (firedReaction != nullptr &&
 						!curRxn->shouldUpdateMembership(
 								m, firedReaction, directProduct))
 					continue;
@@ -3299,14 +3299,14 @@ void MoleculeType::removeFromRxns(Molecule * m)
 		unsigned int r = *scaleIt;
 		ReactionClass *scaleRxn = reactions.at(r);
 		CompactPartnerPool *pool = scaleRxn->getCompactPartnerPool();
-		if (pool == 0 || !pool->supportsBatchUpdate())
+		if (pool == nullptr || !pool->supportsBatchUpdate())
 			continue;
 		bool allReactionsSupportScale = true;
 		const vector<ReactionClass *> &registered =
 				pool->getRegisteredReactions();
 		for (vector<ReactionClass *>::const_iterator it = registered.begin();
 				it != registered.end(); ++it) {
-			if (*it == 0 || !(*it)->supportsCompactPartnerPoolScale()) {
+			if (*it == nullptr || !(*it)->supportsCompactPartnerPoolScale()) {
 				allReactionsSupportScale = false;
 				break;
 			}

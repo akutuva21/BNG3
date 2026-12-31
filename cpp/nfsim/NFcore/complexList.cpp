@@ -19,7 +19,7 @@ using namespace NFcore;
 // Constructor
 ComplexList::ComplexList( )
 {
-	sys = 0;
+	sys = nullptr;
 	useComplex = false;
 }
 

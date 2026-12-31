@@ -905,7 +905,7 @@ void NativeNFsimSystemReader::collectGraphPatternsWithIndices(std::size_t i,std:
     auto equivalentComponents = [](MoleculeType* type, const std::string& name,
                                    std::vector<std::uint32_t>& out) {
         if (!type || !type->isEquivalentComponent(name)) return false;
-        int* components = 0;
+        int* components = nullptr;
         int count = 0;
         type->getEquivalencyClass(components, count, name);
         if (!components || count <= 0) return false;

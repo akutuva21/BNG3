@@ -25,8 +25,8 @@ nodemap_const_iter_t  Map::nodemap_const_iter;
 // Constructor
 Map::Map ( )
 {
-    source_graph = 0;
-    target_graph = 0;
+    source_graph = nullptr;
+    target_graph = nullptr;
 }
 
 
@@ -101,7 +101,7 @@ Map::mapf ( Node * node ) const
     // iterator across Map instances.
     const auto map_iter = nodemap.find( node );
     if ( map_iter == nodemap.end() )
-        return 0;
+        return nullptr;
     else
         return map_iter->second;
 }
@@ -123,7 +123,7 @@ Map::image ( node_const_iter_t  nodes_begin,
     for ( node_iter = nodes_begin; node_iter != nodes_end; ++node_iter )
     {
         node_image = mapf( *node_iter );
-        if ( node_image != 0 )  image.push_back( node_image );
+        if ( node_image != nullptr )  image.push_back( node_image );
         ++node_iter;
     }
 }
@@ -163,7 +163,7 @@ Map::mapf ( const Map & f ) const
     const Map & g = *this;
     // return empty map if target of f_map is not the source of g_map;
     if ( f.get_target_graph() != g.get_source_graph() )
-        return 0; 
+        return nullptr;
 
     // create composition map
     Map * gof = new Map();
@@ -179,7 +179,7 @@ Map::mapf ( const Map & f ) const
     for ( map_const_iter = f.begin();  map_const_iter != f.end();  ++map_const_iter )
     {
         gof_node = g.mapf ( map_const_iter->second );
-        if ( gof_node != 0 )
+        if ( gof_node != nullptr )
             gof->insert ( map_const_iter->first, gof_node );
     }
     return gof;
@@ -288,12 +288,12 @@ Map::print ( ) const
     std::cout << "PatternGraph:  " << source_graph << " -> " << target_graph << "\n" << std::endl;
     
     std::cout << "source graph: "<< source_graph << std::endl;
-    if ( source_graph != 0 ) source_graph->print();
+    if ( source_graph != nullptr ) source_graph->print();
     std::cout << "target graph: " << target_graph << std::endl;    
-    if ( target_graph != 0 ) target_graph->print();
+    if ( target_graph != nullptr ) target_graph->print();
         
     std::cout << "// detailed map spec: //" << std::endl;
-    if ( source_graph == 0 )
+    if ( source_graph == nullptr )
     {   // if source graph is not defined
         for ( map_iter = begin();  map_iter != end();  ++map_iter )
         {

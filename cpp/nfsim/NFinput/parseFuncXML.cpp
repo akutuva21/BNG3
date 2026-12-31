@@ -603,7 +603,7 @@ bool createLocalFunctionWithTfunCounter(string name,
 			finalObsUsedExpressionRef.push_back(obsUsedExpressionRef.at(i));
 			finalObsUsedName.push_back(obsUsedName.at(i));
 			finalObsUsedScope.push_back(obsUsedScope.at(i));
-			finalLocalObservables.push_back(0);
+			finalLocalObservables.push_back(nullptr);
 		}
 	}
 
@@ -619,7 +619,7 @@ bool createLocalFunctionWithTfunCounter(string name,
 	for(unsigned int i=0; i<finalObsUsedName.size(); i++) {
 		if(finalObsUsedScope.at(i)!=-1) {
 			Observable *systemObs=s->getObservableByName(finalObsUsedName.at(i));
-			if(systemObs==0) {
+			if(systemObs==nullptr) {
 				cout.flush();
 				cerr<<"Error!! unable to create local function '"<<name<<"' because the reference to\n";
 				cerr<<"observable named: '"<<finalObsUsedName.at(i)<<"' was not found."<<endl;
@@ -760,7 +760,7 @@ bool NFinput::initFunctions(
 
 		//Loop through the Function tags...
 		TiXmlElement *pFunction;
-		for ( pFunction = pListOfFunctions->FirstChildElement("Function"); pFunction != 0; pFunction = pFunction->NextSiblingElement("Function"))
+		for ( pFunction = pListOfFunctions->FirstChildElement("Function"); pFunction != nullptr; pFunction = pFunction->NextSiblingElement("Function"))
 		{
 			//Check if MoleculeType tag has a name...
 			if(!pFunction->Attribute("id")) {
@@ -778,7 +778,7 @@ bool NFinput::initFunctions(
 			if(pListOfArgs) {
 				//Loop through each argument
 				TiXmlElement *pArg; bool firstArg = true;
-				for ( pArg = pListOfArgs->FirstChildElement("Argument"); pArg != 0; pArg = pArg->NextSiblingElement("Argument"))
+				for ( pArg = pListOfArgs->FirstChildElement("Argument"); pArg != nullptr; pArg = pArg->NextSiblingElement("Argument"))
 				{
 					if(verbose && !firstArg) cout<<", ";
 					firstArg=false;
@@ -822,7 +822,7 @@ bool NFinput::initFunctions(
 
 				//Loop through each reference
 				TiXmlElement *pRef;
-				for ( pRef = pListOfRefs->FirstChildElement("Reference"); pRef != 0; pRef = pRef->NextSiblingElement("Reference"))
+				for ( pRef = pListOfRefs->FirstChildElement("Reference"); pRef != nullptr; pRef = pRef->NextSiblingElement("Reference"))
 				{
 					//Check again for errors by making sure the parameter has a name
 					if(!pRef->Attribute("name")) {

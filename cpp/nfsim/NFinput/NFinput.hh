@@ -182,8 +182,8 @@ namespace NFinput {
 			map <string,double> &parameter,
 			map<string,int> &allowedStates,
 			bool verbose,
-			const string *streamFile = 0,
-			const vector <SpeciesSpan> *streamSpans = 0,
+			const string *streamFile = nullptr,
+			const vector <SpeciesSpan> *streamSpans = nullptr,
 			bool buildSpeciesLog = true);
 
 	//! Reads a reactionRule XML block and adds the rules to the system.
@@ -198,8 +198,8 @@ namespace NFinput {
 			bool blockSameComplexBinding,
 			bool verbose,
 			int &suggestedTraversalLimit,
-			const string *streamFile = 0,
-			const vector <SpeciesSpan> *streamSpans = 0,
+			const string *streamFile = nullptr,
+			const vector <SpeciesSpan> *streamSpans = nullptr,
 			bool buildProductTemplates = true);
 
 	//! Reads an observable XML block and adds the new observables to the system.

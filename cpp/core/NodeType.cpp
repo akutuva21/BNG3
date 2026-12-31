@@ -58,7 +58,7 @@ NodeType::NodeType  ( const std::string & _type_name, const StateType & _state_t
     is_bond_type_( false ),
     type_hash_( computeNodeTypeHash( _type_name, nullptr ) ),
     type_name( _type_name ),
-    parent_type( 0 ),
+    parent_type( nullptr ),
     state_type( &_state_type ),
     instance_flag( false )
 {
@@ -69,7 +69,7 @@ NodeType::NodeType  ( const std::string & _type_name, const StateType & _state_t
 NodeType::NodeType  ( const std::string & _type_name, const NodeType & _parent_type, const StateType & _state_type )
   : is_entity_subtype_( _type_name == "Component" || _parent_type.is_entity_subtype_ ),
     is_link_subtype_( _parent_type.is_link_subtype_ ),
-    is_bond_type_( _type_name == "!" && _parent_type.parent_type == 0 && _parent_type.is_link_subtype_ ),
+    is_bond_type_( _type_name == "!" && _parent_type.parent_type == nullptr && _parent_type.is_link_subtype_ ),
     type_hash_( computeNodeTypeHash( _type_name, _parent_type.type_name.c_str() ) ),
     type_name( _type_name ),
     parent_type( &_parent_type ),
@@ -116,8 +116,8 @@ NodeType::equals_slow ( const NodeType & type2 ) const
     // Also compare parent type to distinguish molecule nodes from component
     // nodes.  Without this check, a component named "X" on one molecule can
     // incorrectly match a molecule named "X" during subgraph isomorphism.
-    if ( parent_type == 0 && type2.parent_type == 0 )  return true;
-    if ( parent_type == 0 || type2.parent_type == 0 )  return false;
+    if ( parent_type == nullptr && type2.parent_type == nullptr )  return true;
+    if ( parent_type == nullptr || type2.parent_type == nullptr )  return false;
     if ( parent_type == type2.parent_type )  return true;
     return ( parent_type->type_name == type2.parent_type->type_name );
 }
@@ -130,11 +130,11 @@ NodeType::less ( const NodeType & type2 ) const
     if ( this == &type2 )  return false;
     if ( type_name != type2.type_name )
         return ( type_name < type2.type_name );
-    if ( parent_type == 0 && type2.parent_type == 0 )
+    if ( parent_type == nullptr && type2.parent_type == nullptr )
         return false;
-    if ( parent_type == 0 )
+    if ( parent_type == nullptr )
         return true;
-    if ( type2.parent_type == 0 )
+    if ( type2.parent_type == nullptr )
         return false;
     if ( parent_type == type2.parent_type )
         return false;
@@ -148,7 +148,7 @@ bool
 NodeType::operator< ( const NodeType & type2 ) const
 {
     if ( this == &type2 ) return true;
-    if ( type2.parent_type == 0 )
+    if ( type2.parent_type == nullptr )
     {
         if ( type2.is_entity_subtype_ ) return is_entity_subtype_;
         if ( type2.is_link_subtype_ )   return is_link_subtype_;
@@ -157,7 +157,7 @@ NodeType::operator< ( const NodeType & type2 ) const
     
     const NodeType * parent;
     parent = this->parent_type;
-    while ( parent != 0 )
+    while ( parent != nullptr )
     {
         if ( parent == &type2 || *parent == type2 ) return true;
         parent = parent->parent_type;
