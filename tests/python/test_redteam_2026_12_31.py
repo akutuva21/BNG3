@@ -71,9 +71,7 @@ end model
         name=f"sharp_{a0}",
     )
     assert float(gdat["Atot"][-1]) == pytest.approx(a_exact, rel=1e-5, abs=1e-4)
-    assert float(gdat["Btot"][-1]) == pytest.approx(
-        a0 - a_exact, rel=1e-5, abs=1e-4
-    )
+    assert float(gdat["Btot"][-1]) == pytest.approx(a0 - a_exact, rel=1e-5, abs=1e-4)
 
 
 def test_ode_dense_file_backed_state_step_tfun_and_linear_tfun_exact(
@@ -305,9 +303,9 @@ def test_nfcore_and_rm_preserve_delay_on_arrhenius_rules(
     )
     for k, exact in expected.items():
         mean, se = stats[k]
-        assert abs(mean - exact) <= max(4.5 * se, 3.0), (
-            f"{case_id} ({method}) {k}: {mean:.2f} +/- {se:.2f} vs exact {exact:.2f}"
-        )
+        assert abs(mean - exact) <= max(
+            4.5 * se, 3.0
+        ), f"{case_id} ({method}) {k}: {mean:.2f} +/- {se:.2f} vs exact {exact:.2f}"
 
 
 @pytest.mark.parametrize("method", ["nfcore", "rm"])
@@ -390,6 +388,6 @@ def test_nfcore_and_rm_preserve_delay_on_symmetric_site_rules(
     for k in obs_names:
         exact = float(ode[k][-1])
         mean, se = stats[k]
-        assert abs(mean - exact) <= max(4.5 * se, 3.0), (
-            f"{case_id} ({method}) {k}: {mean:.2f} +/- {se:.2f} vs ODE {exact:.2f}"
-        )
+        assert abs(mean - exact) <= max(
+            4.5 * se, 3.0
+        ), f"{case_id} ({method}) {k}: {mean:.2f} +/- {se:.2f} vs ODE {exact:.2f}"
