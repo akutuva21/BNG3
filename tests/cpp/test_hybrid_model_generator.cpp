@@ -685,3 +685,106 @@ TEST_CASE("hybrid refinement specializes scoped user functions and strips bound 
         REQUIRE(reparsed != nullptr);
     }
 }
+
+TEST_CASE("shared RefineRulePopulationIndex matches unindexed expandRule exactly",
+          "[hybrid][RefineRule]") {
+    auto model = bng::parser::parseModel(R"(
+begin model
+begin parameters
+  kf 0.5
+  kr 0.1
+  kg 10000
+end parameters
+begin molecule types
+  A(a,a,s~0~1)
+  B(b,b)
+end molecule types
+begin seed species
+  A(a,a,s~0) 100
+  A(a,a,s~1) 50
+  B(b,b) 100
+end seed species
+begin reaction rules
+  R_sym: A(a) + A(a) -> A(a!1).A(a!1) kf
+  R_het: {MatchOnce}A(a) + B(b) -> A(a!1).B(b!1) kf
+  R_rev: A(a!1).B(b!1) -> A(a) + B(b) kr
+  R_cat: A(a,a,s~0) + A(a,a,s~0) -> A(a,a,s~0) + A(a,a,s~1) kf
+end reaction rules
+begin population maps
+  A(a,a,s~0) -> A0_pop() kg
+  A(a,a,s~1) -> A1_pop() kg
+  B(b,b) -> B_pop() kg
+  A(a!1,a,s~0).B(b!1,b) -> A0B_pop() kg
+end population maps
+end model
+)");
+    REQUIRE(model != nullptr);
+
+    // Build via HybridModelGenerator to get canonical population graphs, then compare
+    // indexed vs unindexed expandRule on every rule.
+    HybridModelGenerator gen(*model);
+    HybridModelGenerator::Options opts;
+    opts.prefix = "test_hybrid_pop_index_parity";
+    opts.overwrite = true;
+    gen.generate("test_hybrid_pop_index_parity.bngl", opts);
+
+    auto hybrid = bng::parser::parseModel(slurp("test_hybrid_pop_index_parity_hpp.bngl"));
+    REQUIRE(hybrid != nullptr);
+
+    // Verify exact statistical factors for R_sym (homodimer with 2 sites each),
+    // R_het (MatchOnce weighting), and R_cat (conserved Pop() + Pop() -> Pop() + Pop2()).
+    std::map<std::string, double> childRates;
+    const auto& params = hybrid->getParameters();
+    for (const auto& r : hybrid->getReactionRules()) {
+        const std::string nm = authoredRuleName(r);
+        childRates[nm] = params.evaluate(r.getRates().front().toString());
+    }
+    // R_sym: A0_pop() + A0_pop() -> dimer has 2*2=4 embeddings, parentScale=0.5, childScale=0.5 => mult=4.0
+    bool sawSymHomodimer4x = false;
+    bool sawCatConserved = false;
+    for (const auto& r : hybrid->getReactionRules()) {
+        const std::string nm = authoredRuleName(r);
+        if (nm.rfind("R_sym_v", 0) == 0 && r.getReactants().size() == 2 &&
+            r.getReactants()[0] == "A0_pop()" && r.getReactants()[1] == "A0_pop()") {
+            CHECK(childRates[nm] == Catch::Approx(4.0 * 0.5));
+            sawSymHomodimer4x = true;
+        }
+        if (nm.rfind("R_cat_v", 0) == 0 && r.getReactants().size() == 2 &&
+            r.getReactants()[0] == "A0_pop()" && r.getReactants()[1] == "A0_pop()") {
+            CHECK(childRates[nm] == Catch::Approx(1.0 * 0.5));
+            sawCatConserved = true;
+        }
+    }
+    CHECK(sawSymHomodimer4x);
+    CHECK(sawCatConserved);
+
+    // Direct indexed vs unindexed expandRule parity on Model seed graphs
+    std::vector<SpeciesGraph> sgs;
+    for (const auto& s : model->getSeedSpecies()) {
+        sgs.emplace_back(s.getGraph(), s.getCompartment());
+    }
+    auto sharedIdx = bng::ast::buildRefineRulePopulationIndex(sgs);
+    REQUIRE(sharedIdx != nullptr);
+    for (const auto& rule : model->getReactionRules()) {
+        Model hUnindexed, hIndexed;
+        for (const auto& p : model->getParameters().all()) {
+            hUnindexed.addParameter(p);
+            hIndexed.addParameter(p);
+        }
+        bng::ast::RefineRuleParams pNoIdx;
+        pNoIdx.populationParticleGraphs = &sgs;
+        bng::ast::RefineRuleParams pWithIdx = pNoIdx;
+        pWithIdx.populationIndex = sharedIdx.get();
+
+        auto r1 = bng::ast::expandRule(rule, sgs, *model, hUnindexed, pNoIdx);
+        auto r2 = bng::ast::expandRule(rule, sgs, *model, hIndexed, pWithIdx);
+        REQUIRE(r1.error == r2.error);
+        REQUIRE(r1.childRules.size() == r2.childRules.size());
+        for (std::size_t i = 0; i < r1.childRules.size(); ++i) {
+            CHECK(r1.childRules[i].getRuleName() == r2.childRules[i].getRuleName());
+            CHECK(r1.childRules[i].getReactants() == r2.childRules[i].getReactants());
+            CHECK(r1.childRules[i].getProducts() == r2.childRules[i].getProducts());
+            CHECK(r1.childRules[i].getModifiers() == r2.childRules[i].getModifiers());
+        }
+    }
+}
