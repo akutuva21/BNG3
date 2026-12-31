@@ -812,3 +812,71 @@ Each finite case opened one A → B model with N parameters named `rate0000` onw
 - All v1 module and manifest checks and the native and WASM B0 smoke tests passed. Module imports, exports, JS surface, ABI version and glue bytes matched. Buffer 0 matched byte for byte on 405 requests (167 finite, 119 per other module), including malformed JSON, escaped duplicates and nested objects. The benchmark also checked returned parameter names and values.
 - Native Release CTest passed 1,055 of 1,055. The new test checks duplicate keys across vector growth, changed value types, nested objects and member order.
 - Python tests in batches had 6,038 passes, 32 skips, two expected failures and one failure. The same JAX float32 overflow in `test_b18_jax_ssa_never_fires_zero_propensity_or_goes_negative` reproduced on a separately built base. One earlier batch crashed inside libRoadRunner. All 23 tests in that writer file passed separately. The Python extension does not compile the changed Host ABI header.
+
+---
+
+## 2026-12-31 — Daily WASM Optimization Pass (`perf/daily-wasm-2026-12-31`)
+
+- **Base**: `origin/perf/daily-wasm-2026-12-30` (`c2a9890e`, PR #67)
+- **Toolchain**: `emcc 6.0.10-git`, `node v26.10.0`, `Ninja`, `Release` + `-Oz -flto -fwasm-exceptions` (`-DBNG3_WASM_ENABLE_CLOSURE=OFF` locally because Closure Compiler requires a JVM/native binary; `.wasm` comparisons are unaffected).
+
+### Profiling Findings
+1. **Redundant `CompiledModel` Construction & `std::stod` Exceptions in Export Writers**: V8 `--cpu-prof` on `--profiling-funcs` builds showed `bng::io::requireNoEnergySemantics(const ast::Model&, ...)` taking **6.6%** of `bngl_to_export(sbml)` by building a second `CompiledModel` from scratch even when `options.precompiled` was already supplied (same pattern in `SbmlWriter`, `SbmlMultiWriter`, and `XppOdeWriter`). In `SbmlWriter`, `formatXmlDouble` constructed a `std::ostringstream` per double and `rateLawToMathML` threw two `std::stod` C++ exceptions per named-parameter reaction rate.
+2. **Repeated `getRuleContexts`/`dynamic_cast` Walks, `ReactionRule::initialize` Symmetry Overhead, and ANTLR `parseSpeciesPattern` Cost**: V8 `--cpu-prof` showed `BNGAstVisitor::visitReaction_rule_def` (**17.4%** of `session_open`, **12.2%** of `nf_run`, incl. `ReactionRule::initialize` **9.3%** and `computeRuleSymmetryFactor` **3.1%**), `__dynamic_cast` (**3.1% self**), and `bng::parser::parseSpeciesPattern` (**11.1%** of `session_run_actions` setup) dominating parse/setup paths. `visitReaction_rule_def` called `species_def()` three times per side and `rule_modifiers()` twice; `PatternGraphBuilder` called `getRuleContexts`-backed accessors on every molecule/component/state/bond/tag; `ReactionRule::moleculeKey` used `std::ostringstream` and `describePattern` allocated `"!+"` strings per bond; `computeRuleSymmetryFactor` ran full isomorphism enumeration even for single-reactant rules with all-distinct molecule and component names.
+3. **Host ABI Firing-Log Hash Lookups & Parameter JSON Churn**: In `cpp/host/host_finite.cpp`, `packFiringLogBinary` performed an `std::unordered_map<std::string, uint32_t>` lookup per firing event instead of precomputing a reaction-to-rule index table once in `O(R)`; `appendParametersJson` allocated a temporary `std::string` (`Expression::toString()`) and ran JSON-escape scans for every plain numeric parameter without pre-reserving `JsonWriter`; `handleSessionGenerateNetwork` materialized an intermediate `std::vector<std::string>` before writing `species_names`.
+
+### Optimizations Implemented
+1. **`perf(wasm,io): reuse precompiled CompiledModel in EnergyExportGuard and avoid exceptions/ostringstream in SbmlWriter`** (`cpp/io/SbmlWriter.cpp`, `cpp/io/SbmlMultiWriter.cpp`, `cpp/io/XppOdeWriter.cpp`)
+   - Resolved `options.precompiled` (or constructed a single `CompiledModel`) before calling `requireNoEnergySemantics(compiled, ...)` in all three writers.
+   - Switched `SbmlWriter`'s `formatXmlDouble` to stack `std::snprintf("%.17g")` and replaced throwing `std::stod` checks in `rateLawToMathML` with a zero-exception `tryParseFullDouble` fast-rejecting identifier names.
+2. **`perf(wasm,parser,ast): avoid dynamic_cast in PatternGraphBuilder/visitReaction_rule_def, fast-path parseSpeciesPattern and single-reactant symmetry`** (`cpp/parser/BNGAstVisitor.cpp`, `cpp/parser/PatternGraphBuilder.cpp`, `cpp/ast/ReactionRule.cpp`)
+   - Cached `species_def()` / `rule_modifiers()` vectors and checked `scope_prefix` via direct `getRuleIndex()` child walks in `visitReaction_rule_def`.
+   - Replaced `getRuleContexts`-backed calls in `buildPatternGraph`, `extractSpeciesCompartment`, and `isSpeciesCompartmentPrefix` with single-pass `getRuleIndex()` child walks, and added a zero-ANTLR fast path (`tryFastParseSpeciesPattern`) in `parseSpeciesPattern` for standard declared-type patterns (delegating exotic/undeclared syntax to ANTLR4).
+   - Replaced `std::ostringstream` in `ReactionRule::moleculeKey`, avoided temporary `get_BNG2_string()` allocations and per-component `unordered_set` allocations in `describePattern`, and added an exact `1.0` fast path in `computeRuleSymmetryFactor` for single-reactant rules whose molecules and per-molecule components have all-distinct names.
+3. **`perf(wasm,host): precompute firing-log rule indices, zero-alloc parameter JSON, and stream network species names`** (`cpp/host/host_finite.cpp`)
+   - Precomputed `rxnToRuleIdx` once in `O(R)` in `packFiringLogBinary` so packing `O(E)` firing events uses direct array indexing.
+   - Fast-pathed `ExpressionKind::Number` (stack `snprintf("%.17g")`) and `ExpressionKind::Identifier` in `appendParametersJson`, pre-reserved `JsonWriter` in `handleSessionOpen`, `handleSessionUpdate`, and `handleSessionGenerateNetwork`, and streamed `species_names`/`observable_names` directly.
+
+### Rejected / Deferred Experiments
+- **Exception-free `eval_arithmetic_node` / `eval_safe_numeric_node` and cached `_requires_explicit_compartment_flux` in `cpp/atomizer/writer_math.cpp`**: Rejected — added `+34 KB` bitcode (`+5 KB` `.wasm` on `bng3_interchange`) and measured `+1.20%` (`2/11` pair wins) on isolated 11-pair `sbml_to_bngl`; reverted before final benchmark.
+
+### Measured Results (Baseline `c2a9890e` vs. Candidate `perf/daily-wasm-2026-12-31`)
+
+#### Binary & JS Glue Sizes (raw / gzip -9 / brotli -q 11)
+| Module | Artifact | Baseline Raw | Candidate Raw | Delta Raw | Baseline Gzip-9 | Candidate Gzip-9 | Delta Gzip-9 | Baseline Brotli-11 | Candidate Brotli-11 | Delta Brotli-11 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bng3_finite` | `.wasm` | 2,410,661 B | 2,418,849 B | +0.34% (+8,188 B) | 915,937 B | 918,614 B | +0.29% (+2,677 B) | 689,945 B | 691,635 B | +0.24% (+1,690 B) |
+| `bng3_finite` | `.mjs` | 14,661 B | 14,661 B | 0.00% | 5,049 B | 5,049 B | 0.00% | 4,618 B | 4,618 B | 0.00% |
+| `bng3_nf` | `.wasm` | 1,978,692 B | 1,981,223 B | +0.13% (+2,531 B) | 760,738 B | 760,976 B | +0.03% (+238 B) | 571,029 B | 571,692 B | +0.12% (+663 B) |
+| `bng3_nf` | `.mjs` | 14,347 B | 14,347 B | 0.00% | 4,967 B | 4,967 B | 0.00% | 4,530 B | 4,530 B | 0.00% |
+| `bng3_interchange` | `.wasm` | 4,768,898 B | 4,775,144 B | +0.13% (+6,246 B) | 1,828,821 B | 1,830,602 B | +0.10% (+1,781 B) | 1,357,545 B | 1,358,481 B | +0.07% (+936 B) |
+| `bng3_interchange` | `.mjs` | 14,342 B | 14,342 B | 0.00% | 4,978 B | 4,978 B | 0.00% | 4,526 B | 4,526 B | 0.00% |
+| **Total WASM** | **3 `.wasm`** | **9,158,251 B** | **9,175,216 B** | **+0.19%** (+16,965 B) | **3,505,496 B** | **3,510,192 B** | **+0.13%** (+4,696 B) | **2,618,519 B** | **2,621,808 B** | **+0.13%** (+3,289 B) |
+
+#### Interleaved Node.js Cold-Init Timings (11 alternating fresh-process pairs, median)
+| Module | Cold Init (import + init + open/close) | Delta | Pair Wins |
+| --- | ---: | ---: | ---: |
+| `bng3_finite` | 5.015 ms → 5.120 ms | +2.09% (noise) | 5/11 |
+| `bng3_nf` | 4.404 ms → 4.364 ms | -0.91% (noise) | 6/11 |
+| `bng3_interchange` | 7.655 ms → 7.631 ms | -0.31% (noise) | 5/11 |
+
+#### Interleaved Node.js Steady-State Host ABI Timings (11 alternating pairs, TurboFan-warmed, median)
+| Workload | Baseline | Candidate | Delta | Pair Wins |
+| --- | ---: | ---: | ---: | ---: |
+| `bng3_finite` `session_run_actions` (`record_firings: true`, isolated) × 15 | 27.123 ms | 19.734 ms | **-27.24%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(ode, 30-rule)` × 15 | 23.892 ms | 19.927 ms | **-16.60%** | 11/11 |
+| `bng3_interchange` `analyze(crnt, 30-rule)` × 15 | 32.893 ms | 27.571 ms | **-16.18%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(sbml_multi, 30-rule)` × 15 | 28.435 ms | 24.623 ms | **-13.40%** | 11/11 |
+| `bng3_interchange` `analyze(flux, 30-rule)` × 10 | 32.950 ms | 28.714 ms | **-12.86%** | 11/11 |
+| `bng3_interchange` `analyze(network_metrics, 30-rule)` × 15 | 18.286 ms | 16.420 ms | **-10.21%** | 11/11 |
+| `bng3_finite` `session_update` (no overrides, 512 params) × 50 | 10.846 ms | 10.098 ms | **-6.90%** | 10/11 |
+| `bng3_interchange` `bngl_to_export(sbml, 30-rule)` × 20 (isolated) | 46.543 ms | 43.561 ms | **-6.41%** | 11/11 |
+| `bng3_finite` `session_update` (64 overrides, 512 params) × 50 | 18.015 ms | 17.327 ms | **-3.82%** | 10/11 |
+| `bng3_finite` `session_update` (`setConcentration`, 30-rule) × 40 | 0.815 ms | 0.789 ms | **-3.14%** | 9/11 |
+| `bng3_finite` `session_open` (30-rule) × 15 | 25.674 ms | 25.034 ms | **-2.49%** | 8/11 |
+| untouched controls (`hello` +0.17%, `nf_run(30-rule)` -0.10%, `sbml_to_bngl` +0.99%) | — | — | within noise | — |
+
+### Verification
+- `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
+- Byte-for-byte SHA-256 output parity verified (**26/26 exact matches**, excluding `bng3_commit` and `session_handle`) against baseline `c2a9890e` across `bng3_finite`, `bng3_nf`, and `bng3_interchange` workloads (including `firing_log` binary buffers and 512-parameter `session_update`).
+- Native Release `cmake --build build-native && ctest --test-dir build-native -j8 --output-on-failure`: **1,055/1,055 tests passed (0 failures)**.
