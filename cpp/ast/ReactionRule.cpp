@@ -294,9 +294,10 @@ PatternInfo describePattern(const SpeciesGraph& patternGraph, std::size_t patter
         auto& molecule = info.molecules[moleculeIndex];
         for (std::size_t componentIndex = 0; componentIndex < molecule.components.size(); ++componentIndex) {
             auto& component = molecule.components[componentIndex];
-            std::unordered_set<const BNGcore::Node*> seenSelfBonds;
+            std::vector<const BNGcore::Node*> seenSelfBonds;
             for (auto* bn : component.bondNodes) {
-                if (bn->get_state().get_BNG2_string() != "!+") {
+                const auto& st = bn->get_state();
+                if (st.is_wildcard() || !(st == BNGcore::BOUND_STATE)) {
                     continue;
                 }
                 std::size_t selfInCount = 0;
@@ -309,7 +310,8 @@ PatternInfo describePattern(const SpeciesGraph& patternGraph, std::size_t patter
                     }
                 }
                 if (selfInCount >= 2) {
-                    if (seenSelfBonds.insert(bn).second) {
+                    if (std::find(seenSelfBonds.begin(), seenSelfBonds.end(), bn) == seenSelfBonds.end()) {
+                        seenSelfBonds.push_back(bn);
                         component.partners.push_back(
                             ReactionRule::ComponentRef{patternIndex, moleculeIndex, componentIndex});
                     }
@@ -352,14 +354,33 @@ std::vector<FlattenedMoleculeRef> flattenMolecules(const std::vector<PatternInfo
 }
 
 std::string moleculeKey(const FlattenedMoleculeRef& ref) {
-    auto names = ref.componentNames;
-    std::sort(names.begin(), names.end());
-    std::ostringstream out;
-    out << ref.name;
-    for (const auto& name : names) {
-        out << "|" << name;
+    if (ref.componentNames.empty()) {
+        return ref.name;
     }
-    return out.str();
+    std::size_t totalLen = ref.name.size();
+    for (const auto& name : ref.componentNames) {
+        totalLen += 1 + name.size();
+    }
+    std::string out;
+    out.reserve(totalLen);
+    out += ref.name;
+    if (ref.componentNames.size() == 1) {
+        out.push_back('|');
+        out += ref.componentNames[0];
+        return out;
+    }
+    std::vector<const std::string*> sorted;
+    sorted.reserve(ref.componentNames.size());
+    for (const auto& name : ref.componentNames) {
+        sorted.push_back(&name);
+    }
+    std::sort(sorted.begin(), sorted.end(),
+              [](const std::string* a, const std::string* b) { return *a < *b; });
+    for (const std::string* name : sorted) {
+        out.push_back('|');
+        out += *name;
+    }
+    return out;
 }
 
 BondPair canonicalBondPair(ReactionRule::ComponentRef lhs, ReactionRule::ComponentRef rhs) {
@@ -1377,6 +1398,35 @@ double computeRuleSymmetryFactor(
     const std::size_t nR = reactantPatterns.size();
     const std::size_t nP = productPatterns.size();
     if (nR == 0) return 1.0;
+
+    // Fast path: a single reactant pattern whose molecules have distinct names
+    // and whose components within each molecule have distinct names has only
+    // the identity pattern automorphism, so the rule symmetry factor is 1.0.
+    if (nR == 1) {
+        const auto& mols = reactantInfo[0].molecules;
+        bool hasDuplicateName = false;
+        for (std::size_t i = 0; i < mols.size() && !hasDuplicateName; ++i) {
+            for (std::size_t j = i + 1; j < mols.size(); ++j) {
+                if (mols[i].name == mols[j].name) {
+                    hasDuplicateName = true;
+                    break;
+                }
+            }
+            if (hasDuplicateName) break;
+            const auto& comps = mols[i].components;
+            for (std::size_t ci = 0; ci < comps.size() && !hasDuplicateName; ++ci) {
+                for (std::size_t cj = ci + 1; cj < comps.size(); ++cj) {
+                    if (comps[ci].name == comps[cj].name) {
+                        hasDuplicateName = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!hasDuplicateName) {
+            return 1.0;
+        }
+    }
     const bool allMatchOnce =
         reactantMatchOnce.size() >= nR &&
         std::all_of(reactantMatchOnce.begin(),
