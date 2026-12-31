@@ -853,25 +853,6 @@ std::optional<std::string_view> _reversed_comparison_operator(std::string_view o
     return std::nullopt;
 }
 
-std::optional<std::string_view> _comparison_complement(std::string_view op) noexcept {
-    if (op == "gt") return "leq";
-    if (op == "lt") return "geq";
-    if (op == "geq") return "lt";
-    if (op == "leq") return "gt";
-    if (op == "eq") return "neq";
-    if (op == "neq") return "eq";
-    return std::nullopt;
-}
-
-std::optional<std::string_view> _native_comparison_operator(std::string_view op) noexcept {
-    if (op == "eq") return "==";
-    if (op == "lt") return "<";
-    if (op == "gt") return ">";
-    if (op == "leq") return "<=";
-    if (op == "geq") return ">=";
-    return std::nullopt;
-}
-
 bool is_reserved_trigger_symbol(std::string_view name) {
     if (_comparison_alias(name).has_value()) {
         return true;
@@ -3572,20 +3553,6 @@ std::optional<std::tuple<std::string, std::string, double>> _assignment_action(
         return std::nullopt;
     }
     return std::make_tuple(std::string("conc"), *pattern, value * (*volume));
-}
-
-std::vector<std::string> _render_sets(
-    const std::vector<std::tuple<std::string, std::string, double>>& sets) {
-    std::vector<std::string> lines;
-    lines.reserve(sets.size() * 2);
-    for (const auto& [kind, target, value] : sets) {
-        lines.push_back(_render_set(kind, target, value));
-        if (kind == "volume") {
-            lines.push_back("setParameter(\"__compartment_" + target + "__\", \"" +
-                            _format_number(value) + "\")");
-        }
-    }
-    return lines;
 }
 
 // ---------------------------------------------------------------------------

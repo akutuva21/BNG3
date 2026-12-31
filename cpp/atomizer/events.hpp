@@ -319,8 +319,6 @@ std::optional<double> fold_numeric(
 std::optional<std::string_view> _comparison_alias(std::string_view name) noexcept;
 std::optional<std::string_view> _equality_alias(std::string_view name) noexcept;
 std::optional<std::string_view> _reversed_comparison_operator(std::string_view op) noexcept;
-std::optional<std::string_view> _comparison_complement(std::string_view op) noexcept;
-std::optional<std::string_view> _native_comparison_operator(std::string_view op) noexcept;
 bool is_reserved_trigger_symbol(std::string_view name);
 
 // ---------------------------------------------------------------------------
@@ -438,9 +436,6 @@ std::optional<std::tuple<std::string, std::string, double>> _assignment_action(
     double time,
     double value,
     const std::optional<std::string>& pattern);
-
-std::vector<std::string> _render_sets(
-    const std::vector<std::tuple<std::string, std::string, double>>& sets);
 
 // ---------------------------------------------------------------------------
 // Disjunctive triggers, periodic trig triggers, time-tail intervals (events_actions.cpp)
