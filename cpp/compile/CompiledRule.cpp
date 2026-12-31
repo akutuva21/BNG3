@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <unordered_set>
@@ -440,6 +441,48 @@ void pruneUnusedLocalScopes(CompiledRuleDirection& direction,
         direction.localScopes.end());
 }
 
+// BNG2 RxnRule.pm: a reactant pattern whose molecules all map onto one product
+// pattern (and vice versa) moves the whole species when both patterns carry
+// distinct species-prefix compartments. Such transport is only defined between
+// compartments of equal spatial dimension (volume->volume, surface->surface).
+bool hasUnequalDimensionSpeciesTransport(const CompiledRuleDirection& direction,
+                                         const ast::Model& model) {
+    const auto dimensionOf = [&](const std::string& name) -> std::optional<int> {
+        for (const auto& compartment : model.getCompartments()) {
+            if (compartment.getName() == name) return compartment.getDimension();
+        }
+        return std::nullopt;
+    };
+    const auto& reactants = direction.reactantPatterns;
+    const auto& products = direction.productPatterns;
+    for (std::size_t rpi = 0; rpi < reactants.size(); ++rpi) {
+        std::set<std::size_t> productPatterns;
+        std::size_t mappedReactantMols = 0;
+        for (const auto& [prodRef, reacRef] : direction.moleculeMappings) {
+            if (reacRef.patternIndex != rpi) continue;
+            productPatterns.insert(prodRef.patternIndex);
+            ++mappedReactantMols;
+        }
+        const std::size_t molCount = reactants[rpi].molecules().size();
+        if (molCount == 0 || mappedReactantMols != molCount || productPatterns.size() != 1) {
+            continue;
+        }
+        const std::size_t ppi = *productPatterns.begin();
+        if (ppi >= products.size() || products[ppi].molecules().size() != molCount) continue;
+        const auto& reactant = reactants[rpi];
+        const auto& product = products[ppi];
+        if (!reactant.compartmentIsPrefix() || !product.compartmentIsPrefix()) continue;
+        if (reactant.compartment().empty() || product.compartment().empty() ||
+            reactant.compartment() == product.compartment()) {
+            continue;
+        }
+        const auto dimR = dimensionOf(reactant.compartment());
+        const auto dimP = dimensionOf(product.compartment());
+        if (dimR && dimP && *dimR != *dimP) return true;
+    }
+    return false;
+}
+
 } // namespace
 
 namespace detail {
@@ -679,6 +722,13 @@ public:
             const auto reacRef = moleculeRef(reactant, PatternSide::Reactant);
             compiled.moleculeMappings_.push_back({prodRef, reacRef});
             compiled.forward_.moleculeMappings.push_back({prodRef, reacRef});
+        }
+        if (model != nullptr &&
+            hasUnequalDimensionSpeciesTransport(compiled.forward_, *model)) {
+            addRuleDiagnostic(
+                diagnostics, rule.getRuleName(),
+                "Reaction Rule attempts to transfer a species between compartments "
+                "of non-equal SpatialDimensions");
         }
         for (const auto& [product, reactant] : rule.getComponentMappings()) {
             compiled.componentMappings_.push_back({

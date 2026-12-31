@@ -453,14 +453,14 @@ begin molecule types
   B(a)
 end molecule types
 begin seed species
-  @PM:A(b!1).B(a!1) 10
+  @EC:A(b!1).B(a!1) 10
 end seed species
 begin observables
   Molecules A_cp @CP:A()
   Molecules B_cp @CP:B()
 end observables
 begin reaction rules
-  @PM:A(b!+) -> @CP:A(b!+) k1 MoveConnected
+  @EC:A(b!+) -> @CP:A(b!+) k1 MoveConnected
 end reaction rules
 end model
 """
@@ -468,6 +468,11 @@ end model
     m_rt = from_bngir(to_bngir(m, version="0.1"))
     orig_res = m.simulate(t_end=2.0, n_steps=5)
     rt_res = m_rt.simulate(t_end=2.0, n_steps=5)
+    # Volume-to-volume species transport (BNG2.pl: EC -> CP at rate k1);
+    # a surface-to-volume prefix transport is rejected as invalid cBNGL.
+    assert orig_res.observables["A_cp"][-1] == pytest.approx(
+        10.0 * (1.0 - math.exp(-0.5 * 2.0)), rel=1e-5
+    )
     assert rt_res.observables["A_cp"][-1] == pytest.approx(
         orig_res.observables["A_cp"][-1], abs=1e-9
     )
