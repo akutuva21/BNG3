@@ -17,7 +17,7 @@ vtuple = [0, 0, 0, 0, 0]
 for iv, ver in enumerate(v.split()):
     try:
         vtuple[iv] = int(ver)
-    except:
+    except (TypeError, ValueError):
         vtuple[iv] = ver
 
 VERSION = tuple(vtuple)

@@ -79,7 +79,7 @@ def plotDAT(app):
     # we are in we need to get the path correctly
     if out == ".":
         path, fname = os.path.split(inp)
-        fnoext, ext = os.path.splitext(fname)
+        fnoext, _ext = os.path.splitext(fname)
         out = os.path.join(path, "{}.png".format(fnoext))
     # use the plotter object to get the plot
     from bionetgen.core.tools import BNGPlotter

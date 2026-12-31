@@ -103,7 +103,7 @@ class BondsXML:
         comp_id = comp["@id"]
         try:
             num_bonds = int(num_bonds)
-        except:
+        except (TypeError, ValueError):
             # This means we have something like +/?
             return num_bonds
         # use the comp_id to find the bond index from
@@ -723,6 +723,7 @@ class RuleBlockXML(XMLObj):
             return sl
         else:
             print("Can't parse rule XML {}".format(xml))
+            return None
 
     def get_operations(self, xml):
         # TODO: create working operations class

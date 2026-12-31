@@ -180,11 +180,10 @@ class SymbolicODESystem:
             name_to_sym = {
                 sname: sym.name for sname, sym in zip(self.state_names, self.states)
             }
-            sym_names = {sym.name for sym in self.states}
             resolved_known: list[str] = []
             for raw in known_initial_conditions:
                 key = str(raw)
-                mapped = name_to_sym.get(key, key if key in sym_names else key)
+                mapped = name_to_sym.get(key, key)
                 if mapped not in resolved_known:
                     resolved_known.append(mapped)
             known_str = ", ".join(resolved_known)
@@ -409,7 +408,7 @@ def _assert_rational_expr(
     if expr.has(sp.Piecewise):
         raise UnsupportedModelError(f"Piecewise/discontinuous expression in {context}")
     for pow_node in expr.atoms(sp.Pow):
-        base, exp = pow_node.as_base_exp()
+        _base, exp = pow_node.as_base_exp()
         if not exp.is_Integer:
             raise UnsupportedModelError(
                 f"Non-integer exponent {pow_node!r} in {context}; "
@@ -1428,7 +1427,7 @@ def _assess_local_identifiability_modular(
                         seed_offset=p_idx * 17 + attempt + 1,
                         max_order=max_order,
                     )
-                    rank, pivots, nullspace = _rref_and_nullspace_mod(
+                    rank, _pivots, nullspace = _rref_and_nullspace_mod(
                         rows, n_unknowns, prime
                     )
                     # Find smallest order k_eff achieving full rank

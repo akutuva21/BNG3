@@ -72,7 +72,6 @@ def _require_callback(ctx, param, value):
 )
 def main(require):
     """BioNetGen: Rule-based modeling of biochemical systems."""
-    pass
 
 
 @main.command()

@@ -64,11 +64,10 @@ class ModelObj:
 
     @line_label.setter
     def line_label(self, val) -> None:
-        # TODO: specific error handling
         try:
             ll = int(val)
             self._line_label = "{} ".format(ll)
-        except:
+        except (TypeError, ValueError):
             self._line_label = "{}: ".format(val)
 
     def print_line(self) -> str:
@@ -338,7 +337,7 @@ class Action(ModelObj):
         )
         # we can skip curly if we don't have arguments
         # and we NEED to skip it for some actions
-        if self.type in self.normal_types and not len(self.args) == 0:
+        if self.type in self.normal_types and len(self.args) != 0:
             action_str += "{"
         elif use_square_braces:
             action_str += "["
@@ -354,7 +353,7 @@ class Action(ModelObj):
                 action_str += f"{arg}"
         # we can skip curly if we don't have arguments
         # and we NEED to skip it for some actions
-        if self.type in self.normal_types and not len(self.args) == 0:
+        if self.type in self.normal_types and len(self.args) != 0:
             action_str += "}"
         elif use_square_braces:
             action_str += "]"
