@@ -1433,10 +1433,9 @@ void OdeIntegrator::correctAlgebraicState(std::vector<double>& state,
         "algebraic constraint solve did not converge to a consistent state");
 }
 
-bool OdeIntegrator::resolveTfunEntry(const std::string& tfunName, double value, double& out) const {
-    if (tfunRegistry_.has(tfunName)) {
-        out = tfunRegistry_.evaluate(tfunName, value);
-        return true;
+const io::TfunTable* OdeIntegrator::findTfunTable(const std::string& tfunName) const {
+    if (const auto* tbl = tfunRegistry_.find(tfunName)) {
+        return tbl;
     }
     static constexpr const char* kHexPrefix = "file_hex_";
     constexpr std::size_t kHexPrefixLen = 9;
@@ -1460,9 +1459,10 @@ bool OdeIntegrator::resolveTfunEntry(const std::string& tfunName, double value, 
             }
             decoded.push_back(static_cast<char>((hi << 4) | lo));
         }
-        if (ok && tfunRegistry_.has(decoded)) {
-            out = tfunRegistry_.evaluate(decoded, value);
-            return true;
+        if (ok) {
+            if (const auto* tbl = tfunRegistry_.find(decoded)) {
+                return tbl;
+            }
         }
     } else {
         static constexpr char kHexDigits[] = "0123456789abcdef";
@@ -1472,15 +1472,21 @@ bool OdeIntegrator::resolveTfunEntry(const std::string& tfunName, double value, 
             encoded.push_back(kHexDigits[ch >> 4]);
             encoded.push_back(kHexDigits[ch & 0x0f]);
         }
-        if (tfunRegistry_.has(encoded)) {
-            out = tfunRegistry_.evaluate(encoded, value);
-            return true;
+        if (const auto* tbl = tfunRegistry_.find(encoded)) {
+            return tbl;
         }
         const std::string encodedStep = encoded + "_73746570";
-        if (tfunRegistry_.has(encodedStep)) {
-            out = tfunRegistry_.evaluate(encodedStep, value);
-            return true;
+        if (const auto* tbl = tfunRegistry_.find(encodedStep)) {
+            return tbl;
         }
+    }
+    return nullptr;
+}
+
+bool OdeIntegrator::resolveTfunEntry(const std::string& tfunName, double value, double& out) const {
+    if (const auto* tbl = findTfunTable(tfunName)) {
+        out = tbl->interpolate(value);
+        return true;
     }
     return false;
 }
@@ -6035,10 +6041,60 @@ bool OdeIntegrator::compileDiffExpression(const ast::Expression& expr,
                                        out.nodes[*a3].dependsOnState;
                     return addNode(n);
                 }
+                if (fn == "tfun" && (args.size() == 1 || args.size() == 2) &&
+                    args[0].kind() == ast::ExpressionKind::Identifier) {
+                    const auto* tbl = findTfunTable(args[0].name());
+                    if (tbl == nullptr) return std::nullopt;
+                    const ast::Expression counterExpr = (args.size() == 2)
+                        ? args[1]
+                        : ast::Expression::identifier("time");
+                    const auto argIdx = lower(counterExpr, depth + 1);
+                    if (!argIdx.has_value()) return std::nullopt;
+                    DiffNode n;
+                    n.op = DiffNode::Op::TableFunction;
+                    n.a = *argIdx;
+                    n.b = out.tfunTables.size();
+                    n.dependsOnState = out.nodes[*argIdx].dependsOnState;
+                    out.tfunTables.push_back(*tbl);
+                    if (n.dependsOnState) out.hasConditional = true;
+                    return addNode(n);
+                }
                 return std::nullopt;
             }
-            case ast::ExpressionKind::TableFunction:
-                return std::nullopt;
+            case ast::ExpressionKind::TableFunction: {
+                const ast::Expression counterExpr = e.args().empty()
+                    ? ast::Expression::identifier("time")
+                    : e.args().front();
+                const auto argIdx = lower(counterExpr, depth + 1);
+                if (!argIdx.has_value()) return std::nullopt;
+                io::TfunTable table;
+                if (!e.tableXValues().empty()) {
+                    if (e.tableXValues().size() != e.tableYValues().size()) {
+                        return std::nullopt;
+                    }
+                    table.times = e.tableXValues();
+                    table.values = e.tableYValues();
+                    table.method = e.tableMethod().empty() ? "linear" : e.tableMethod();
+                } else if (!e.tableFilePath().empty()) {
+                    const auto* reg = findTfunTable(e.tableFileKey());
+                    if (reg == nullptr) reg = findTfunTable(e.tableFilePath());
+                    if (reg == nullptr) return std::nullopt;
+                    table = *reg;
+                    if (!e.tableMethod().empty()) {
+                        table.method = e.tableMethod();
+                    }
+                } else {
+                    return std::nullopt;
+                }
+                DiffNode n;
+                n.op = DiffNode::Op::TableFunction;
+                n.a = *argIdx;
+                n.b = out.tfunTables.size();
+                n.dependsOnState = out.nodes[*argIdx].dependsOnState;
+                out.tfunTables.push_back(std::move(table));
+                if (n.dependsOnState) out.hasConditional = true;
+                return addNode(n);
+            }
         }
         return std::nullopt;
     };
@@ -6435,6 +6491,13 @@ std::pair<double, double> OdeIntegrator::evalDiffExprDual(
                 d = condT ? dots[node.b] : dots[node.c];
                 break;
             }
+            case DiffNode::Op::TableFunction: {
+                const auto [tv, slope] =
+                    expr.tfunTables[node.b].interpolateWithSlope(vals[node.a]);
+                v = tv;
+                d = (dots[node.a] != 0.0) ? (slope * dots[node.a]) : 0.0;
+                break;
+            }
         }
         vals[i] = v;
         dots[i] = d;
@@ -6561,6 +6624,9 @@ double OdeIntegrator::evalDiffExprReverse(
                 v = condT ? vals[node.b] : vals[node.c];
                 break;
             }
+            case DiffNode::Op::TableFunction:
+                v = expr.tfunTables[node.b].interpolate(vals[node.a]);
+                break;
         }
         vals[i] = v;
     }
@@ -6762,6 +6828,15 @@ double OdeIntegrator::evalDiffExprReverse(
                     if (expr.nodes[node.b].dependsOnState) adjs[node.b] += adj;
                 } else {
                     if (expr.nodes[node.c].dependsOnState) adjs[node.c] += adj;
+                }
+                break;
+            }
+            case DiffNode::Op::TableFunction: {
+                const auto [tv, slope] =
+                    expr.tfunTables[node.b].interpolateWithSlope(vals[node.a]);
+                (void)tv;
+                if (slope != 0.0 && expr.nodes[node.a].dependsOnState) {
+                    adjs[node.a] += adj * slope;
                 }
                 break;
             }

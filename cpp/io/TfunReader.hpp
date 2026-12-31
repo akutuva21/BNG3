@@ -19,37 +19,45 @@ struct TfunTable {
     std::string method = "linear";
 
     double interpolate(double t) const {
-        if (times.empty()) return 0.0;
+        return interpolateWithSlope(t).first;
+    }
+
+    std::pair<double, double> interpolateWithSlope(double t) const {
+        if (times.empty()) return {0.0, 0.0};
         if (times.size() != values.size()) {
             throw std::runtime_error("TFUN table has mismatched time and value columns");
         }
-        if (std::isnan(t)) return std::numeric_limits<double>::quiet_NaN();
-        if (times.size() == 1) return values[0];
+        if (std::isnan(t)) return {std::numeric_limits<double>::quiet_NaN(), 0.0};
+        if (times.size() == 1) return {values[0], 0.0};
 
         // Clamp to range (constant extrapolation); preserve right-continuity
         // when duplicate x-values occur at times.front().
-        if (t < times.front()) return values.front();
-        if (t >= times.back()) return values.back();
+        if (t < times.front()) return {values.front(), 0.0};
+        if (t >= times.back()) return {values.back(), 0.0};
 
         // Select the interval to the left of t.  upper_bound makes an exact
         // knot use the new value for step interpolation, matching NFsim's
         // TFUN implementation.
         auto it = std::upper_bound(times.begin(), times.end(), t);
-        if (it == times.begin()) return values.front();
-        if (it == times.end()) return values.back();
+        if (it == times.begin()) return {values.front(), 0.0};
+        if (it == times.end()) return {values.back(), 0.0};
         const size_t right = static_cast<size_t>(it - times.begin());
         const size_t i = right - 1;
 
         // Linear or step interpolation
         const double t0 = times[i], t1 = times[right];
         const double v0 = values[i], v1 = values[right];
-        if (method == "step") return v0;
-        if (t1 == t0 || t == t0) return v0;
+        if (method == "step") return {v0, 0.0};
+        if (t1 == t0) return {v0, 0.0};
         const double span = t1 - t0;
+        const double slope = std::isfinite(span)
+            ? ((v1 - v0) / span)
+            : ((0.5 * v1 - 0.5 * v0) / (0.5 * t1 - 0.5 * t0));
+        if (t == t0) return {v0, slope};
         const double alpha = std::isfinite(span)
             ? ((t - t0) / span)
             : ((0.5 * t - 0.5 * t0) / (0.5 * t1 - 0.5 * t0));
-        return (1.0 - alpha) * v0 + alpha * v1;
+        return {(1.0 - alpha) * v0 + alpha * v1, slope};
     }
 };
 
@@ -204,6 +212,11 @@ public:
 
     bool has(const std::string& name) const {
         return tables_.find(name) != tables_.end();
+    }
+
+    const TfunTable* find(const std::string& name) const {
+        auto it = tables_.find(name);
+        return (it == tables_.end()) ? nullptr : &it->second;
     }
 
 private:

@@ -214,6 +214,8 @@ public:
             }
         }
         tfunRegistry_.addTable(name, std::move(table));
+        diffCache_.odeAnalyzed = false;
+        diffCache_.idaAnalyzed = false;
     }
     io::TfunRegistry& getTfunRegistry() { return tfunRegistry_; }
 
@@ -420,6 +422,7 @@ private:
             Min,
             Max,
             If,
+            TableFunction,
         };
         Op op = Op::Const;
         bool dependsOnState = false;
@@ -434,6 +437,7 @@ private:
         std::vector<std::string> paramNames;
         std::vector<std::size_t> obsDeps;
         std::vector<std::size_t> speciesDeps;
+        std::vector<io::TfunTable> tfunTables;
         bool dependsOnState = false;
         bool hasConditional = false;
     };
@@ -706,6 +710,7 @@ private:
         return solverTime / modelTimeScale_;
     }
     bool resolveTfunEntry(const std::string& tfunName, double value, double& out) const;
+    const io::TfunTable* findTfunTable(const std::string& tfunName) const;
     void scanExpressionDelaysAndTfun(const ast::Expression& root,
                                      bool scanClockComparisons = false);
     bool solveClockComparisonCrossings(const ast::Expression& surface,
