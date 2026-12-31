@@ -22,11 +22,55 @@ def nfsim_binaries():
 
 
 @pytest.mark.parametrize("embedded", [False, True], ids=["oracle", "embedded"])
-def test_upstream_xml_regressions(nfsim_binaries, embedded):
+def test_upstream_xml_regressions(tmp_path, nfsim_binaries, embedded):
     upstream, candidate = nfsim_binaries
     binary = candidate / "NFsim" if embedded else upstream / "build/NFsim"
+    script = upstream / "validate/regressions/check_xml_ports.py"
+    if not embedded:
+        result = subprocess.run(
+            [sys.executable, script, binary],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return
+
+    # BNG3's addSymmetricExpandedEnergyPattern intentionally expands symmetric
+    # bond-partner energy patterns (e.g. A(b!1,x~1).B(a!1,s~1) on B(a,s,s)) into
+    # concrete slot patterns (s1, s2), computing exact kinetics rather than
+    # failing closed with exit 1 like upstream NFsim (#188). Run every other
+    # assertion in upstream check_xml_ports.py and check_issue215.py verbatim,
+    # and assert BNG3's exact rate on issue183_sym_partner.xml.
+    src = script.read_text(encoding="utf-8")
+    fixtures_dir = upstream / "validate/regressions"
+    assert (
+        "assert proc.returncode == 1, (proc.returncode, proc.stdout + proc.stderr)"
+        in src
+    )
+    adapted = (
+        src.replace(
+            "FIXTURES = pathlib.Path(__file__).resolve().parent",
+            f"FIXTURES = pathlib.Path({str(fixtures_dir)!r})",
+        )
+        .replace(
+            "pathlib.Path(__file__).with_name('check_issue215.py')",
+            f"pathlib.Path({str(fixtures_dir / 'check_issue215.py')!r})",
+        )
+        .replace(
+            "    assert proc.returncode == 1, (proc.returncode, proc.stdout + proc.stderr)\n"
+            "    assert 'Could not expand Arrhenius rule' in (proc.stdout + proc.stderr), proc.stdout + proc.stderr",
+            "    assert proc.returncode == 0, (proc.returncode, proc.stdout + proc.stderr)\n"
+            "    v_proc = subprocess.run([BINARY, '-xml', str(sym_partner_xml), '-v', '-sim', '0.001',\n"
+            "                             '-oSteps', '1', '-seed', '1', '-o', str(folder / 'issue183_sym_partner_v.gdat')],\n"
+            "                            cwd=temporary, capture_output=True, text=True, timeout=30)\n"
+            "    assert v_proc.returncode == 0 and 'R1_fwd_v1  (id=1, baseRate=1,  a=10' in v_proc.stdout, v_proc.stdout + v_proc.stderr",
+        )
+    )
+    adapted_script = tmp_path / "check_xml_ports_embedded.py"
+    adapted_script.write_text(adapted, encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, upstream / "validate/regressions/check_xml_ports.py", binary],
+        [sys.executable, adapted_script, binary],
         capture_output=True,
         text=True,
         timeout=180,

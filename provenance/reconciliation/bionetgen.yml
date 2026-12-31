@@ -3,7 +3,7 @@
   "schema_version": 1,
   "source": "bionetgen",
   "represented_revision": "e0a5c6d9e6c4730f66102e48d0d0a598337083e7",
-  "cutoff_revision": "a2770c3af8d249fec2ba0b4c99012c2049e8646b",
+  "cutoff_revision": "49f75488eab748cf6bbec85b6924a07e9d4c1078",
   "owner": "akutuva21",
   "entries": [
     {
@@ -907,6 +907,137 @@
       "tests": [],
       "reviewer": "Antigravity technical reconciliation",
       "rationale": "Merge commit recording PR #381; parent commit is classified individually."
+    },
+    {
+      "source_revision": "ed39f8fe0933e59d9cfb9df10d5678cbe487a01e",
+      "capability": "Emit sizeParameter and sizeExpression attributes on compartments in writeXML (#347, #382)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/io/XmlWriter.cpp; legacy/perl/Perl2/Compartment.pm; legacy/perl/Perl2/CompartmentList.pm",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_bng_write_xml_emits_compartment_size_parameter_and_expression"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "BNG3's native cpp/io/XmlWriter.cpp already emits sizeParameter and sizeExpression attributes on compartments, and the retained legacy Perl2 Compartment/CompartmentList modules now mirror upstream #347."
+    },
+    {
+      "source_revision": "2fca1d078f1dd42d2c4088ec9e7f3b3b65e833e6",
+      "capability": "Adopt bug-fix-only maintenance policy documentation in upstream RuleWorld/bionetgen (#385)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/bionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Repository-specific contributor/README maintenance policy redirecting new development to BNG3; no runtime or language semantics change."
+    },
+    {
+      "source_revision": "227d81d3b92482716aa68336d90051e90c2bc276",
+      "capability": "Mark reverse half of reversible rules with direction=\"-1\" in writeXML (#349, #383)",
+      "classification": "incorporated-identically",
+      "bng3_reference": "cpp/io/XmlWriter.cpp; legacy/perl/Perl2/RxnRule.pm",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_bng_write_xml_marks_reverse_rule_direction_minus_one"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Ported direction=\"-1\" onto the reverse half of reversible rules in cpp/io/XmlWriter.cpp and mirrored the RxnRule.pm change into legacy/perl/Perl2/RxnRule.pm."
+    },
+    {
+      "source_revision": "a8c9aaa6cf0a2236dc7f47dd13fde14a5d267ad5",
+      "capability": "Preserve reactant order and support MM/Hill rate laws in writeSBML (#277, #384)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/io/SbmlWriter.cpp; legacy/perl/Perl2/BNGOutput.pm; legacy/perl/Perl2/RateLaw.pm",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_bng_write_sbml_preserves_reactant_order_and_mm_hill"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "BNG3's native cpp/io/SbmlWriter.cpp preserves reactant ordering and lowers Sat/MM/Hill rate laws into SBML MathML, and legacy/perl/Perl2/BNGOutput.pm and RateLaw.pm mirror upstream #277."
+    },
+    {
+      "source_revision": "ac6b416714a10f1a58d5b98d8525837cfe414097",
+      "capability": "Fix Network3 Hill/MM reactant and product count validation (#386)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/engine/OdeIntegrator.cpp; cpp/ast/ReactionRule.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_bng_hill_mm_supports_varied_product_counts"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "BNG3's native ODE/SSA/network engines never imposed the erroneous n_products != 2 restriction on Hill/MM rate laws; verified across 1, 2, and 3 products."
+    },
+    {
+      "source_revision": "233485c1a1dcb157d915156554dccb52f88ad69b",
+      "capability": "Prepare BioNetGen 2.9.6 release metadata",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/bionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Upstream BioNetGen 2.9.6 version bump and release notes only."
+    },
+    {
+      "source_revision": "cd52eea698515c7e01900e5bfcd3c23993099ddc",
+      "capability": "Merge pull request #387 for BioNetGen 2.9.6 release",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/bionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Merge commit recording PR #387; parent commits are classified individually."
+    },
+    {
+      "source_revision": "da44c9bc2a6e339ba802eb8bd78e21dbe53817b8",
+      "capability": "Fix Windows release bundle missing transitive Cygwin DLLs (#388)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/bionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Upstream BioNetGen Windows Cygwin packaging workflow change; BNG3 builds native MSVC/CMake wheels and binaries without Cygwin."
+    },
+    {
+      "source_revision": "538086d36edbc2eb37d28061cfd6b918c46287e6",
+      "capability": "Parse tfun() as a first-class AST node and validate usage (#392, #393)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/ast/Expression.hpp; cpp/parser/BNGAstVisitor.cpp; legacy/perl/Perl2/Expression.pm; legacy/perl/Perl2/Function.pm; legacy/perl/Perl2/Param.pm; legacy/perl/Perl2/ParamList.pm",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_bng_tfun_ast_node_and_right_continuous_knots"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "BNG3 already parses tfun() as a first-class ExpressionKind::TableFunction AST node (preserving BNG3's intentional right-continuous duplicate knot support x[i] >= x[i-1]), and the retained Perl2 modules mirror upstream #392."
+    },
+    {
+      "source_revision": "3deecc6dfe8319804d3d1b542279e7175e89ebc2",
+      "capability": "Opt-in --on-the-fly for edgepop and default PSA poplevel=100 (#394, #395, #396)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/actions/InMemoryActionExecutor.cpp; legacy/perl/Perl2/BNGAction.pm",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_bng_psa_default_poplevel_100_and_non_psa_option_guard"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Updated InMemoryActionExecutor.cpp default PSA poplevel to 100.0 (matching BNG2 #395 and BNG3's Python/CLI default while preserving explicit poplevel=>0 for exact SSA) and mirrored BNGAction.pm into legacy/perl/Perl2/."
+    },
+    {
+      "source_revision": "e138036a92abdfcaa49164d14eb90332823773e2",
+      "capability": "Prepare BioNetGen 2.9.7 release metadata",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/bionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Upstream BioNetGen 2.9.7 version bump and release notes only."
+    },
+    {
+      "source_revision": "391732d6a2195b7b8a3ae2a343dae6eb4e639ef4",
+      "capability": "Merge pull request #397 for BioNetGen 2.9.7 release",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/bionetgen.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Merge commit recording PR #397; parent commits are classified individually."
+    },
+    {
+      "source_revision": "49f75488eab748cf6bbec85b6924a07e9d4c1078",
+      "capability": "Warn when PSA-only options (poplevel, check_product_scale) are passed to non-PSA simulate() (#398, #399)",
+      "classification": "superseded-by-bng3",
+      "bng3_reference": "cpp/actions/InMemoryActionExecutor.cpp; legacy/perl/Perl2/BNGAction.pm",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_bng_psa_default_poplevel_100_and_non_psa_option_guard"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "BNG3 intentionally fails closed when PSA-only poplevel is passed to non-PSA simulate() rather than silently ignoring it with a warning; the upstream warning is also mirrored into legacy/perl/Perl2/BNGAction.pm."
     }
   ]
 }

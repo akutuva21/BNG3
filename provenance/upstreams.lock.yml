@@ -33,23 +33,23 @@
     "bionetgen": {
       "repository": "https://github.com/RuleWorld/bionetgen.git",
       "branch": "master",
-      "revision": "a2770c3af8d249fec2ba0b4c99012c2049e8646b",
+      "revision": "49f75488eab748cf6bbec85b6924a07e9d4c1078",
       "role": "reconciliation-source-and-bng2-oracle-lineage",
       "status": "accepted",
       "evidence": {
         "kind": "remote-commit",
-        "checked_at": "2026-12-14"
+        "checked_at": "2026-12-28"
       }
     },
     "nfsim": {
       "repository": "https://github.com/RuleWorld/NFsim.git",
       "branch": "master",
-      "revision": "a0a586be736afdeca8c47318066fe3125a68b586",
+      "revision": "e28dfa6d438192777a506247e460bcf43b3fe908",
       "role": "reconciliation-source-and-native-oracle-lineage",
       "status": "accepted",
       "evidence": {
         "kind": "remote-commit",
-        "checked_at": "2026-12-14"
+        "checked_at": "2026-12-28"
       }
     },
     "nfsim-rasi": {
@@ -77,12 +77,12 @@
     "pybionetgen": {
       "repository": "https://github.com/RuleWorld/PyBioNetGen.git",
       "branch": "main",
-      "revision": "cbfa145819765a9eb758bc4086576951d9a2e16b",
+      "revision": "01317703770509e2b5070cb7f0a4fa2e58c95a5c",
       "role": "python-and-atomizer-reconciliation-source",
       "status": "accepted",
       "evidence": {
         "kind": "remote-commit",
-        "checked_at": "2026-12-14"
+        "checked_at": "2026-12-28"
       }
     },
     "bngplayground": {

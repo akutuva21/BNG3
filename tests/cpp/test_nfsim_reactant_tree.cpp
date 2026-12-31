@@ -17,26 +17,38 @@
 #include "parser/ParseBngl.hpp"
 
 TEST_CASE("NFsim System rejects unsafe output names") {
-    // Source-derived from NFsim commit 3527edb and its System constructor
-    // regression test.  System names become output-file prefixes, so all
-    // constructor overloads must reject path-like input.
+    // Upstream NFsim checks System::validateOutputName where the System name
+    // becomes a file name (e.g. default CLI output or propensity dump), while
+    // allowing embedded hosts to construct a System with a path-derived name.
+    struct ProbeSystem : NFcore::System {
+        using NFcore::System::System;
+        using NFcore::System::outputAllPropensities;
+    };
+
     const std::vector<std::string> invalidNames {
         "../escape", "/absolute", "C:\\escape", "C:escape",
         "nested/name", "nested\\name", "contains..dots"
     };
 
+    CHECK_NOTHROW(NFcore::System::validateOutputName("safe_model"));
+
     for (const auto& name : invalidNames) {
+        CHECK_THROWS_WITH(NFcore::System::validateOutputName(name),
+                          "Path traversal detected in System name.");
         for (int constructor = 0; constructor < 3; ++constructor) {
-            const auto construct = [&name, constructor]() {
+            const auto dumpWithUnsafeName = [&name, constructor]() {
                 if (constructor == 0) {
-                    NFcore::System system(name);
+                    ProbeSystem system(name);
+                    system.outputAllPropensities(0.0, 0);
                 } else if (constructor == 1) {
-                    NFcore::System system(name, true);
+                    ProbeSystem system(name, true);
+                    system.outputAllPropensities(0.0, 0);
                 } else {
-                    NFcore::System system(name, true, 100);
+                    ProbeSystem system(name, true, 100);
+                    system.outputAllPropensities(0.0, 0);
                 }
             };
-            CHECK_THROWS_WITH(construct(),
+            CHECK_THROWS_WITH(dumpWithUnsafeName(),
                               "Path traversal detected in System name.");
         }
     }

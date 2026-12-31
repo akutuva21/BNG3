@@ -4,55 +4,55 @@
   "derived_from": "docs/archive/CAPABILITY_UNION_INVENTORY-pre-release-decisions.md rows 58-73 (reviewed pre-release support boundaries), provenance/upstreams.lock.yml, and selectors present at the audited revision",
   "acceptance_contract": "A declaration is a mapping, not an execution result. A row counts as covered only when an exact-revision release-capability[ID] case result consumes the named oracle and passes. No BNG3-generated expected answer is an oracle.",
   "pins": {
-    "bionetgen": "a2770c3af8d249fec2ba0b4c99012c2049e8646b",
-    "nfsim": "a0a586be736afdeca8c47318066fe3125a68b586",
-    "pybionetgen": "cbfa145819765a9eb758bc4086576951d9a2e16b"
+    "bionetgen": "49f75488eab748cf6bbec85b6924a07e9d4c1078",
+    "nfsim": "e28dfa6d438192777a506247e460bcf43b3fe908",
+    "pybionetgen": "01317703770509e2b5070cb7f0a4fa2e58c95a5c"
   },
   "rows": {
     "bngl.ast.model": {
-      "oracle": "pinned BNG2@a2770c3af8d249fec2ba0b4c99012c2049e8646b parser/AST network generation",
+      "oracle": "pinned BNG2@49f75488eab748cf6bbec85b6924a07e9d4c1078 parser/AST network generation",
       "oracle_kind": "external-source",
       "selector": "tests/validation/test_parity_net.py",
       "reviewed_boundary": "supported for grammar/model forms with named tests only"
     },
     "nfsim.options.parameters": {
-      "oracle": "pinned native NFsim@a0a586be736afdeca8c47318066fe3125a68b586 typed parameter/unit option contract",
+      "oracle": "pinned native NFsim@e28dfa6d438192777a506247e460bcf43b3fe908 typed parameter/unit option contract",
       "oracle_kind": "external-source",
       "selector": "tests/cpp/test_nfsim_ast_adapter.cpp",
       "reviewed_boundary": "supported for the named mapped forms only; other options gated"
     },
     "nfsim.compartments": {
-      "oracle": "pinned native NFsim@a0a586be736afdeca8c47318066fe3125a68b586 hierarchy, nested volume and placement semantics",
+      "oracle": "pinned native NFsim@e28dfa6d438192777a506247e460bcf43b3fe908 hierarchy, nested volume and placement semantics",
       "oracle_kind": "external-source",
       "selector": "tests/cpp/test_nfsim_ast_adapter.cpp",
       "reviewed_boundary": "decision required until nested-volume/placement differential parity"
     },
     "nfsim.molecule-types": {
-      "oracle": "pinned native NFsim@a0a586be736afdeca8c47318066fe3125a68b586 integer state expansion and symmetric-site renaming",
+      "oracle": "pinned native NFsim@e28dfa6d438192777a506247e460bcf43b3fe908 integer state expansion and symmetric-site renaming",
       "oracle_kind": "external-source",
       "selector": "tests/validation/test_reconciliation_nfsim.py",
       "reviewed_boundary": "supported only for tested expansions; other type features unclassified"
     },
     "nfsim.global-functions.safe-subset": {
-      "oracle": "pinned native NFsim@a0a586be736afdeca8c47318066fe3125a68b586 TFUN/local-function contract plus BNG2@a2770c3af8d249fec2ba0b4c99012c2049e8646b expression evaluator",
+      "oracle": "pinned native NFsim@e28dfa6d438192777a506247e460bcf43b3fe908 TFUN/local-function contract plus BNG2@49f75488eab748cf6bbec85b6924a07e9d4c1078 expression evaluator",
       "oracle_kind": "external-source",
       "selector": "tests/validation/test_parity_expressions.py",
       "reviewed_boundary": "experimental for expanded nested/local/TFUN forms until family-specific parity"
     },
     "nfsim.seed-species": {
-      "oracle": "pinned native NFsim@a0a586be736afdeca8c47318066fe3125a68b586 seed state and observable comparison",
+      "oracle": "pinned native NFsim@e28dfa6d438192777a506247e460bcf43b3fe908 seed state and observable comparison",
       "oracle_kind": "external-source",
       "selector": "tests/validation/test_reconciliation_nfsim.py",
       "reviewed_boundary": "supported only for represented seed forms with independent native evidence"
     },
     "nfsim.observables": {
-      "oracle": "pinned native NFsim@a0a586be736afdeca8c47318066fe3125a68b586 molecule/species counting modes, symmetry and stoichiometry",
+      "oracle": "pinned native NFsim@e28dfa6d438192777a506247e460bcf43b3fe908 molecule/species counting modes, symmetry and stoichiometry",
       "oracle_kind": "external-source",
       "selector": "tests/validation/test_reconciliation_nfsim.py",
       "reviewed_boundary": "supported per exact tested mode; remaining matching forms decision required"
     },
     "nfsim.reaction-rules": {
-      "oracle": "pinned native NFsim@a0a586be736afdeca8c47318066fe3125a68b586 reaction centers, rates and seeded execution matrix",
+      "oracle": "pinned native NFsim@e28dfa6d438192777a506247e460bcf43b3fe908 reaction centers, rates and seeded execution matrix",
       "oracle_kind": "external-source",
       "selector": "tests/cpp/test_nfsim_ast_adapter.cpp",
       "reviewed_boundary": "supported per individually qualified reaction/rate family"
@@ -64,13 +64,13 @@
       "reviewed_boundary": "experimental until independent analytic/native parity closes the stated limitation"
     },
     "io.sbml.structured-bng2": {
-      "oracle": "pinned BNG2@a2770c3af8d249fec2ba0b4c99012c2049e8646b source-generated structured SBML fixture plus independent downstream consumer",
+      "oracle": "pinned BNG2@49f75488eab748cf6bbec85b6924a07e9d4c1078 source-generated structured SBML fixture plus independent downstream consumer",
       "oracle_kind": "external-source",
       "selector": "tests/validation/release/cases/issue-163/contract.json",
       "reviewed_boundary": "compatibility-only for the named dialect and current refusal boundary"
     },
     "pybionetgen.api-cli-atomizer": {
-      "oracle": "pinned PyBioNetGen@cbfa145819765a9eb758bc4086576951d9a2e16b public API/CLI behavior and artifacts",
+      "oracle": "pinned PyBioNetGen@01317703770509e2b5070cb7f0a4fa2e58c95a5c public API/CLI behavior and artifacts",
       "oracle_kind": "external-source",
       "selector": "scripts/ci/check_pybionetgen_compat.py",
       "reviewed_boundary": "split by surface: modern API supported at tested contract; legacy compatibility-only; Atomizer follows SBML rows"
@@ -88,19 +88,19 @@
       "reviewed_boundary": "supported as build/linkage contract only; does not establish cross-domain identity semantics"
     },
     "expression.builtins.shared-table": {
-      "oracle": "pinned BNG2@a2770c3af8d249fec2ba0b4c99012c2049e8646b expression evaluator differential over the shared builtin table",
+      "oracle": "pinned BNG2@49f75488eab748cf6bbec85b6924a07e9d4c1078 expression evaluator differential over the shared builtin table",
       "oracle_kind": "external-source",
       "selector": "tests/validation/test_parity_expressions.py",
       "reviewed_boundary": "supported for tested builtins and meanings only; remaining names/contexts decision required"
     },
     "bngl.actions.setoption": {
-      "oracle": "pinned BNG2@a2770c3af8d249fec2ba0b4c99012c2049e8646b setOption accepted values and resulting execution semantics",
+      "oracle": "pinned BNG2@49f75488eab748cf6bbec85b6924a07e9d4c1078 setOption accepted values and resulting execution semantics",
       "oracle_kind": "external-source",
       "selector": "tests/cpp/test_model_options.cpp",
       "reviewed_boundary": "supported for exact validated option semantics; deprecated spellings pending migration window"
     },
     "bngl.observables.counting-modes": {
-      "oracle": "pinned BNG2@a2770c3af8d249fec2ba0b4c99012c2049e8646b Molecules/Species counting comparison with symmetry and disjoint-pattern fixtures",
+      "oracle": "pinned BNG2@49f75488eab748cf6bbec85b6924a07e9d4c1078 Molecules/Species counting comparison with symmetry and disjoint-pattern fixtures",
       "oracle_kind": "external-source",
       "selector": "tests/validation/test_parity_net.py",
       "reviewed_boundary": "supported only for the two exact algorithms and tested fixture surface"

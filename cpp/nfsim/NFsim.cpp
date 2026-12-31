@@ -305,11 +305,7 @@ int main(int argc, char *argv[])
 {
 
 
-	// Check if scheduler should handle the work.  This functionality is
-	// turned off for the general release code.
-	//if (!schedulerInterpreter(&argc, &argv)) return 0;
-
-	string versionNumber = "2.0.1";
+	string versionNumber = "2.0.3";
 	cout<<"starting NFsim v"+versionNumber+"..."<<endl<<endl;
 	clock_t start,finish;
 	double time;
@@ -324,6 +320,7 @@ int main(int argc, char *argv[])
 	// tell (#170)
 	int status = 0;
 	map<string,string> argMap;
+	try {
 	if(NFinput::parseArguments(argc, const_cast<const char**>(argv), argMap))
 	{
 		//First, find the arguments that we might use in any situation
@@ -514,6 +511,10 @@ int main(int argc, char *argv[])
     // If we could not successfully parse the parameters, tell the user
 	if(!parsed) {
 		cout<<"   NFsim could not identify what you wanted to do.\n   Try running NFsim with the -help flag for advice."<<endl;
+		status = 1;
+	}
+	} catch (const std::exception &e) {
+		cerr << "Error: " << e.what() << endl;
 		status = 1;
 	}
 
@@ -749,6 +750,7 @@ System *initSystemFromFlags(map<string,string> argMap, bool verbose)
 					s->registerOutputFileLocation(outputFileName);
 					s->outputAllObservableNames();
 				} else {
+					System::validateOutputName(s->getName());
 					if(s->isOutputtingBinary()) {
 						outputFileName = s->getName()+"_nf.dat";
 						s->registerOutputFileLocation(outputFileName);

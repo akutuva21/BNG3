@@ -201,7 +201,6 @@ namespace NFcore
 		   onto rc and listing them in matches.  Returns false if m does not
 		   match.  findSymCompForks() must have been called on the pattern. */
 		bool compareAll(Molecule *m, ReactantContainer *rc, vector<MappingSet*> &matches);
-
 		/* Records, for each symmetric component bonded in the pattern,
 		   whether the templates beyond it hold a map generator other than
 		   context, a tag included, so that compareAll() has to try each site

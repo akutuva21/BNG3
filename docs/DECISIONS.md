@@ -57,11 +57,11 @@ Owner: **@akutuva21**. These decisions were made by the maintainer in the Phase 
 
 | Source | Revision |
 |---|---|
-| RuleWorld/bionetgen | `a2770c3af8d249fec2ba0b4c99012c2049e8646b` |
-| RuleWorld/NFsim | `a0a586be736afdeca8c47318066fe3125a68b586` |
-| RuleWorld/PyBioNetGen | `cbfa145819765a9eb758bc4086576951d9a2e16b` |
+| RuleWorld/bionetgen | `49f75488eab748cf6bbec85b6924a07e9d4c1078` |
+| RuleWorld/NFsim | `e28dfa6d438192777a506247e460bcf43b3fe908` |
+| RuleWorld/PyBioNetGen | `01317703770509e2b5070cb7f0a4fa2e58c95a5c` |
 
-The maintainer requested the combined upstream source and oracle refresh on 2026-12-14, advancing `RuleWorld/bionetgen` (`68afd078` → `a2770c3a`, 6 commits), `RuleWorld/NFsim` (`d45b7d99` → `a0a586be`, 26 commits), and `RuleWorld/PyBioNetGen` (`28bf351a` → `cbfa1458`, 5 commits), reconciling all commits in `provenance/reconciliation/`.
+The maintainer requested the combined upstream source and oracle refresh on 2026-12-28, advancing `RuleWorld/bionetgen` (`a2770c3a` → `49f75488`, 13 commits), `RuleWorld/NFsim` (`a0a586be` → `e28dfa6d`, 26 commits), and `RuleWorld/PyBioNetGen` (`cbfa1458` → `01317703`, 7 commits), reconciling all commits in `provenance/reconciliation/`.
 
 Previously: on 2026-11-25 the NFsim pin was refreshed to `d45b7d99cf1905199911a3187edbba585fad56ba` (`v2.0.1` plus `#160`), and on 2026-12-10 the BioNetGen pin was refreshed from `740006ff3cfa0b6d5445e10367c9f2fcd0f75d67` to `68afd078d30585e5ea025a04c5f67bf0231dfbea`.
 

@@ -176,10 +176,15 @@ class BNGCLI:
             model = _cpp.parse_file(inp_run_path)
             _cpp.execute(model, inp_run_path, verbose=not self.suppress)
 
-            # Load in the result
+            # Load in the result, prioritizing the model that was just run
             from bionetgen.core.tools import BNGResult
 
-            self.result = BNGResult(self.output)
+            primary_name = (
+                self.inp_file.model_name
+                if self.is_bngmodel
+                else os.path.splitext(os.path.basename(self.inp_path))[0]
+            )
+            self.result = BNGResult(self.output, primary=primary_name)
             self.result.process_return = 0
             self.result.output = ["Ran successfully via C++ backend"]
             return
@@ -267,8 +272,13 @@ class BNGCLI:
             )
             from bionetgen.core.tools import BNGResult
 
-            # load in the result
-            self.result = BNGResult(self.output)
+            # load in the result, prioritizing the model that was just run
+            primary_name = (
+                self.inp_file.model_name
+                if self.is_bngmodel
+                else os.path.splitext(os.path.basename(self.inp_path))[0]
+            )
+            self.result = BNGResult(self.output, primary=primary_name)
             self.result.process_return = rc
             self.result.output = out
         else:

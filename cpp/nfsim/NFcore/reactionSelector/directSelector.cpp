@@ -8,6 +8,7 @@
 
 
 #include "reactionSelector.hh"
+#include <cmath>
 
 #include <cmath>
 #include <stdexcept>

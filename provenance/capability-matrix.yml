@@ -10306,7 +10306,7 @@
       "upstream": "provenance/capability-matrix.yml at audited main",
       "bng3": "provenance/capability-matrix.yml",
       "check": "release-capability[pybionetgen.api-cli-atomizer]",
-      "oracle": "pinned PyBioNetGen@cbfa145819765a9eb758bc4086576951d9a2e16b public API/CLI behavior and artifacts",
+      "oracle": "pinned PyBioNetGen@01317703770509e2b5070cb7f0a4fa2e58c95a5c public API/CLI behavior and artifacts",
       "status": "implemented",
       "issue": 137,
       "evidence": "Hosted independent-oracle receipt verified on parity run 45770119944 (208377da, PR #1058)."

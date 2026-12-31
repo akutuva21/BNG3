@@ -3,7 +3,7 @@
   "schema_version": 1,
   "source": "nfsim",
   "represented_revision": "a6f9fa945c9d6e1e122e789c952260112c93f157",
-  "cutoff_revision": "a0a586be736afdeca8c47318066fe3125a68b586",
+  "cutoff_revision": "e28dfa6d438192777a506247e460bcf43b3fe908",
   "owner": "akutuva21",
   "entries": [
     {
@@ -1266,6 +1266,291 @@
       "tests": [],
       "reviewer": "Antigravity technical reconciliation",
       "rationale": "Merge commit recording PR #191; parent commit is classified individually."
+    },
+    {
+      "source_revision": "e31bebb59b21b96c8f4ed5b4d2d89d023fa55642",
+      "capability": "Hold fixed ($) species by component states and refuse bonded/population fixed species (#186)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFinput/NFinput.cpp; cpp/nfsim/NFcore/moleculeType.cpp; cpp/nfsim/NFcore/system.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_fixed_species_component_states_and_refusals",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "BNG3 holds fixed species by exact component states and compartment (MoleculeType::addFixedSpec / System::replenishFixedSpecies) and now also refuses self-bonded and population-type fixed species at XML load in NFinput.cpp."
+    },
+    {
+      "source_revision": "d6e5cf97fb6e1b730bd254fa51b294ee9d69aeaf",
+      "capability": "Merge pull request #189 (fixed species component states)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/nfsim.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Merge commit recording PR #189; parent commit e31bebb5 is classified individually."
+    },
+    {
+      "source_revision": "0d53e8ba417437f154258e793dee713312f91738",
+      "capability": "Fix membrane-spanning species compartments and transport (#184)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFcore/molecule.cpp; cpp/nfsim/NFcore/templateMolecule.cpp; cpp/nfsim/NFinput/NFinput.cpp; cpp/nfsim/NFreactions/transformations/transformationSet.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_species_compartment_override_and_transport",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Ported Molecule::getSpeciesCompartment(), species-level Pattern/@compartment constraints in NFinput::readPatternT, and species-level ChangeCompartment transport wiring in NFinput.cpp onto BNG3's buildSurfaceTransportMap engine."
+    },
+    {
+      "source_revision": "4d6ba9f9fea2666f89b043b5d41ddefe45c83d2e",
+      "capability": "Fix Arrhenius contexts, repeated sites, ring opening, cooperativity equilibrium, and RNF updates (#183)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFinput/NFinput.cpp; cpp/nfsim/NFinput/NFinput_energy.hh; cpp/nfsim/NFinput/NFinput_energy.cpp; cpp/nfsim/NFcore/energyPattern.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_arrhenius_no_energy_patterns_and_filters",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Ported 1-hop spectator Arrhenius XML context extraction, intramolecular binding and ring-opening product-relation flags (separatesProducts/keepsProductsConnected/isIntramolecularBinding), and RNF live energy updates into BNG3's embedded NFsim."
+    },
+    {
+      "source_revision": "56f4f9dfc8dbf057e793a602023822483b099613",
+      "capability": "Arrhenius compartment volume scaling and symmetric bond-partner state guard (#188 review)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFcore/templateMolecule.cpp; cpp/nfsim/NFinput/NFinput_energy.cpp; tests/validation/nfsim_upstream_sync.py",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_arrhenius_no_energy_patterns_and_filters",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Ported symmetric partner state guards in TemplateMolecule::addBondExclusion and applyConstraintsToTemplates and preserved bimolecular Arrhenius compartment volume scaling. BNG3 additionally retains addSymmetricExpandedEnergyPattern to expand symmetric partner sites into concrete slots with exact rates."
+    },
+    {
+      "source_revision": "2799335b45b98a689054c2edad9e0d07ddde898a",
+      "capability": "Merge pull request #190 (membrane-spanning compartments and transport)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/nfsim.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Merge commit recording PR #190; parent commit 0d53e8ba is classified individually."
+    },
+    {
+      "source_revision": "ba402d67c6b38e1ed2e9c2b11c588dfcfe4a6902",
+      "capability": "Merge pull request #188 (Arrhenius contexts and RNF updates)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/nfsim.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Merge commit recording PR #188; parent commits 4d6ba9f9 and 56f4f9df are classified individually."
+    },
+    {
+      "source_revision": "97c1938c989e6c79d584728d2d9113ffc43f154c",
+      "capability": "Fix compartmental Michaelis-Menten volume scaling in NFsim and RuleMonkey mode (#192)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFreactions/reactions/reaction.cpp; cpp/nfsim/NFcore/reactionClass.cpp",
+      "tests": [
+        "tests/python/test_rulemonkey_3x_parity.py::test_rulemonkey_mm_km_zero_singularity",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "BNG3 already scales the finished Michaelis-Menten propensity by volumeConversionFactor (1/V) rather than folding 1/V into baseRate across both default NFsim and RuleMonkey (-rm) modes, verified by parity regressions."
+    },
+    {
+      "source_revision": "1414adcde44a254f6aa7ac06ef15573fc72ee3fa",
+      "capability": "Merge pull request #192 (compartmental Michaelis-Menten volume scaling)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/nfsim.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Merge commit recording PR #192; parent commit 97c1938c is classified individually."
+    },
+    {
+      "source_revision": "ef2a623f5f13b721b568d7f4ab335abd0e08df94",
+      "capability": "Adopt bug-fix-only maintenance policy documentation in upstream RuleWorld/NFsim (#193)",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/nfsim.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Repository-specific contributor/README maintenance policy redirecting new development to BNG3; no runtime change."
+    },
+    {
+      "source_revision": "277b9de7d71f712f899ea82aad16b26b331d4a6d",
+      "capability": "Refresh every molecule a local function reading a system observable sets (#195, #204)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFcore/system.cpp; cpp/nfsim/NFfunction/compositeFunction.cpp; cpp/nfsim/NFfunction/localFunction.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_local_functions_observables_and_totalrate",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Embedded NFsim refreshes local functions reading changing system observables across all affected complexes/molecules, verified by upstream issue195 XML regression."
+    },
+    {
+      "source_revision": "318af3bc70b45fd75843aa61005835afc159261e",
+      "capability": "Map two molecules of a disconnected reactant pattern to two distinct molecules (#194, #203)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFcore/templateMolecule.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_local_functions_observables_and_totalrate",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Embedded NFsim enforces injective distinct-molecule matching for disconnected reactant patterns, verified by upstream issue194 XML regression."
+    },
+    {
+      "source_revision": "a3dd28a9cb9ff1488d13ec61e9066149e7b04c74",
+      "capability": "Keep Arrhenius reactant filters and {MatchOnce} on expanded reactions (#196, #205)",
+      "classification": "incorporated-identically",
+      "bng3_reference": "cpp/nfsim/NFinput/NFinput.cpp; cpp/nfsim/NFreactions/transformations/transformationSet.hh; cpp/nfsim/NFreactions/transformations/transformationSet.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_arrhenius_no_energy_patterns_and_filters",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Ported TransformationSet::copyReactantFiltersFrom() and reactant-index remapping for expanded Arrhenius binding/state-change reactions along with {MatchOnce} forwarding and fail-closed diagnostics."
+    },
+    {
+      "source_revision": "c728449b91e0e20ec33f9a8cdff77a5aa4d52c26",
+      "capability": "Count every match of equivalent sites for Species count conditions (#198, #206)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFcore/observable.hh; cpp/nfsim/NFcore/observable.cpp; cpp/nfsim/NFinput/NFinput.cpp; cpp/nfsim/NFinput/NFinput_fromAst.cpp; cpp/nfsim/NFinput/NFinput_fromCompiled.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_local_functions_observables_and_totalrate",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Expanded equivalent-site permutations for quantified Species observables with shared termGroupIds across XML, AST, and compiled NFsim paths and removed the shadowed SpeciesObservable::termGroupIds member."
+    },
+    {
+      "source_revision": "6abac1393abf298d300da51269692960b6899520",
+      "capability": "Run Arrhenius rate laws in models without energy patterns (#202, #207)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFinput/NFinput.cpp; cpp/nfsim/NFinput/NFinput_energy.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_arrhenius_no_energy_patterns_and_filters",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "BNG3 embedded NFsim runs Arrhenius rules with dG = 0 (k = exp(-Ea0)) when no energy patterns are declared, verified on both direct BNGL and XML paths."
+    },
+    {
+      "source_revision": "73aa7f6d7e787751fc361651c93263680f5f94bc",
+      "capability": "Move one copy at a time when transporting a population molecule (#201, #208)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFreactions/transformations/transformation.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_population_transport_moves_one_copy",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Updated applyPopulationCompartmentMove in transformation.cpp so moving a population molecule decrements the source copy, increments/creates the destination population copy, and refreshes both molecule-level and complex/species-level observables."
+    },
+    {
+      "source_revision": "89d9e5e47ecdcc2f0c280a3093ba775e3d1f9cee",
+      "capability": "Count every injective embedding for disconnected Molecules observables (#197, #209)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFcore/observable.cpp; cpp/nfsim/NFcore/templateMolecule.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_local_functions_observables_and_totalrate",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Embedded NFsim counts every injective embedding for disconnected Molecules observables while preserving {MatchOnce} semantics, verified by upstream issue197 XML regression."
+    },
+    {
+      "source_revision": "5b707ec9c4b4ab58cc5e8a7cad708a087c969010",
+      "capability": "Resolve nested CompositeFunction calls and identifier boundaries (#200, #210)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFfunction/compositeFunction.cpp; cpp/nfsim/NFfunction/NFfunction.hh",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_local_functions_observables_and_totalrate",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Embedded NFsim resolves nested CompositeFunction calls and identifier-prefix boundaries cleanly, verified by upstream issue200 XML regression."
+    },
+    {
+      "source_revision": "c071435106aed3c7a1b682980d1f9703245ecadf",
+      "capability": "Sample valid matches for TotalRate rules without null-event thinning (#199, #211)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFcore/reactionClass.cpp; cpp/nfsim/NFreactions/reactions/reaction.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_local_functions_observables_and_totalrate",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Embedded NFsim samples valid matches for TotalRate rules without null-event thinning, verified by direct BNGL and upstream issue199 XML regressions."
+    },
+    {
+      "source_revision": "d28f945b88dd7f9b5c870026b27517c5a4cf92e5",
+      "capability": "Prepare NFsim v2.0.2 release metadata",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/nfsim.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Upstream NFsim v2.0.2 release bump/changelog only."
+    },
+    {
+      "source_revision": "517683158a0c1f4b4ead6526e98a6caa3ae05813",
+      "capability": "Merge pull request #212 for NFsim v2.0.2 release",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/nfsim.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Merge commit recording PR #212; parent commits are classified individually."
+    },
+    {
+      "source_revision": "e5c714dfabb605b38353cae314b0fc4bf71083c2",
+      "capability": "Avoid walking complexes in getSpeciesCompartment() without 2-D surfaces (#214)",
+      "classification": "incorporated-identically",
+      "bng3_reference": "cpp/nfsim/NFcore/NFcore.hh; cpp/nfsim/NFcore/system.cpp; cpp/nfsim/NFcore/molecule.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_species_compartment_override_and_transport",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Ported System::hasSurfaceCompartment() fast path into Molecule::getSpeciesCompartment() so complexes are not traversed when the model has no 2D surface compartments."
+    },
+    {
+      "source_revision": "82eeaa2db84c2b229859a2f1014af1c8fb9260ba",
+      "capability": "Fix 20 BioNetGen conformance, error-handling, and performance faults (#216 / #215)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFcore/NFcore.hh; cpp/nfsim/NFcore/system.cpp; cpp/nfsim/NFcore/systemSnapshot.cpp; cpp/nfsim/NFcore/observable.cpp; cpp/nfsim/NFcore/reactionClass.cpp; cpp/nfsim/NFcore/reactionSelector/directSelector.cpp; cpp/nfsim/NFfunction/compositeFunction.cpp; cpp/nfsim/NFfunction/localFunction.cpp; cpp/nfsim/NFinput/NFinput.cpp; cpp/nfsim/NFinput/NFinput_energy.cpp; cpp/nfsim/NFreactions/reactions/DORreaction.cpp; cpp/nfsim/NFreactions/reactions/reaction.cpp; cpp/nfsim/NFreactions/reactantLists/reactantTree.cpp; cpp/nfsim/NFsim.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_conformance_216_and_phase_order_218",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Ported all 20 conformance, error-handling, and performance fixes from #216 (call-cycle refusal, tagged non-local rate refusal, settled negative local rate refusal, non-finite propensity detection, dynamic post-transform include/exclude_products XML wiring, unseeded population zero init and snapshot persistence, deferred output-name validation, sitesThatCanBind Arrhenius spectator checks, non-adjacent compartment bond rejection, pure-context complex tracking, and ReactantTree re-summation), verified by upstream check_issue215.py."
+    },
+    {
+      "source_revision": "0ead5b9e1973f6d65558f1e988abfda9a60d931a",
+      "capability": "Prepare NFsim v2.0.3 release metadata",
+      "classification": "not-applicable",
+      "bng3_reference": "cpp/nfsim/NFsim.cpp; provenance/reconciliation/nfsim.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Upstream NFsim v2.0.3 version bump/changelog; embedded NFsim version string updated to 2.0.3."
+    },
+    {
+      "source_revision": "2c246795516d721280819240ecf21265498aff3e",
+      "capability": "Merge pull request #217 for NFsim v2.0.3 release",
+      "classification": "not-applicable",
+      "bng3_reference": "provenance/reconciliation/nfsim.yml",
+      "tests": [],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Merge commit recording PR #217; parent commits are classified individually."
+    },
+    {
+      "source_revision": "e28dfa6d438192777a506247e460bcf43b3fe908",
+      "capability": "Order unbindings and deletions before bindings in TransformationSet::transform (#218, #219)",
+      "classification": "incorporated-equivalently",
+      "bng3_reference": "cpp/nfsim/NFreactions/transformations/transformationSet.hh; cpp/nfsim/NFreactions/transformations/transformationSet.cpp",
+      "tests": [
+        "tests/python/test_upstream_sync_2026_12_28.py::test_nfsim_conformance_216_and_phase_order_218",
+        "tests/validation/nfsim_upstream_sync.py::test_upstream_xml_regressions"
+      ],
+      "reviewer": "Antigravity technical reconciliation",
+      "rationale": "Ported phase-ordered ScheduledTransform execution (collect deletions -> unbindings/states -> apply deletions -> compartment moves -> bindings) in both TransformationSet::transform and checkProductFilters while preserving BNG3's species-level surface transport ordering."
     }
   ]
 }

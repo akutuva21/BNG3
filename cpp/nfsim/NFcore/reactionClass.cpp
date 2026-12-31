@@ -1406,62 +1406,116 @@ string ReactionClass::fire(double random_A_number, bool track) {
 		productComponentSizesValid &&
 		productComponentMoleculeCount == products.size();
 
-	// No Type-II local function depends on these products: avoid traversing
-	// connected components solely to execute an empty update loop.
-	if (!typeII_products.empty() && system->isUsingComplex()) {
-		// this is the easy way: update all typeI molecules on each complex
-		for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
-			MoleculeType * mt = *typeII_iter;
-			for (int i=0; i < mt->getNumOfTypeIIFunctions(); i++) {
-				for ( complexIter = productComplexes.begin(); complexIter != productComplexes.end(); ++complexIter )
-					mt->getTypeIILocalFunction(i)->evaluateOn( *complexIter );
-			}
+	// A firing that joins or splits complexes, or adds or removes a molecule,
+	// changes what a complex-scoped local function counts in each product
+	// complex, though no molecule the function counts need be among the
+	// products the traversal limit reached. Refresh every such function on
+	// the product complexes, skipping complexes that hold no carrier molecule.
+	const unsigned int nTypeIIFromProducts = typeII_products.size();
+	if (transformationSet->canChangeComplexMembership()) {
+		const vector<MoleculeType *> &complexScoped =
+				system->getComplexScopedTypeIIMoleculeTypes();
+		for (vector<MoleculeType *>::const_iterator it = complexScoped.begin();
+				it != complexScoped.end(); ++it) {
+			if (std::find(typeII_products.begin(), typeII_products.end(), *it)
+					== typeII_products.end())
+				typeII_products.push_back(*it);
 		}
 	}
-	else if (!typeII_products.empty()) {
-		// this is the hard way: find a representative molecule from each connected set
-		//  and evaluate TypeII functions on that representative.
-		if (canReuseProductComponents) {
-			list<Molecule*>::iterator componentMolecule = products.begin();
-			for (vector<unsigned int>::iterator componentSize = productComponentSizes.begin();
-					componentSize != productComponentSizes.end(); ++componentSize) {
-				list<Molecule*> connectedMols;
-				Molecule *mol = *componentMolecule;
-				for (unsigned int i = 0; i < *componentSize; ++i) {
-					connectedMols.push_back(*componentMolecule);
-					++componentMolecule;
-				}
-				for (typeII_iter = typeII_products.begin();
-						typeII_iter != typeII_products.end(); ++typeII_iter) {
-					MoleculeType *mt = *typeII_iter;
-					for (int i = 0; i < mt->getNumOfTypeIIFunctions(); ++i)
-						mt->getTypeIILocalFunction(i)->evaluateOn(
-								mol, connectedMols);
+	const bool refreshesComplexScoped = typeII_products.size() > nTypeIIFromProducts;
+
+	// No Type-II local function depends on these products: avoid traversing
+	// connected components solely to execute an empty update loop.
+	if (!typeII_products.empty()) {
+		// for each typeII product molecule, update all dependent local functions
+		if (system->isUsingComplex()) {
+			// this is the easy way: update all typeI molecules on each complex
+			if (refreshesComplexScoped) {
+				productComplexHoldsCarrier.resize(productComplexes.size());
+				unsigned int cIdx = 0;
+				for (complexIter = productComplexes.begin(); complexIter != productComplexes.end(); ++complexIter, ++cIdx)
+					productComplexHoldsCarrier[cIdx] = system->holdsComplexScopedFunctionCarrier(
+							(*complexIter)->complexMembers);
+			}
+			unsigned int typeIIIdx = 0;
+			for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter, ++typeIIIdx ) {
+				MoleculeType * mt = *typeII_iter;
+				const bool addedForMembership = typeIIIdx >= nTypeIIFromProducts;
+				for (int i=0; i < mt->getNumOfTypeIIFunctions(); i++) {
+					unsigned int cIdx = 0;
+					for ( complexIter = productComplexes.begin(); complexIter != productComplexes.end(); ++complexIter, ++cIdx ) {
+						if (addedForMembership && !productComplexHoldsCarrier[cIdx])
+							continue;
+						mt->getTypeIILocalFunction(i)->evaluateOn( *complexIter );
+					}
 				}
 			}
 		}
 		else {
-			std::unordered_set<Molecule*> allMols;
-			Molecule * mol;
-			for ( molIter = products.begin(); molIter != products.end(); molIter++ ) {
-				mol = *molIter;
-				bool isNewComponent = allMols.insert(mol).second;
-				system->recordProfileLocalFunctionComponentCandidate(!isNewComponent);
-				if ( isNewComponent ) {
-					// remember everything connected to this molecule so we don't
-					// evaluate this connected set multiple times.
+			if (canReuseProductComponents) {
+				list<Molecule*>::iterator componentMolecule = products.begin();
+				for (vector<unsigned int>::iterator componentSize = productComponentSizes.begin();
+						componentSize != productComponentSizes.end(); ++componentSize) {
 					list<Molecule*> connectedMols;
-					ProfileConnectivityScope profileConnectivityScope(
-							system, PROFILE_CONNECTIVITY_LOCAL_FUNCTION);
-					mol->traverseBondedNeighborhood( connectedMols, ReactionClass::NO_LIMIT );
-					for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
-						allMols.insert(*cm);
-
-					// evaluate typeII local functions on this connected set
-					for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
+					Molecule *mol = *componentMolecule;
+					for (unsigned int i = 0; i < *componentSize; ++i) {
+						connectedMols.push_back(*componentMolecule);
+						++componentMolecule;
+					}
+					const bool holdsCarrier = refreshesComplexScoped &&
+							system->holdsComplexScopedFunctionCarrier(connectedMols);
+					unsigned int typeIIIdx = 0;
+					for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter, ++typeIIIdx ) {
 						MoleculeType * mt = *typeII_iter;
-						for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++)
-							mt->getTypeIILocalFunction(i)->evaluateOn( mol, LocalFunction::SPECIES );
+						if (typeIIIdx >= nTypeIIFromProducts && !holdsCarrier)
+							continue;
+						for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++) {
+							LocalFunction * lf = mt->getTypeIILocalFunction(i);
+							if ( lf->getEvaluateComplexScope() ) {
+								lf->evaluateOn( mol, connectedMols );
+							} else {
+								for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
+									lf->evaluateOn( *cm, LocalFunction::MOLECULE );
+							}
+						}
+					}
+				}
+			}
+			else {
+				std::unordered_set<Molecule*> allMols;
+				Molecule * mol;
+				for ( molIter = products.begin(); molIter != products.end(); molIter++ ) {
+					mol = *molIter;
+					bool isNewComponent = allMols.insert(mol).second;
+					system->recordProfileLocalFunctionComponentCandidate(!isNewComponent);
+					if ( isNewComponent ) {
+						// remember everything connected to this molecule so we don't
+						// evaluate this connected set multiple times.
+						list<Molecule*> connectedMols;
+						ProfileConnectivityScope profileConnectivityScope(
+								system, PROFILE_CONNECTIVITY_LOCAL_FUNCTION);
+						mol->traverseBondedNeighborhood( connectedMols, ReactionClass::NO_LIMIT );
+						for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
+							allMols.insert(*cm);
+
+						// evaluate typeII local functions on this connected set
+						const bool holdsCarrier = refreshesComplexScoped &&
+								system->holdsComplexScopedFunctionCarrier(connectedMols);
+						unsigned int typeIIIdx = 0;
+						for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter, ++typeIIIdx ) {
+							MoleculeType * mt = *typeII_iter;
+							if (typeIIIdx >= nTypeIIFromProducts && !holdsCarrier)
+								continue;
+							for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++) {
+								LocalFunction * lf = mt->getTypeIILocalFunction(i);
+								if ( lf->getEvaluateComplexScope() ) {
+									lf->evaluateOn( mol, connectedMols );
+								} else {
+									for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
+										lf->evaluateOn( *cm, LocalFunction::MOLECULE );
+								}
+							}
+						}
 					}
 				}
 			}
