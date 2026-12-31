@@ -6446,24 +6446,30 @@ std::any BNGAstVisitor::visitReaction_rule_def(BNGParser::Reaction_rule_defConte
     std::vector<ast::Expression> rates;
     std::vector<std::string> modifiers;
 
-    for (auto* intToken : ctx->reactant_patterns()->INT()) {
+    auto* reactantPatternsCtx = ctx->reactant_patterns();
+    auto* productPatternsCtx = ctx->product_patterns();
+    for (auto* intToken : reactantPatternsCtx->INT()) {
         if (intToken != nullptr && intToken->getText() != "0") {
             throw std::runtime_error(
                 "Invalid integer '" + intToken->getText() +
                 "' in reaction rule reactants: only '0' is allowed as the null species");
         }
     }
-    for (auto* intToken : ctx->product_patterns()->INT()) {
+    for (auto* intToken : productPatternsCtx->INT()) {
         if (intToken != nullptr && intToken->getText() != "0") {
             throw std::runtime_error(
                 "Invalid integer '" + intToken->getText() +
                 "' in reaction rule products: only '0' is allowed as the null species");
         }
     }
-    for (auto* species : ctx->reactant_patterns()->species_def()) {
+    const auto reactantSpeciesDefs = reactantPatternsCtx->species_def();
+    const auto productSpeciesDefs = productPatternsCtx->species_def();
+    reactants.reserve(reactantSpeciesDefs.size());
+    for (auto* species : reactantSpeciesDefs) {
         reactants.push_back(stripKeywordIdentPrefix(species->getText()));
     }
-    for (auto* species : ctx->product_patterns()->species_def()) {
+    products.reserve(productSpeciesDefs.size());
+    for (auto* species : productSpeciesDefs) {
         products.push_back(stripKeywordIdentPrefix(species->getText()));
     }
     for (auto* rateExpr : ctx->rate_law()->rate_law_expr()) {
@@ -6471,7 +6477,8 @@ std::any BNGAstVisitor::visitReaction_rule_def(BNGParser::Reaction_rule_defConte
         // Drill down to the primary_expr which contains function_call, observable_ref, literal, etc.
         rates.push_back(buildRateLawExpression(rateExpr));
     }
-    for (auto* modifier : ctx->rule_modifiers()) {
+    const auto ruleModifiers = ctx->rule_modifiers();
+    for (auto* modifier : ruleModifiers) {
         // Delay metadata has dedicated fields; keeping it in the generic
         // modifier list makes filter parsing treat expressions such as
         // `sqrt(tau)+1` as malformed reaction filters.
@@ -6495,7 +6502,7 @@ std::any BNGAstVisitor::visitReaction_rule_def(BNGParser::Reaction_rule_defConte
     std::optional<ast::Expression> delayExpression;
     bool nonConsuming = false;
     bool sawNonConsuming = false;
-    for (auto* modifier : ctx->rule_modifiers()) {
+    for (auto* modifier : ruleModifiers) {
         if (modifier->DELAY() != nullptr) {
             if (delayExpression) throw std::runtime_error("A reaction rule may have only one delay modifier");
             delayExpression = buildExpression(modifier->expression());
@@ -6514,40 +6521,49 @@ std::any BNGAstVisitor::visitReaction_rule_def(BNGParser::Reaction_rule_defConte
     }
 
     // Check if any molecule in reactant/product patterns has a scope prefix (%x::)
+    const auto speciesHasScopePrefix = [](BNGParser::Species_defContext* speciesDef) -> bool {
+        if (speciesDef == nullptr) return false;
+        for (auto* child : speciesDef->children) {
+            if (child == nullptr || child->getTreeType() != antlr4::tree::ParseTreeType::RULE) continue;
+            auto* ruleChild = static_cast<antlr4::ParserRuleContext*>(child);
+            if (ruleChild->getRuleIndex() != BNGParser::RuleMolecule_pattern) continue;
+            for (auto* mChild : ruleChild->children) {
+                if (mChild != nullptr && mChild->getTreeType() == antlr4::tree::ParseTreeType::RULE &&
+                    static_cast<antlr4::ParserRuleContext*>(mChild)->getRuleIndex() == BNGParser::RuleScope_prefix) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
     bool hasScopePrefix = false;
-    for (auto* speciesDef : ctx->reactant_patterns()->species_def()) {
-        for (auto* molPat : speciesDef->molecule_pattern()) {
-            if (molPat->scope_prefix() != nullptr) {
+    for (auto* speciesDef : reactantSpeciesDefs) {
+        if (speciesHasScopePrefix(speciesDef)) {
+            hasScopePrefix = true;
+            break;
+        }
+    }
+    if (!hasScopePrefix) {
+        for (auto* speciesDef : productSpeciesDefs) {
+            if (speciesHasScopePrefix(speciesDef)) {
                 hasScopePrefix = true;
                 break;
             }
-        }
-        if (hasScopePrefix) break;
-    }
-    if (!hasScopePrefix) {
-        for (auto* speciesDef : ctx->product_patterns()->species_def()) {
-            for (auto* molPat : speciesDef->molecule_pattern()) {
-                if (molPat->scope_prefix() != nullptr) {
-                    hasScopePrefix = true;
-                    break;
-                }
-            }
-            if (hasScopePrefix) break;
         }
     }
 
     const std::size_t ruleIndex = currentModel_->getReactionRules().size();
     std::vector<ast::SpeciesGraph> reactantPatterns;
-    reactantPatterns.reserve(ctx->reactant_patterns()->species_def().size());
-    for (auto* species : ctx->reactant_patterns()->species_def()) {
+    reactantPatterns.reserve(reactantSpeciesDefs.size());
+    for (auto* species : reactantSpeciesDefs) {
         auto sg = ast::SpeciesGraph(buildPatternGraph(species, *currentModel_, false));
         sg.setCompartment(extractSpeciesCompartment(species));
         sg.setCompartmentIsPrefix(isSpeciesCompartmentPrefix(species));
         reactantPatterns.emplace_back(std::move(sg));
     }
     std::vector<ast::SpeciesGraph> productPatterns;
-    productPatterns.reserve(ctx->product_patterns()->species_def().size());
-    for (auto* species : ctx->product_patterns()->species_def()) {
+    productPatterns.reserve(productSpeciesDefs.size());
+    for (auto* species : productSpeciesDefs) {
         auto sg = ast::SpeciesGraph(buildPatternGraph(species, *currentModel_, false));
         sg.setCompartment(extractSpeciesCompartment(species));
         sg.setCompartmentIsPrefix(isSpeciesCompartmentPrefix(species));

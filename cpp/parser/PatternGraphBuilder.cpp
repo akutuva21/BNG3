@@ -15,6 +15,33 @@ namespace {
 
 constexpr std::string_view kKeywordIdentPrefix = "__bng3_kw_";
 
+template <std::size_t RuleIndex, typename CtxT>
+inline CtxT* findFirstRuleChild(antlr4::ParserRuleContext* parent) noexcept {
+    if (parent == nullptr) return nullptr;
+    for (auto* child : parent->children) {
+        if (child != nullptr && child->getTreeType() == antlr4::tree::ParseTreeType::RULE) {
+            auto* ruleChild = static_cast<antlr4::ParserRuleContext*>(child);
+            if (ruleChild->getRuleIndex() == RuleIndex) {
+                return static_cast<CtxT*>(ruleChild);
+            }
+        }
+    }
+    return nullptr;
+}
+
+template <std::size_t RuleIndex, typename CtxT, typename Fn>
+inline void forEachRuleChild(antlr4::ParserRuleContext* parent, Fn&& fn) {
+    if (parent == nullptr) return;
+    for (auto* child : parent->children) {
+        if (child != nullptr && child->getTreeType() == antlr4::tree::ParseTreeType::RULE) {
+            auto* ruleChild = static_cast<antlr4::ParserRuleContext*>(child);
+            if (ruleChild->getRuleIndex() == RuleIndex) {
+                fn(static_cast<CtxT*>(ruleChild));
+            }
+        }
+    }
+}
+
 std::string unmangleKeywordIdent(std::string name) {
     if (name.rfind(kKeywordIdentPrefix, 0) == 0) {
         return name.substr(kKeywordIdentPrefix.size());
@@ -23,26 +50,26 @@ std::string unmangleKeywordIdent(std::string name) {
 }
 
 std::string moleculePatternName(BNGParser::Molecule_patternContext* ctx) {
-    if (ctx->STRING() != nullptr) {
-        return unmangleKeywordIdent(ctx->STRING()->getText());
+    if (auto* strTok = ctx->STRING(); strTok != nullptr) {
+        return unmangleKeywordIdent(strTok->getText());
     }
-    if (ctx->keyword_as_mol_name() != nullptr) {
-        return unmangleKeywordIdent(ctx->keyword_as_mol_name()->getText());
+    if (auto* kw = ctx->keyword_as_mol_name(); kw != nullptr) {
+        return unmangleKeywordIdent(kw->getText());
     }
     return unmangleKeywordIdent(ctx->getText());
 }
 
 std::string componentPatternName(BNGParser::Component_patternContext* ctx) {
-    if (ctx->STRING() != nullptr) {
-        return unmangleKeywordIdent(ctx->STRING()->getText());
+    if (auto* strTok = ctx->STRING(); strTok != nullptr) {
+        return unmangleKeywordIdent(strTok->getText());
     }
-    if (ctx->INT() != nullptr) {
-        return ctx->INT()->getText();
+    if (auto* intTok = ctx->INT(); intTok != nullptr) {
+        return intTok->getText();
     }
     return unmangleKeywordIdent(ctx->keyword_as_component_name()->getText());
 }
 
-const bng::ast::MoleculeType* findMoleculeType(const bng::ast::Model& model, const std::string& name) {
+const bng::ast::MoleculeType* findMoleculeType(const bng::ast::Model& model, std::string_view name) {
     for (const auto& moleculeType : model.getMoleculeTypes()) {
         if (moleculeType.getName() == name) {
             return &moleculeType;
@@ -51,7 +78,7 @@ const bng::ast::MoleculeType* findMoleculeType(const bng::ast::Model& model, con
     return nullptr;
 }
 
-const bng::ast::ComponentType* findComponentType(const bng::ast::MoleculeType& moleculeType, const std::string& componentName) {
+const bng::ast::ComponentType* findComponentType(const bng::ast::MoleculeType& moleculeType, std::string_view componentName) {
     for (const auto& componentType : moleculeType.getComponents()) {
         if (componentType.name == componentName) {
             return &componentType;
@@ -111,28 +138,62 @@ BNGcore::PatternGraph buildPatternGraph(
     std::unordered_map<std::string, BNGcore::Node*> bondNodesById;
     std::vector<std::string> bondIdOrder;
 
-    // Collect per-molecule compartments from the species_def level. These are
-    // sparse direct children: molecules without suffix compartments do not
-    // contribute a placeholder, so their vector position is not the molecule
-    // index.
-    const auto& speciesMolComps = ctx->molecule_compartment();
-    const auto& moleculePatterns = ctx->molecule_pattern();
+    // Collect direct molecule_pattern and sparse molecule_compartment children
+    // in a single pass by rule index (avoids ANTLR getRuleContexts dynamic_cast).
+    std::vector<BNGParser::Molecule_patternContext*> moleculePatterns;
+    std::vector<BNGParser::Molecule_compartmentContext*> speciesMolComps;
+    moleculePatterns.reserve(ctx->children.size());
+    for (auto* child : ctx->children) {
+        if (child == nullptr || child->getTreeType() != antlr4::tree::ParseTreeType::RULE) continue;
+        auto* ruleChild = static_cast<antlr4::ParserRuleContext*>(child);
+        const auto ruleIdx = ruleChild->getRuleIndex();
+        if (ruleIdx == BNGParser::RuleMolecule_pattern) {
+            moleculePatterns.push_back(static_cast<BNGParser::Molecule_patternContext*>(ruleChild));
+        } else if (ruleIdx == BNGParser::RuleMolecule_compartment) {
+            speciesMolComps.push_back(static_cast<BNGParser::Molecule_compartmentContext*>(ruleChild));
+        }
+    }
 
     for (std::size_t mi = 0; mi < moleculePatterns.size(); ++mi) {
         auto* moleculePattern = moleculePatterns[mi];
         const auto& moleculeType = ensureInferredMoleculeType(moleculePattern, model);
-        const bool hasMolBondWildcard = (moleculePattern->pattern_bond_wildcard() != nullptr);
+
+        BNGParser::Pattern_bond_wildcardContext* molBondWildcard = nullptr;
+        BNGParser::Molecule_compartmentContext* innerMolComp = nullptr;
+        BNGParser::Molecule_tagContext* firstMolTag = nullptr;
+        BNGParser::Component_pattern_listContext* componentList = nullptr;
+        for (auto* mChild : moleculePattern->children) {
+            if (mChild == nullptr || mChild->getTreeType() != antlr4::tree::ParseTreeType::RULE) continue;
+            auto* ruleChild = static_cast<antlr4::ParserRuleContext*>(mChild);
+            switch (ruleChild->getRuleIndex()) {
+                case BNGParser::RulePattern_bond_wildcard:
+                    if (!molBondWildcard) molBondWildcard = static_cast<BNGParser::Pattern_bond_wildcardContext*>(ruleChild);
+                    break;
+                case BNGParser::RuleMolecule_compartment:
+                    if (!innerMolComp) innerMolComp = static_cast<BNGParser::Molecule_compartmentContext*>(ruleChild);
+                    break;
+                case BNGParser::RuleMolecule_tag:
+                    if (!firstMolTag) firstMolTag = static_cast<BNGParser::Molecule_tagContext*>(ruleChild);
+                    break;
+                case BNGParser::RuleComponent_pattern_list:
+                    if (!componentList) componentList = static_cast<BNGParser::Component_pattern_listContext*>(ruleChild);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        const bool hasMolBondWildcard = (molBondWildcard != nullptr);
         if (hasMolBondWildcard && validateExplicitBondDegree) {
             throw std::runtime_error(
                 "Molecule-level bond wildcard '" +
-                moleculePattern->pattern_bond_wildcard()->getText() +
+                molBondWildcard->getText() +
                 "' is not allowed on concrete seed species molecule '" +
                 moleculeType.getName() + "'");
         }
         BNGcore::Node moleculeNodeValue(model.getGraphTypeRegistry().ensureMoleculeType(moleculeType));
         auto* moleculeNode = graph.add_node(moleculeNodeValue);
-        if (hasMolBondWildcard &&
-            moleculePattern->pattern_bond_wildcard()->PLUS() != nullptr) {
+        if (hasMolBondWildcard && molBondWildcard->PLUS() != nullptr) {
             moleculeNode->set_requires_any_bond(true);
         }
 
@@ -144,10 +205,10 @@ BNGcore::PatternGraph buildPatternGraph(
         // extractSpeciesCompartment() and species-level compartment filtering
         // in the group/observable matching code.
         std::string molComp;
-        if (moleculePattern->molecule_compartment() != nullptr) {
+        if (innerMolComp != nullptr) {
             // Compartment inside molecule_pattern (e.g., A@CYT(...))
-            molComp = unmangleKeywordIdent(moleculePattern->molecule_compartment()->STRING()->getText());
-        } else {
+            molComp = unmangleKeywordIdent(innerMolComp->STRING()->getText());
+        } else if (!speciesMolComps.empty()) {
             // Compartment at species_def level after this molecule (e.g., A(...)@CYT)
             const auto moleculeEnd = moleculePattern->getStop()->getTokenIndex();
             const auto nextMoleculeStart = mi + 1 < moleculePatterns.size()
@@ -173,21 +234,19 @@ BNGcore::PatternGraph buildPatternGraph(
         // Extract molecule-level correspondence tag (e.g., A(x)%1 or A%1(x)).
         // Leading %x: / %x:: scope prefixes belong to species-level local function
         // scopes and must not be duplicated onto molecule nodes.
-        if (!moleculePattern->molecule_tag().empty()) {
-            auto* tagCtx = moleculePattern->molecule_tag().front();
-            if (tagCtx != nullptr) {
-                std::string tag = tagCtx->getText();
-                if (!tag.empty() && tag[0] == '%') {
-                    tag = tag.substr(1);
-                }
-                if (!tag.empty()) {
-                    moleculeNode->set_label_tag(unmangleKeywordIdent(tag));
-                }
+        if (firstMolTag != nullptr) {
+            std::string tag = firstMolTag->getText();
+            if (!tag.empty() && tag[0] == '%') {
+                tag = tag.substr(1);
+            }
+            if (!tag.empty()) {
+                moleculeNode->set_label_tag(unmangleKeywordIdent(tag));
             }
         }
 
-        if (auto* componentList = moleculePattern->component_pattern_list()) {
-            for (auto* componentPattern : componentList->component_pattern()) {
+        if (componentList != nullptr) {
+            forEachRuleChild<BNGParser::RuleComponent_pattern, BNGParser::Component_patternContext>(
+                componentList, [&](BNGParser::Component_patternContext* componentPattern) {
                 const auto componentName = componentPatternName(componentPattern);
                 const auto* componentType = findComponentType(moleculeType, componentName);
                 if (componentType == nullptr) {
@@ -200,11 +259,65 @@ BNGcore::PatternGraph buildPatternGraph(
                 auto* componentNode = graph.add_node(componentNodeValue);
                 graph.add_edge(moleculeNode, componentNode);
 
+                BNGParser::State_valueContext* firstStateVal = nullptr;
+                BNGParser::Component_labelContext* firstCompLabel = nullptr;
+                bool handledBond = false;
+                for (auto* cChild : componentPattern->children) {
+                    if (cChild == nullptr || cChild->getTreeType() != antlr4::tree::ParseTreeType::RULE) continue;
+                    auto* ruleChild = static_cast<antlr4::ParserRuleContext*>(cChild);
+                    switch (ruleChild->getRuleIndex()) {
+                        case BNGParser::RuleState_value:
+                            if (!firstStateVal) firstStateVal = static_cast<BNGParser::State_valueContext*>(ruleChild);
+                            break;
+                        case BNGParser::RuleComponent_label:
+                            if (!firstCompLabel) firstCompLabel = static_cast<BNGParser::Component_labelContext*>(ruleChild);
+                            break;
+                        case BNGParser::RuleBond_spec: {
+                            auto* bondSpec = static_cast<BNGParser::Bond_specContext*>(ruleChild);
+                            if (auto* bondIdCtx = findFirstRuleChild<BNGParser::RuleBond_id, BNGParser::Bond_idContext>(bondSpec);
+                                bondIdCtx != nullptr) {
+                                const auto bondId = unmangleKeywordIdent(bondIdCtx->getText());
+                                auto* bondNode = bondNodesById[bondId];
+                                if (bondNode == nullptr) {
+                                    BNGcore::Node bondNodeValue(BNGcore::BOND_NODE_TYPE);
+                                    bondNode = graph.add_node(bondNodeValue);
+                                    bondNode->set_state(BNGcore::BOUND_STATE);
+                                    bondNodesById[bondId] = bondNode;
+                                    bondIdOrder.push_back(bondId);
+                                }
+                                graph.add_edge(componentNode, bondNode);
+                                handledBond = true;
+                            } else if (bondSpec->PLUS() != nullptr) {
+                                BNGcore::Node bondNodeValue(BNGcore::BOND_NODE_TYPE);
+                                auto* bondNode = graph.add_node(bondNodeValue);
+                                bondNode->set_state(BNGcore::BOUND_STATE);
+                                graph.add_edge(componentNode, bondNode);
+                                handledBond = true;
+                            } else if (bondSpec->QMARK() != nullptr) {
+                                BNGcore::Node bondNodeValue(BNGcore::BOND_NODE_TYPE);
+                                auto* bondNode = graph.add_node(bondNodeValue);
+                                BNGcore::BondState wildcardState(BNGcore::BOND_STATE_TYPE, BNGcore::WILDCARD_STRING);
+                                bondNode->set_state(wildcardState);
+                                graph.add_edge(componentNode, bondNode);
+                                handledBond = true;
+                            } else if (bondSpec->DOT() != nullptr) {
+                                BNGcore::Node bondNodeValue(BNGcore::BOND_NODE_TYPE);
+                                auto* bondNode = graph.add_node(bondNodeValue);
+                                bondNode->set_state(BNGcore::UNBOUND_STATE);
+                                graph.add_edge(componentNode, bondNode);
+                                handledBond = true;
+                            }
+                            break;
+                        }
+                        default:
+                            break;
+                    }
+                }
+
                 const auto& runtimeStateType = componentNode->get_type().get_state_type();
                 if (const auto* labelStateType = runtimeStateType.asLabelStateType()) {
-                    if (!componentPattern->state_value().empty()) {
-                        const std::string stateText =
-                            unmangleKeywordIdent(componentPattern->state_value().front()->getText());
+                    if (firstStateVal != nullptr) {
+                        const std::string stateText = unmangleKeywordIdent(firstStateVal->getText());
                         BNGcore::LabelState state(*labelStateType, stateText);
                         componentNode->set_state(state);
                         if (stateText == "?") {
@@ -215,42 +328,6 @@ BNGcore::PatternGraph buildPatternGraph(
                         // Use "?" which LabelState::operator== treats as wildcard
                         BNGcore::LabelState wildcardState(*labelStateType, "?");
                         componentNode->set_state(wildcardState);
-                    }
-                }
-
-                bool handledBond = false;
-                for (auto* bondSpec : componentPattern->bond_spec()) {
-                    if (bondSpec->bond_id() != nullptr) {
-                        const auto bondId = unmangleKeywordIdent(bondSpec->bond_id()->getText());
-                        auto* bondNode = bondNodesById[bondId];
-                        if (bondNode == nullptr) {
-                            BNGcore::Node bondNodeValue(BNGcore::BOND_NODE_TYPE);
-                            bondNode = graph.add_node(bondNodeValue);
-                            bondNode->set_state(BNGcore::BOUND_STATE);
-                            bondNodesById[bondId] = bondNode;
-                            bondIdOrder.push_back(bondId);
-                        }
-                        graph.add_edge(componentNode, bondNode);
-                        handledBond = true;
-                    } else if (bondSpec->PLUS() != nullptr) {
-                        BNGcore::Node bondNodeValue(BNGcore::BOND_NODE_TYPE);
-                        auto* bondNode = graph.add_node(bondNodeValue);
-                        bondNode->set_state(BNGcore::BOUND_STATE);
-                        graph.add_edge(componentNode, bondNode);
-                        handledBond = true;
-                    } else if (bondSpec->QMARK() != nullptr) {
-                        BNGcore::Node bondNodeValue(BNGcore::BOND_NODE_TYPE);
-                        auto* bondNode = graph.add_node(bondNodeValue);
-                        BNGcore::BondState wildcardState(BNGcore::BOND_STATE_TYPE, BNGcore::WILDCARD_STRING);
-                        bondNode->set_state(wildcardState);
-                        graph.add_edge(componentNode, bondNode);
-                        handledBond = true;
-                    } else if (bondSpec->DOT() != nullptr) {
-                        BNGcore::Node bondNodeValue(BNGcore::BOND_NODE_TYPE);
-                        auto* bondNode = graph.add_node(bondNodeValue);
-                        bondNode->set_state(BNGcore::UNBOUND_STATE);
-                        graph.add_edge(componentNode, bondNode);
-                        handledBond = true;
                     }
                 }
 
@@ -267,16 +344,15 @@ BNGcore::PatternGraph buildPatternGraph(
                 }
 
                 // Extract component label/tag (e.g., %1, %2)
-                if (!componentPattern->component_label().empty()) {
-                    auto* labelCtx = componentPattern->component_label().front();
-                    std::string tag = labelCtx->getText();
+                if (firstCompLabel != nullptr) {
+                    std::string tag = firstCompLabel->getText();
                     // Strip leading % sign
                     if (!tag.empty() && tag[0] == '%') {
                         tag = tag.substr(1);
                     }
                     componentNode->set_label_tag(unmangleKeywordIdent(tag));
                 }
-            }
+            });
         }
     }
 
@@ -304,9 +380,9 @@ std::string extractSpeciesCompartment(BNGParser::Species_defContext* ctx) {
     }
 
     // First, check for explicit species-level prefix compartment: @COMP: or @COMP::
-    if (ctx->species_compartment_prefix() != nullptr &&
-        ctx->species_compartment_prefix()->STRING() != nullptr) {
-        return unmangleKeywordIdent(ctx->species_compartment_prefix()->STRING()->getText());
+    if (auto* pref = findFirstRuleChild<BNGParser::RuleSpecies_compartment_prefix, BNGParser::Species_compartment_prefixContext>(ctx);
+        pref != nullptr && pref->STRING() != nullptr) {
+        return unmangleKeywordIdent(pref->STRING()->getText());
     }
 
     // Next, check for an explicit species-level suffix `(AT STRING)` token
@@ -323,8 +399,19 @@ std::string extractSpeciesCompartment(BNGParser::Species_defContext* ctx) {
     // `A(...)@C` forms). Return the shared compartment only when all annotated
     // molecules agree; otherwise leave empty so 2D-surface precedence inference
     // resolves the complex compartment from the model's compartment hierarchy.
-    const auto& moleculePatterns = ctx->molecule_pattern();
-    const auto& speciesMolComps = ctx->molecule_compartment();
+    std::vector<BNGParser::Molecule_patternContext*> moleculePatterns;
+    std::vector<BNGParser::Molecule_compartmentContext*> speciesMolComps;
+    moleculePatterns.reserve(ctx->children.size());
+    for (auto* child : ctx->children) {
+        if (child == nullptr || child->getTreeType() != antlr4::tree::ParseTreeType::RULE) continue;
+        auto* ruleChild = static_cast<antlr4::ParserRuleContext*>(child);
+        const auto ruleIdx = ruleChild->getRuleIndex();
+        if (ruleIdx == BNGParser::RuleMolecule_pattern) {
+            moleculePatterns.push_back(static_cast<BNGParser::Molecule_patternContext*>(ruleChild));
+        } else if (ruleIdx == BNGParser::RuleMolecule_compartment) {
+            speciesMolComps.push_back(static_cast<BNGParser::Molecule_compartmentContext*>(ruleChild));
+        }
+    }
     std::string inferredCompartment;
     bool allSame = true;
     for (std::size_t mi = 0; mi < moleculePatterns.size(); ++mi) {
@@ -332,10 +419,10 @@ std::string extractSpeciesCompartment(BNGParser::Species_defContext* ctx) {
         if (molPattern == nullptr) continue;
 
         std::string molCompartment;
-        if (molPattern->molecule_compartment() != nullptr &&
-            molPattern->molecule_compartment()->STRING() != nullptr) {
-            molCompartment = unmangleKeywordIdent(molPattern->molecule_compartment()->STRING()->getText());
-        } else {
+        if (auto* innerComp = findFirstRuleChild<BNGParser::RuleMolecule_compartment, BNGParser::Molecule_compartmentContext>(molPattern);
+            innerComp != nullptr && innerComp->STRING() != nullptr) {
+            molCompartment = unmangleKeywordIdent(innerComp->STRING()->getText());
+        } else if (!speciesMolComps.empty()) {
             const auto moleculeEnd = molPattern->getStop()->getTokenIndex();
             const auto nextMoleculeStart = mi + 1 < moleculePatterns.size()
                 ? moleculePatterns[mi + 1]->getStart()->getTokenIndex()
@@ -368,12 +455,216 @@ std::string extractSpeciesCompartment(BNGParser::Species_defContext* ctx) {
 
 bool isSpeciesCompartmentPrefix(BNGParser::Species_defContext* ctx) {
     if (ctx == nullptr) return false;
-    return ctx->species_compartment_prefix() != nullptr;
+    return findFirstRuleChild<BNGParser::RuleSpecies_compartment_prefix, BNGParser::Species_compartment_prefixContext>(ctx) != nullptr;
 }
+
+namespace {
+
+inline bool isAsciiIdentStart(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+inline bool isAsciiIdentChar(char c) noexcept {
+    return isAsciiIdentStart(c) || (c >= '0' && c <= '9');
+}
+
+inline bool isAsciiDigit(char c) noexcept {
+    return c >= '0' && c <= '9';
+}
+
+// Fast-path parser for plain species patterns whose molecule and component
+// types are already declared in `model` (e.g. `A(x~p)`, `@c:A(b!1).B(a!1)`).
+// Returns std::nullopt to delegate any exotic syntax, undeclared molecule/
+// component, suffix compartment, tag, or bond wildcard to the ANTLR4 parser.
+std::optional<ParsedSpeciesPattern> tryFastParseSpeciesPattern(
+    std::string_view text,
+    ast::Model& model,
+    const SpeciesPatternParseOptions& options) {
+    std::size_t pos = 0;
+    std::size_t end = text.size();
+    while (pos < end && (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\r' || text[pos] == '\n')) ++pos;
+    while (end > pos && (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r' || text[end - 1] == '\n')) --end;
+    if (pos == end) return std::nullopt;
+
+    // Quickly reject constructs handled by ANTLR4 (tags/scopes, wildcards, quotes, comments).
+    for (std::size_t i = pos; i < end; ++i) {
+        const char c = text[i];
+        if (c == '%' || c == '$' || c == '*' || c == '?' || c == '+' || c == '#' || c == '\'' || c == '"') {
+            return std::nullopt;
+        }
+    }
+
+    auto skipWs = [&]() noexcept {
+        while (pos < end && (text[pos] == ' ' || text[pos] == '\t')) ++pos;
+    };
+
+    std::string speciesComp;
+    bool compIsPrefix = false;
+    if (text[pos] == '@') {
+        ++pos;
+        const std::size_t compStart = pos;
+        if (pos >= end || !isAsciiIdentStart(text[pos])) return std::nullopt;
+        ++pos;
+        while (pos < end && isAsciiIdentChar(text[pos])) ++pos;
+        const std::string_view compView = text.substr(compStart, pos - compStart);
+        if (compView.rfind(kKeywordIdentPrefix, 0) == 0) return std::nullopt;
+        if (pos >= end || text[pos] != ':') return std::nullopt;
+        ++pos;
+        if (pos < end && text[pos] == ':') ++pos;
+        skipWs();
+        speciesComp.assign(compView.data(), compView.size());
+        compIsPrefix = true;
+    }
+
+    BNGcore::PatternGraph graph;
+    std::vector<std::pair<std::string_view, BNGcore::Node*>> bondNodes;
+    auto& typeReg = model.getGraphTypeRegistry();
+    bool sawMolecule = false;
+
+    while (pos < end) {
+        skipWs();
+        const std::size_t molStart = pos;
+        if (pos >= end || !isAsciiIdentStart(text[pos])) return std::nullopt;
+        ++pos;
+        while (pos < end && isAsciiIdentChar(text[pos])) ++pos;
+        const std::string_view molName = text.substr(molStart, pos - molStart);
+        if (molName.rfind(kKeywordIdentPrefix, 0) == 0) return std::nullopt;
+        const auto* molType = findMoleculeType(model, molName);
+        if (molType == nullptr) return std::nullopt;
+
+        BNGcore::Node moleculeNodeValue(typeReg.ensureMoleculeType(*molType));
+        auto* moleculeNode = graph.add_node(moleculeNodeValue);
+        sawMolecule = true;
+
+        if (pos < end && text[pos] == '(') {
+            ++pos;
+            skipWs();
+            if (pos < end && text[pos] == ')') {
+                ++pos;
+            } else {
+                while (true) {
+                    skipWs();
+                    const std::size_t cStart = pos;
+                    if (pos >= end || !isAsciiIdentChar(text[pos])) return std::nullopt;
+                    while (pos < end && isAsciiIdentChar(text[pos])) ++pos;
+                    const std::string_view compName = text.substr(cStart, pos - cStart);
+                    if (compName.rfind(kKeywordIdentPrefix, 0) == 0) return std::nullopt;
+                    const auto* compType = findComponentType(*molType, compName);
+                    if (compType == nullptr) return std::nullopt;
+
+                    std::string_view stateView;
+                    bool hasState = false;
+                    if (pos < end && text[pos] == '~') {
+                        ++pos;
+                        const std::size_t sStart = pos;
+                        if (pos >= end || !isAsciiIdentChar(text[pos])) return std::nullopt;
+                        while (pos < end && isAsciiIdentChar(text[pos])) ++pos;
+                        stateView = text.substr(sStart, pos - sStart);
+                        if (stateView.rfind(kKeywordIdentPrefix, 0) == 0) return std::nullopt;
+                        hasState = true;
+                        if (pos < end && text[pos] == '~') return std::nullopt;
+                        if (!compType->allowedStates.empty()) {
+                            bool foundState = false;
+                            for (const auto& allowed : compType->allowedStates) {
+                                if (allowed == stateView) {
+                                    foundState = true;
+                                    break;
+                                }
+                            }
+                            if (!foundState) return std::nullopt;
+                        }
+                    }
+
+                    std::string_view bondId;
+                    if (pos < end && text[pos] == '!') {
+                        ++pos;
+                        const std::size_t bStart = pos;
+                        if (pos >= end || !isAsciiDigit(text[pos])) return std::nullopt;
+                        while (pos < end && isAsciiDigit(text[pos])) ++pos;
+                        bondId = text.substr(bStart, pos - bStart);
+                        if (pos < end && text[pos] == '!') return std::nullopt;
+                    }
+
+                    BNGcore::Node componentNodeValue(typeReg.ensureComponentType(*molType, *compType));
+                    auto* componentNode = graph.add_node(componentNodeValue);
+                    graph.add_edge(moleculeNode, componentNode);
+
+                    const auto& runtimeStateType = componentNode->get_type().get_state_type();
+                    if (const auto* labelStateType = runtimeStateType.asLabelStateType()) {
+                        if (hasState) {
+                            BNGcore::LabelState state(*labelStateType, std::string(stateView));
+                            componentNode->set_state(state);
+                        } else {
+                            BNGcore::LabelState wildcardState(*labelStateType, "?");
+                            componentNode->set_state(wildcardState);
+                        }
+                    }
+
+                    if (!bondId.empty()) {
+                        BNGcore::Node* bondNode = nullptr;
+                        for (const auto& [bid, bn] : bondNodes) {
+                            if (bid == bondId) {
+                                bondNode = bn;
+                                break;
+                            }
+                        }
+                        if (bondNode == nullptr) {
+                            BNGcore::Node bondNodeValue(BNGcore::BOND_NODE_TYPE);
+                            bondNode = graph.add_node(bondNodeValue);
+                            bondNode->set_state(BNGcore::BOUND_STATE);
+                            bondNodes.emplace_back(bondId, bondNode);
+                        }
+                        graph.add_edge(componentNode, bondNode);
+                    } else {
+                        BNGcore::Node bondNodeValue(BNGcore::BOND_NODE_TYPE);
+                        auto* bondNode = graph.add_node(bondNodeValue);
+                        if (options.treatUnspecifiedBondAsWildcard) {
+                            BNGcore::BondState wildcardState(BNGcore::BOND_STATE_TYPE, BNGcore::WILDCARD_STRING);
+                            bondNode->set_state(wildcardState);
+                        } else {
+                            bondNode->set_state(BNGcore::UNBOUND_STATE);
+                        }
+                        graph.add_edge(componentNode, bondNode);
+                    }
+
+                    skipWs();
+                    if (pos < end && text[pos] == ',') {
+                        ++pos;
+                        continue;
+                    }
+                    if (pos < end && text[pos] == ')') {
+                        ++pos;
+                        break;
+                    }
+                    return std::nullopt;
+                }
+            }
+        }
+        skipWs();
+        if (pos == end) break;
+        if (text[pos] == '.') {
+            ++pos;
+            if (pos >= end) return std::nullopt;
+            continue;
+        }
+        return std::nullopt;
+    }
+
+    if (!sawMolecule) return std::nullopt;
+    return ParsedSpeciesPattern{
+        std::move(graph),
+        std::move(speciesComp),
+        compIsPrefix};
+}
+
+} // namespace
 
 std::optional<ParsedSpeciesPattern> parseSpeciesPattern(
     const std::string& text, ast::Model& model,
     const SpeciesPatternParseOptions& options) {
+    if (auto fast = tryFastParseSpeciesPattern(text, model, options)) {
+        return fast;
+    }
     const std::string normalizedText = normalizeSpeciesPatternForParser(text);
     antlr4::ANTLRInputStream input(normalizedText);
     BNGLexer lexer(&input);
@@ -381,6 +672,7 @@ std::optional<ParsedSpeciesPattern> parseSpeciesPattern(
     antlr4::CommonTokenStream tokens(&lexer);
     BNGParser parser(&tokens);
     if (!options.reportSyntaxErrors) parser.removeErrorListeners();
+
     auto* species = parser.species_def();
     if (species == nullptr || parser.getNumberOfSyntaxErrors() != 0 ||
         (options.requireFullInput && tokens.LA(1) != antlr4::Token::EOF)) {
