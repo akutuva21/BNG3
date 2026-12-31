@@ -31,6 +31,10 @@ class Model;
  *                   reactants and performing all validation checks.
  */
 
+/// Optional precomputed index over population particle SpeciesGraphs shared
+/// across expandRule() calls for the same population set.
+struct RefineRulePopulationIndex;
+
 /// Parameters for expandRule / restrictRule (mirrors Perl %params hash).
 struct RefineRuleParams {
     bool verbose = false;
@@ -43,7 +47,13 @@ struct RefineRuleParams {
     // rule transformations have been applied.
     const std::vector<SpeciesGraph>* populationParticleGraphs = nullptr;
     const std::vector<SpeciesGraph>* populationGraphs = nullptr;
+    // Optional prebuilt index for populationParticleGraphs (shared across rules).
+    const RefineRulePopulationIndex* populationIndex = nullptr;
 };
+
+/// Build a reusable population index for a fixed vector of particle SpeciesGraphs.
+std::shared_ptr<RefineRulePopulationIndex> buildRefineRulePopulationIndex(
+    const std::vector<SpeciesGraph>& populationParticleGraphs);
 
 /// Result of expandRule: a list of child rules.
 struct ExpandRuleResult {

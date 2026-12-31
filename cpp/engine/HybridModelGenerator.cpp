@@ -1,10 +1,13 @@
 #include "HybridModelGenerator.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <sstream>
 #include <stdexcept>
 
@@ -25,7 +28,8 @@ namespace bng::engine {
 namespace {
 
 bool hmgIsBondNode(const BNGcore::Node& node) {
-    return node.get_type().get_type_name() == BNGcore::BOND_NODE_TYPE.get_type_name();
+    return &node.get_type() == &BNGcore::BOND_NODE_TYPE ||
+           node.get_type().get_type_name() == BNGcore::BOND_NODE_TYPE.get_type_name();
 }
 
 bool hmgIsComponentNode(const BNGcore::Node& node) {
@@ -40,59 +44,410 @@ bool hmgIsMoleculeNode(const BNGcore::Node& node) {
     return !hmgIsBondNode(node) && !hmgIsComponentNode(node);
 }
 
-bool hmgIsWildcardBondNode(const BNGcore::Node& node) {
-    if (!hmgIsBondNode(node) || node.in_degree() != 1) return false;
-    const auto st = node.get_state().get_BNG2_string();
-    return st == "!+" || st == "!?";
+struct MolTypeCount {
+    const BNGcore::NodeType* type;
+    std::uint32_t count;
+};
+
+struct ParsedPatternInfo {
+    bool valid = false;
+    bool isPrefix = false;
+    std::string compartment;
+    ast::SpeciesGraph sg;
+    std::size_t nodeCount = 0;
+    std::vector<MolTypeCount> molCounts;
+    std::string canonKey;
+};
+
+std::vector<MolTypeCount> computeMolCounts(const BNGcore::PatternGraph& graph) {
+    std::vector<MolTypeCount> counts;
+    for (auto it = graph.begin(); it != graph.end(); ++it) {
+        const auto* n = *it;
+        if (!hmgIsMoleculeNode(*n)) continue;
+        const BNGcore::NodeType* nt = &n->get_type();
+        bool found = false;
+        for (auto& mc : counts) {
+            if (mc.type == nt || *mc.type == *nt) {
+                ++mc.count;
+                found = true;
+                break;
+            }
+        }
+        if (!found) counts.push_back({nt, 1});
+    }
+    std::sort(counts.begin(), counts.end(), [](const MolTypeCount& a, const MolTypeCount& b) {
+        return a.type->get_type_name() < b.type->get_type_name();
+    });
+    return counts;
 }
 
-bool hmgIsExactPatternAutomorphism(const BNGcore::PatternGraph& pattern,
-                                   const BNGcore::Map& map) {
-    for (auto it = pattern.begin(); it != pattern.end(); ++it) {
-        const auto* source = *it;
-        const auto* target = map.mapf(*it);
-        if (target == nullptr) return false;
-        if (!(source->get_type() == target->get_type())) return false;
-        if (source->get_state().get_BNG2_string() != target->get_state().get_BNG2_string())
-            return false;
-        if (hmgIsMoleculeNode(*source) != hmgIsMoleculeNode(*target)) return false;
-        if (hmgIsMoleculeNode(*source) &&
-            source->get_compartment() != target->get_compartment())
-            return false;
-        if (source->in_degree() != target->in_degree() ||
-            source->out_degree() != target->out_degree())
-            return false;
+bool molCountsSubset(const std::vector<MolTypeCount>& pat,
+                     const std::vector<MolTypeCount>& tgt) {
+    std::size_t ti = 0;
+    for (const auto& pm : pat) {
+        while (ti < tgt.size() &&
+               tgt[ti].type != pm.type &&
+               tgt[ti].type->get_type_name() < pm.type->get_type_name()) {
+            ++ti;
+        }
+        if (ti >= tgt.size()) return false;
+        if (!(tgt[ti].type == pm.type || *tgt[ti].type == *pm.type)) return false;
+        if (tgt[ti].count < pm.count) return false;
+        ++ti;
     }
     return true;
 }
 
-std::size_t hmgCountExactPatternAutomorphisms(const BNGcore::PatternGraph& pattern) {
-    if (pattern.empty()) return 0;
-    BNGcore::UllmannSGIso matcher(pattern, pattern);
-    BNGcore::List<BNGcore::Map> maps;
-    matcher.find_maps(maps);
-    bool hasWildcard = false;
-    std::vector<BNGcore::Node*> keyNodes;
-    for (auto it = pattern.begin(); it != pattern.end(); ++it) {
-        if (hmgIsWildcardBondNode(**it)) hasWildcard = true;
-        else keyNodes.push_back(*it);
+bool molCountsEqual(const std::vector<MolTypeCount>& a,
+                    const std::vector<MolTypeCount>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].count != b[i].count) return false;
+        if (!(a[i].type == b[i].type || *a[i].type == *b[i].type)) return false;
     }
-    if (!hasWildcard) {
-        std::size_t count = 0;
-        for (auto it = maps.begin(); it != maps.end(); ++it) {
-            if (hmgIsExactPatternAutomorphism(pattern, *it)) ++count;
+    return true;
+}
+
+struct ModelTypeLookup {
+    std::unordered_map<std::string, const ast::MoleculeType*> molByName;
+    explicit ModelTypeLookup(const ast::Model& model) {
+        molByName.reserve(model.getMoleculeTypes().size() * 2 + 4);
+        for (const auto& mt : model.getMoleculeTypes()) {
+            molByName.emplace(mt.getName(), &mt);
         }
-        return count;
     }
-    std::set<std::vector<const BNGcore::Node*>> uniqueAuts;
-    for (auto it = maps.begin(); it != maps.end(); ++it) {
-        if (!hmgIsExactPatternAutomorphism(pattern, *it)) continue;
-        std::vector<const BNGcore::Node*> key;
-        key.reserve(keyNodes.size());
-        for (auto* pn : keyNodes) key.push_back(it->mapf(pn));
-        uniqueAuts.insert(std::move(key));
+};
+
+inline bool isIdentChar(unsigned char c) {
+    return std::isalnum(c) || c == '_';
+}
+
+// Fast zero-ANTLR parser for standard BNGL species/observable patterns
+// (optional @COMP:/@COMP:: prefix, '.'-separated molecules with declared
+// MoleculeType/ComponentType, ~state, !id/!+/!?/!-, optional @COMP suffix).
+// Returns false on any syntax/feature needing the full ANTLR parser fallback.
+bool tryFastParsePattern(std::string_view sv,
+                         ast::Model& model,
+                         const ModelTypeLookup& lookup,
+                         bool propagateCompToMols,
+                         bool computeCanon,
+                         ParsedPatternInfo& out) {
+    auto trim = [](std::string_view s) {
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+        return s;
+    };
+    sv = trim(sv);
+    if (sv.empty()) return false;
+    // Bail to ANTLR on tags, scopes, braces, whitespace inside pattern, or unusual chars.
+    for (unsigned char c : sv) {
+        if (c == '%' || c == '{' || c == '}' || c == '*' || c == '$' || c == '-' ||
+            std::isspace(c)) {
+            return false;
+        }
     }
-    return uniqueAuts.size();
+
+    std::size_t pos = 0;
+    const std::size_t n = sv.size();
+    bool isPrefix = false;
+    std::string prefixComp;
+    if (sv[0] == '@') {
+        ++pos;
+        const std::size_t cStart = pos;
+        while (pos < n && isIdentChar(static_cast<unsigned char>(sv[pos]))) ++pos;
+        if (pos == cStart || pos >= n || sv[pos] != ':') return false;
+        prefixComp.assign(sv.substr(cStart, pos - cStart));
+        ++pos;
+        if (pos < n && sv[pos] == ':') ++pos;
+        isPrefix = true;
+        if (pos >= n) return false;
+    }
+
+    BNGcore::PatternGraph graph;
+    std::unordered_map<std::string_view, BNGcore::Node*> bondNodesById;
+    auto& reg = model.getGraphTypeRegistry();
+
+    std::size_t molCount = 0;
+    while (pos < n) {
+        const std::size_t mStart = pos;
+        while (pos < n && isIdentChar(static_cast<unsigned char>(sv[pos]))) ++pos;
+        if (pos == mStart) return false;
+        std::string molName(sv.substr(mStart, pos - mStart));
+        auto mIt = lookup.molByName.find(molName);
+        if (mIt == lookup.molByName.end()) return false;
+        const ast::MoleculeType& mt = *mIt->second;
+
+        std::string molComp;
+        if (pos < n && sv[pos] == '@') {
+            ++pos;
+            const std::size_t cs = pos;
+            while (pos < n && isIdentChar(static_cast<unsigned char>(sv[pos]))) ++pos;
+            if (pos == cs) return false;
+            molComp.assign(sv.substr(cs, pos - cs));
+        }
+
+        BNGcore::Node molNodeVal(reg.ensureMoleculeType(mt));
+        auto* molNode = graph.add_node(molNodeVal);
+        ++molCount;
+
+        if (pos < n && sv[pos] == '(') {
+            ++pos;
+            if (pos < n && sv[pos] != ')') {
+                while (true) {
+                    const std::size_t cs = pos;
+                    while (pos < n && isIdentChar(static_cast<unsigned char>(sv[pos]))) ++pos;
+                    if (pos == cs) return false;
+                    std::string_view cName = sv.substr(cs, pos - cs);
+                    const ast::ComponentType* ct = nullptr;
+                    for (const auto& c : mt.getComponents()) {
+                        if (c.name == cName) { ct = &c; break; }
+                    }
+                    if (!ct) return false;
+
+                    BNGcore::Node compNodeVal(reg.ensureComponentType(mt, *ct));
+                    auto* compNode = graph.add_node(compNodeVal);
+                    graph.add_edge(molNode, compNode);
+
+                    bool hasState = false;
+                    std::string stateText;
+                    bool handledBond = false;
+                    while (pos < n && (sv[pos] == '~' || sv[pos] == '!')) {
+                        const char mark = sv[pos++];
+                        if (mark == '~') {
+                            if (hasState) return false;
+                            const std::size_t ss = pos;
+                            if (pos < n && sv[pos] == '?') {
+                                ++pos;
+                            } else {
+                                while (pos < n && isIdentChar(static_cast<unsigned char>(sv[pos]))) ++pos;
+                            }
+                            if (pos == ss) return false;
+                            stateText.assign(sv.substr(ss, pos - ss));
+                            hasState = true;
+                        } else {
+                            if (pos >= n) return false;
+                            if (sv[pos] == '+') {
+                                ++pos;
+                                BNGcore::Node bv(BNGcore::BOND_NODE_TYPE);
+                                auto* bn = graph.add_node(bv);
+                                bn->set_state(BNGcore::BOUND_STATE);
+                                graph.add_edge(compNode, bn);
+                                handledBond = true;
+                            } else if (sv[pos] == '?') {
+                                ++pos;
+                                BNGcore::Node bv(BNGcore::BOND_NODE_TYPE);
+                                auto* bn = graph.add_node(bv);
+                                BNGcore::BondState ws(BNGcore::BOND_STATE_TYPE, BNGcore::WILDCARD_STRING);
+                                bn->set_state(ws);
+                                graph.add_edge(compNode, bn);
+                                handledBond = true;
+                            } else {
+                                const std::size_t bs = pos;
+                                while (pos < n && isIdentChar(static_cast<unsigned char>(sv[pos]))) ++pos;
+                                if (pos == bs) return false;
+                                std::string_view bid = sv.substr(bs, pos - bs);
+                                auto*& bn = bondNodesById[bid];
+                                if (!bn) {
+                                    BNGcore::Node bv(BNGcore::BOND_NODE_TYPE);
+                                    bn = graph.add_node(bv);
+                                    bn->set_state(BNGcore::BOUND_STATE);
+                                }
+                                graph.add_edge(compNode, bn);
+                                handledBond = true;
+                            }
+                        }
+                    }
+
+                    const auto& runtimeStateType = compNode->get_type().get_state_type();
+                    if (const auto* lst = runtimeStateType.asLabelStateType()) {
+                        if (hasState) {
+                            // Verify state is valid (or "?")
+                            if (stateText != "?") {
+                                bool validSt = false;
+                                for (const auto& allowed : ct->allowedStates) {
+                                    if (allowed == stateText) { validSt = true; break; }
+                                }
+                                if (!validSt) return false;
+                            }
+                            BNGcore::LabelState st(*lst, stateText);
+                            compNode->set_state(st);
+                            if (stateText == "?") compNode->set_explicit_state_wildcard(true);
+                        } else {
+                            BNGcore::LabelState ws(*lst, "?");
+                            compNode->set_state(ws);
+                        }
+                    } else if (hasState) {
+                        return false;
+                    }
+
+                    if (!handledBond) {
+                        BNGcore::Node bv(BNGcore::BOND_NODE_TYPE);
+                        auto* bn = graph.add_node(bv);
+                        bn->set_state(BNGcore::UNBOUND_STATE);
+                        graph.add_edge(compNode, bn);
+                    }
+
+                    if (pos < n && sv[pos] == ',') {
+                        ++pos;
+                        continue;
+                    }
+                    break;
+                }
+            }
+            if (pos >= n || sv[pos] != ')') return false;
+            ++pos;
+        }
+
+        if (pos < n && sv[pos] == '@') {
+            if (!molComp.empty()) return false;
+            ++pos;
+            const std::size_t cs = pos;
+            while (pos < n && isIdentChar(static_cast<unsigned char>(sv[pos]))) ++pos;
+            if (pos == cs) return false;
+            molComp.assign(sv.substr(cs, pos - cs));
+        }
+        if (!molComp.empty()) {
+            molNode->set_compartment(molComp);
+        }
+
+        if (pos < n) {
+            if (sv[pos] == '.') {
+                ++pos;
+                if (pos >= n) return false;
+                continue;
+            }
+            return false;
+        }
+    }
+    if (molCount == 0) return false;
+
+    out.isPrefix = isPrefix;
+    out.compartment = std::move(prefixComp);
+    if (out.compartment.empty() && !model.getCompartments().empty()) {
+        out.compartment = ast::SpeciesGraph(graph).inferCompartment(model.getCompartments());
+    }
+    if (propagateCompToMols && !out.compartment.empty()) {
+        for (auto it = graph.begin(); it != graph.end(); ++it) {
+            if ((*it)->in_degree() == 0 && (*it)->get_compartment().empty()) {
+                (*it)->set_compartment(out.compartment);
+            }
+        }
+    }
+    out.nodeCount = graph.size();
+    out.molCounts = computeMolCounts(graph);
+    out.sg = ast::SpeciesGraph(std::move(graph), out.compartment);
+    out.sg.setCompartmentIsPrefix(out.isPrefix);
+    if (computeCanon) {
+        out.canonKey = out.compartment;
+        out.canonKey.push_back('\x1f');
+        out.canonKey += out.sg.fingerprint();
+    }
+    out.valid = true;
+    return true;
+}
+
+ParsedPatternInfo parseSpeciesPatternCached(const std::string& text,
+                                            ast::Model& model,
+                                            const ModelTypeLookup& lookup,
+                                            bool propagateCompToMols,
+                                            bool computeCanon) {
+    ParsedPatternInfo info;
+    if (tryFastParsePattern(text, model, lookup, propagateCompToMols, computeCanon, info)) {
+        return info;
+    }
+    try {
+        const std::string norm = bng::parser::normalizeSpeciesPatternForParser(text);
+        antlr4::ANTLRInputStream input(norm);
+        BNGLexer lexer(&input);
+        antlr4::CommonTokenStream tokens(&lexer);
+        BNGParser parser(&tokens);
+        auto* species = parser.species_def();
+        if (parser.getNumberOfSyntaxErrors() != 0) return info;
+        auto graph = bng::parser::buildPatternGraph(species, model, false);
+        info.isPrefix = bng::parser::isSpeciesCompartmentPrefix(species);
+        info.compartment = bng::parser::extractSpeciesCompartment(species);
+        if (info.compartment.empty() && !model.getCompartments().empty()) {
+            info.compartment = ast::SpeciesGraph(graph).inferCompartment(model.getCompartments());
+        }
+        if (propagateCompToMols && !info.compartment.empty()) {
+            for (auto it = graph.begin(); it != graph.end(); ++it) {
+                if ((*it)->in_degree() == 0 && (*it)->get_compartment().empty()) {
+                    (*it)->set_compartment(info.compartment);
+                }
+            }
+        }
+        info.nodeCount = graph.size();
+        info.molCounts = computeMolCounts(graph);
+        info.sg = ast::SpeciesGraph(std::move(graph), info.compartment);
+        info.sg.setCompartmentIsPrefix(info.isPrefix);
+        if (computeCanon) {
+            info.canonKey = info.compartment;
+            info.canonKey.push_back('\x1f');
+            info.canonKey += info.sg.fingerprint();
+        }
+        info.valid = true;
+    } catch (...) {
+        info.valid = false;
+    }
+    return info;
+}
+
+ParsedPatternInfo buildParsedFromExistingGraph(const BNGcore::PatternGraph& existingGraph,
+                                               const std::string& existingComp,
+                                               const ast::Model& model,
+                                               bool computeCanon) {
+    ParsedPatternInfo info;
+    BNGcore::PatternGraph graph(existingGraph);
+    info.compartment = existingComp;
+    if (info.compartment.empty() && !model.getCompartments().empty()) {
+        info.compartment = ast::SpeciesGraph(graph).inferCompartment(model.getCompartments());
+    }
+    if (!info.compartment.empty()) {
+        for (auto it = graph.begin(); it != graph.end(); ++it) {
+            if ((*it)->in_degree() == 0 && (*it)->get_compartment().empty()) {
+                (*it)->set_compartment(info.compartment);
+            }
+        }
+    }
+    info.nodeCount = graph.size();
+    info.molCounts = computeMolCounts(graph);
+    info.sg = ast::SpeciesGraph(std::move(graph), info.compartment);
+    if (computeCanon) {
+        info.canonKey = info.compartment;
+        info.canonKey.push_back('\x1f');
+        info.canonKey += info.sg.fingerprint();
+    }
+    info.valid = true;
+    return info;
+}
+
+bool areParsedIsomorphic(const ParsedPatternInfo& a, const ParsedPatternInfo& b) {
+    if (!a.valid || !b.valid) return false;
+    if (a.compartment != b.compartment) return false;
+    if (a.nodeCount != b.nodeCount) return false;
+    if (!molCountsEqual(a.molCounts, b.molCounts)) return false;
+    BNGcore::UllmannSGIso m1(a.sg.getGraph(), b.sg.getGraph());
+    m1.set_max_maps(1);
+    BNGcore::List<BNGcore::Map> maps1;
+    if (m1.find_maps(maps1) == 0) return false;
+    BNGcore::UllmannSGIso m2(b.sg.getGraph(), a.sg.getGraph());
+    m2.set_max_maps(1);
+    BNGcore::List<BNGcore::Map> maps2;
+    return m2.find_maps(maps2) > 0;
+}
+
+std::size_t countParsedMatches(const ParsedPatternInfo& pat, const ParsedPatternInfo& tgt) {
+    if (!pat.valid || !tgt.valid) return 0;
+    if (pat.isPrefix && !pat.compartment.empty() && pat.compartment != tgt.compartment) {
+        return 0;
+    }
+    if (pat.nodeCount > tgt.nodeCount) return 0;
+    if (!molCountsSubset(pat.molCounts, tgt.molCounts)) return 0;
+    return bng::core::countPatternMatches(pat.sg.getGraph(), tgt.sg.getGraph());
+}
+
+std::size_t hmgCountExactPatternAutomorphisms(const BNGcore::PatternGraph& pattern) {
+    return bng::core::countExactPatternAutomorphisms(pattern);
 }
 
 struct ParsedScopePrefix {
@@ -221,10 +576,12 @@ bool HybridModelGenerator::isIsomorphic(const std::string& pattern1,
 
         // Check both directions for isomorphism
         BNGcore::UllmannSGIso matcher1(graph1, graph2);
+        matcher1.set_max_maps(1);
         BNGcore::List<BNGcore::Map> maps1;
         if (matcher1.find_maps(maps1) == 0) return false;
 
         BNGcore::UllmannSGIso matcher2(graph2, graph1);
+        matcher2.set_max_maps(1);
         BNGcore::List<BNGcore::Map> maps2;
         if (matcher2.find_maps(maps2) == 0) return false;
 
@@ -512,24 +869,13 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
         std::string speciesPattern;   // The species graph pattern
         std::string populationName;   // The population molecule type name
         std::string compartment;      // Species-level compartment of the pattern
+        ParsedPatternInfo parsed;     // Pre-parsed graph + metadata
     };
-    auto speciesCompartmentOf = [&](const std::string& text) {
-        const std::string normText = bng::parser::normalizeSpeciesPatternForParser(text);
-        antlr4::ANTLRInputStream input(normText);
-        BNGLexer lexer(&input);
-        antlr4::CommonTokenStream tokens(&lexer);
-        BNGParser parser(&tokens);
-        auto* species = parser.species_def();
-        if (parser.getNumberOfSyntaxErrors() != 0) return std::string();
-        auto comp = bng::parser::extractSpeciesCompartment(species);
-        if (comp.empty() && !model_.getCompartments().empty()) {
-            const auto graph = bng::parser::buildPatternGraph(species, model_, false);
-            comp = ast::SpeciesGraph(graph).inferCompartment(model_.getCompartments());
-        }
-        return comp;
-    };
+    const ModelTypeLookup modelTypeLookup(model_);
     std::vector<PopInfo> populations;
-    std::set<std::string> seenPopulationTargets;
+    populations.reserve(model_.getPopulationMaps().size());
+    std::unordered_set<std::string> seenPopulationTargets;
+    std::unordered_map<std::string, std::vector<std::size_t>> popByCanonKey;
     const auto populationIdentity = [](const std::string& name,
                                        const std::string& compartment) {
         return name + "\x1f" + compartment;
@@ -538,7 +884,8 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
         PopInfo pi;
         pi.speciesPattern = pm.patternText;
         pi.populationName = !pm.populationName.empty() ? pm.populationName : pm.populationFunction;
-        pi.compartment = speciesCompartmentOf(pm.patternText);
+        pi.parsed = parseSpeciesPatternCached(pm.patternText, model_, modelTypeLookup, true, true);
+        pi.compartment = pi.parsed.compartment;
         // Reject conflicting population maps matching BNG2.pl PopulationList::add:
         // (1) Two maps targeting the same (populationName, compartment)
         const auto targetId = populationIdentity(pi.populationName, pi.compartment);
@@ -548,19 +895,23 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
                 "()' is already the target of a mapping");
         }
         // (2) Two maps with isomorphic reactant patterns in the same compartment
-        for (const auto& existing : populations) {
-            if (isIsomorphic(existing.speciesPattern, pi.speciesPattern)) {
-                throw std::runtime_error(
-                    "Species with label '" + pi.speciesPattern +
-                    "' is already mapped to a population object");
+        if (pi.parsed.valid) {
+            auto cIt = popByCanonKey.find(pi.parsed.canonKey);
+            if (cIt != popByCanonKey.end()) {
+                for (std::size_t ei : cIt->second) {
+                    if (areParsedIsomorphic(populations[ei].parsed, pi.parsed)) {
+                        throw std::runtime_error(
+                            "Species with label '" + pi.speciesPattern +
+                            "' is already mapped to a population object");
+                    }
+                }
             }
+            popByCanonKey[pi.parsed.canonKey].push_back(populations.size());
         }
-        // Build the population species string: just the population function name with args
-        // In Perl: $pop->Population is the population molecule SpeciesGraph
-        populations.push_back(pi);
+        populations.push_back(std::move(pi));
     }
 
-    std::set<std::string> addedPopulations;  // Track population/compartment instances
+    std::unordered_set<std::string> addedPopulations;  // Track population/compartment instances
 
     for (const auto& species : model_.getSeedSpecies()) {
         const std::string& pattern = species.getPattern();
@@ -569,29 +920,78 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
                                             ? pattern
                                             : "@" + species.getCompartment() + ":" + pattern;
         bool isPop = false;
+        // Zero-copy fast path when SeedSpecies already has a parsed PatternGraph and no
+        // compartments need molecule-node propagation (avoids cloning every seed graph!).
+        if (!species.getGraph().empty() && model_.getCompartments().empty() &&
+            species.getCompartment().empty()) {
+            const std::string seedKey = std::string("\x1f") + species.getGraph().computeFingerprint();
+            auto cIt = popByCanonKey.find(seedKey);
+            if (cIt != popByCanonKey.end()) {
+                const auto seedNodeCount = species.getGraph().size();
+                for (std::size_t popIdx : cIt->second) {
+                    const auto& pop = populations[popIdx];
+                    if (pop.parsed.nodeCount != seedNodeCount) continue;
+                    BNGcore::UllmannSGIso m1(species.getGraph(), pop.parsed.sg.getGraph());
+                    m1.set_max_maps(1);
+                    BNGcore::List<BNGcore::Map> maps1;
+                    if (m1.find_maps(maps1) == 0) continue;
+                    BNGcore::UllmannSGIso m2(pop.parsed.sg.getGraph(), species.getGraph());
+                    m2.set_max_maps(1);
+                    BNGcore::List<BNGcore::Map> maps2;
+                    if (m2.find_maps(maps2) == 0) continue;
 
-        // Check if this species is isomorphic to any population
-        for (const auto& pop : populations) {
-            if (isIsomorphic(fullPattern, pop.speciesPattern)) {
-                // Replace with population species
-                // In Perl: $slist_new->add($pop->Population->copy(), $species->Concentration)
-                const std::string effectiveComp =
-                    !pop.compartment.empty() ? pop.compartment : species.getCompartment();
-                hybridModel.addSeedSpecies(ast::SeedSpecies(
-                    pop.populationName + "()",
-                    species.getAmount(),
-                    species.isConstant(),
-                    effectiveComp));
-                addedPopulations.insert(
-                    populationIdentity(pop.populationName, effectiveComp));
-                isPop = true;
-
-                if (opts.verbose) {
-                    std::cerr << indent << indent
-                              << "replaced species " << pattern
-                              << " with population " << pop.populationName << "().\n";
+                    hybridModel.addSeedSpecies(ast::SeedSpecies(
+                        pop.populationName + "()",
+                        species.getAmount(),
+                        species.isConstant(),
+                        pop.compartment));
+                    addedPopulations.insert(
+                        populationIdentity(pop.populationName, pop.compartment));
+                    isPop = true;
+                    if (opts.verbose) {
+                        std::cerr << indent << indent
+                                  << "replaced species " << pattern
+                                  << " with population " << pop.populationName << "().\n";
+                    }
+                    break;
                 }
-                break;
+            }
+            if (!isPop) {
+                hybridModel.addSeedSpecies(species);
+            }
+            continue;
+        }
+
+        const ParsedPatternInfo parsedSeed = !species.getGraph().empty()
+            ? buildParsedFromExistingGraph(species.getGraph(), species.getCompartment(), model_, true)
+            : parseSpeciesPatternCached(fullPattern, model_, modelTypeLookup, true, true);
+
+        // Check if this species is isomorphic to any population via canonical hash index
+        if (parsedSeed.valid) {
+            auto cIt = popByCanonKey.find(parsedSeed.canonKey);
+            if (cIt != popByCanonKey.end()) {
+                for (std::size_t popIdx : cIt->second) {
+                    const auto& pop = populations[popIdx];
+                    if (areParsedIsomorphic(parsedSeed, pop.parsed)) {
+                        const std::string effectiveComp =
+                            !pop.compartment.empty() ? pop.compartment : species.getCompartment();
+                        hybridModel.addSeedSpecies(ast::SeedSpecies(
+                            pop.populationName + "()",
+                            species.getAmount(),
+                            species.isConstant(),
+                            effectiveComp));
+                        addedPopulations.insert(
+                            populationIdentity(pop.populationName, effectiveComp));
+                        isPop = true;
+
+                        if (opts.verbose) {
+                            std::cerr << indent << indent
+                                      << "replaced species " << pattern
+                                      << " with population " << pop.populationName << "().\n";
+                        }
+                        break;
+                    }
+                }
             }
         }
 
@@ -636,6 +1036,52 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
     };
     const auto countPredicate = [](const std::string& text)
         -> std::optional<ObservableCountPredicate> {
+        const auto relPos = text.find_first_of("=<>");
+        if (relPos == std::string::npos) {
+            return std::nullopt;
+        }
+        // Fast path for standard "<pattern><op><uint>" predicates without ANTLR
+        {
+            std::size_t opStart = relPos;
+            if (opStart > 0 && text[opStart - 1] == '!' && text[opStart] == '=') {
+                --opStart;
+            }
+            std::size_t opEnd = opStart;
+            if (opEnd + 1 < text.size() &&
+                ((text[opEnd] == '=' && text[opEnd + 1] == '=') ||
+                 (text[opEnd] == '!' && text[opEnd + 1] == '=') ||
+                 (text[opEnd] == '>' && text[opEnd + 1] == '=') ||
+                 (text[opEnd] == '<' && text[opEnd + 1] == '='))) {
+                opEnd += 2;
+            } else if (text[opEnd] == '>' || text[opEnd] == '<') {
+                opEnd += 1;
+            }
+            if (opEnd > opStart) {
+                std::string rel = text.substr(opStart, opEnd - opStart);
+                std::size_t numStart = opEnd;
+                while (numStart < text.size() && std::isspace(static_cast<unsigned char>(text[numStart]))) ++numStart;
+                std::size_t numEnd = text.size();
+                while (numEnd > numStart && std::isspace(static_cast<unsigned char>(text[numEnd - 1]))) --numEnd;
+                if (numEnd > numStart) {
+                    bool allDigits = true;
+                    for (std::size_t k = numStart; k < numEnd; ++k) {
+                        if (!std::isdigit(static_cast<unsigned char>(text[k]))) { allDigits = false; break; }
+                    }
+                    if (allDigits) {
+                        std::size_t patStart = 0;
+                        while (patStart < opStart && std::isspace(static_cast<unsigned char>(text[patStart]))) ++patStart;
+                        std::size_t patEnd = opStart;
+                        while (patEnd > patStart && std::isspace(static_cast<unsigned char>(text[patEnd - 1]))) --patEnd;
+                        if (patEnd > patStart) {
+                            return ObservableCountPredicate{
+                                text.substr(patStart, patEnd - patStart),
+                                std::move(rel),
+                                static_cast<std::size_t>(std::stoull(text.substr(numStart, numEnd - numStart)))};
+                        }
+                    }
+                }
+            }
+        }
         const std::string normText = bng::parser::normalizeSpeciesPatternForParser(text);
         antlr4::ANTLRInputStream input(normText);
         BNGLexer lexer(&input);
@@ -685,51 +1131,80 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
     const bool moleculesCountUnique = optionValue("MoleculesObservables") == "CountUnique";
     const bool speciesCountUnique = optionValue("SpeciesObservables") == "CountUnique";
 
-    const auto patternAutomorphismCount = [&](const std::string& text) -> std::size_t {
-        try {
-            const std::string normText = bng::parser::normalizeSpeciesPatternForParser(text);
-            antlr4::ANTLRInputStream input(normText);
-            BNGLexer lexer(&input);
-            antlr4::CommonTokenStream tokens(&lexer);
-            BNGParser parser(&tokens);
-            auto* species = parser.species_def();
-            if (parser.getNumberOfSyntaxErrors() != 0) return 1;
-            const auto graph = bng::parser::buildPatternGraph(species, model_, false);
-            const std::size_t aut = hmgCountExactPatternAutomorphisms(graph);
-            return aut > 0 ? aut : 1;
-        } catch (...) {
-            return 1;
-        }
+    std::unordered_map<std::string, ParsedPatternInfo> parsedObsCache;
+    std::unordered_map<std::string, std::size_t> autCache;
+    const auto getParsedObs = [&](const std::string& text) -> const ParsedPatternInfo& {
+        auto it = parsedObsCache.find(text);
+        if (it != parsedObsCache.end()) return it->second;
+        auto [ins, _] = parsedObsCache.emplace(
+            text, parseSpeciesPatternCached(text, model_, modelTypeLookup, false, false));
+        return ins->second;
     };
 
+    const auto patternAutomorphismCount = [&](const std::string& text) -> std::size_t {
+        auto it = autCache.find(text);
+        if (it != autCache.end()) return it->second;
+        const auto& parsed = getParsedObs(text);
+        if (!parsed.valid) {
+            autCache.emplace(text, 1);
+            return 1;
+        }
+        const std::size_t aut = hmgCountExactPatternAutomorphisms(parsed.sg.getGraph());
+        const std::size_t res = aut > 0 ? aut : 1;
+        autCache.emplace(text, res);
+        return res;
+    };
+
+    // Build inverted posting index: molecule type name -> sorted population indices
+    std::unordered_map<std::string, std::vector<std::size_t>> popsByMolType;
+    for (std::size_t popIdx = 0; popIdx < populations.size(); ++popIdx) {
+        for (const auto& mc : populations[popIdx].parsed.molCounts) {
+            popsByMolType[mc.type->get_type_name()].push_back(popIdx);
+        }
+    }
+    auto candidatePopIndices = [&](const ParsedPatternInfo& pat) -> const std::vector<std::size_t>* {
+        if (!pat.valid || pat.molCounts.empty()) return nullptr;
+        const std::vector<std::size_t>* best = nullptr;
+        for (const auto& mc : pat.molCounts) {
+            auto it = popsByMolType.find(mc.type->get_type_name());
+            if (it == popsByMolType.end()) {
+                static const std::vector<std::size_t> kEmpty;
+                return &kEmpty;
+            }
+            if (!best || it->second.size() < best->size()) {
+                best = &it->second;
+            }
+        }
+        return best;
+    };
+
+    std::unordered_set<std::string> matchedMappings;
     for (const auto& obs : model_.getObservables()) {
         // Copy the observable
         std::vector<std::string> patterns = obs.getPatterns();
 
-        // A Molecules observable counts embeddings (divided by |Aut(pattern)|
-        // when MoleculesObservables=CountUnique), while a Species observable
-        // contributes once when its pattern (and any stoichiometry predicate)
-        // matches the concrete graph represented by a population (short-
-        // circuiting across terms when SpeciesObservables=CountUnique).
         const bool speciesObservable = obs.getType() == "Species";
         std::vector<bool> speciesPopTerminated(populations.size(), false);
         for (const auto& obsPattern : obs.getPatterns()) {
             const auto predicate = speciesObservable
                 ? countPredicate(obsPattern) : std::nullopt;
             const std::string& sourcePattern = predicate ? predicate->pattern : obsPattern;
-            const std::string observableCompartment = speciesCompartmentOf(sourcePattern);
+            const auto& parsedObs = getParsedObs(sourcePattern);
+            const std::string& observableCompartment = parsedObs.compartment;
             const std::size_t automorphisms = (!speciesObservable && moleculesCountUnique)
                 ? patternAutomorphismCount(sourcePattern)
                 : 1;
-            std::set<std::string> matchedMappings;
-            for (std::size_t popIdx = 0; popIdx < populations.size(); ++popIdx) {
+            matchedMappings.clear();
+            const bool canUsePosting = !predicate.has_value() || !satisfiesPredicate(0, *predicate);
+            const std::vector<std::size_t>* candPops = canUsePosting ? candidatePopIndices(parsedObs) : nullptr;
+            const std::size_t loopLen = candPops ? candPops->size() : populations.size();
+            for (std::size_t ci = 0; ci < loopLen; ++ci) {
+                const std::size_t popIdx = candPops ? (*candPops)[ci] : ci;
                 const auto& pop = populations[popIdx];
                 if (speciesObservable && speciesCountUnique && speciesPopTerminated[popIdx]) {
                     continue;
                 }
-                const std::size_t rawMatches = predicate
-                    ? countMatches(predicate->pattern, pop.speciesPattern)
-                    : countMatches(obsPattern, pop.speciesPattern);
+                const std::size_t rawMatches = countParsedMatches(parsedObs, pop.parsed);
                 const std::size_t matches = (!speciesObservable && moleculesCountUnique &&
                                              automorphisms > 1 && rawMatches % automorphisms == 0)
                     ? (rawMatches / automorphisms)
@@ -749,11 +1224,6 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
                         !pop.compartment.empty() ? pop.compartment : observableCompartment;
                     populationPattern = "@" + qualComp + ":" + populationPattern;
                 }
-                // An unqualified NFsim population pattern already counts all
-                // compartments of one population type. Add it only once when
-                // the same type represents that particle pattern in multiple
-                // compartments; qualified observables keep compartment-local
-                // population patterns distinct.
                 std::string mappedParticlePattern = pop.speciesPattern;
                 if (!mappedParticlePattern.empty() && mappedParticlePattern.front() == '@') {
                     const auto separator = mappedParticlePattern.find(':');
@@ -802,11 +1272,15 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
         for (const auto& ep : model_.getEnergyPatterns()) {
             hybridModel.addEnergyPattern(ep);
         }
-        std::set<std::string> emittedPopEnergyKeys;
+        std::unordered_set<std::string> emittedPopEnergyKeys;
         for (const auto& ep : model_.getEnergyPatterns()) {
+            const auto& parsedEp = getParsedObs(ep.getPattern());
             const std::size_t aut = patternAutomorphismCount(ep.getPattern());
-            for (const auto& pop : populations) {
-                const std::size_t rawMatches = countMatches(ep.getPattern(), pop.speciesPattern);
+            const std::vector<std::size_t>* candPops = candidatePopIndices(parsedEp);
+            const std::size_t loopLen = candPops ? candPops->size() : populations.size();
+            for (std::size_t ci = 0; ci < loopLen; ++ci) {
+                const auto& pop = populations[candPops ? (*candPops)[ci] : ci];
+                const std::size_t rawMatches = countParsedMatches(parsedEp, pop.parsed);
                 if (rawMatches == 0) continue;
                 const std::size_t mult =
                     (aut > 1 && rawMatches % aut == 0) ? (rawMatches / aut) : rawMatches;
@@ -864,49 +1338,32 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
               << ":Expanding rules with respect to population objects..\n";
     ++stepIndex;
 
-    // Get the species patterns for each population
+    // Get the species patterns for each population (moving when no scoped rules need parsed.sg)
+    bool anyScopedRule = false;
+    for (const auto& r : model_.getReactionRules()) {
+        if (r.hasScopePrefix()) { anyScopedRule = true; break; }
+    }
     std::vector<ast::SpeciesGraph> popSpeciesPatterns;
     std::vector<ast::SpeciesGraph> populationGraphs;
-    for (const auto& pop : populations) {
-        const std::string normParticle =
-            bng::parser::normalizeSpeciesPatternForParser(pop.speciesPattern);
-        antlr4::ANTLRInputStream particleInput(normParticle);
-        BNGLexer particleLexer(&particleInput);
-        antlr4::CommonTokenStream particleTokens(&particleLexer);
-        BNGParser particleParser(&particleTokens);
-        auto* particleSpecies = particleParser.species_def();
-        if (particleParser.getNumberOfSyntaxErrors() != 0) {
+    popSpeciesPatterns.reserve(populations.size());
+    populationGraphs.reserve(populations.size());
+    auto& hybridReg = hybridModel.getGraphTypeRegistry();
+    for (auto& pop : populations) {
+        if (!pop.parsed.valid) {
             throw std::runtime_error("Invalid population map species pattern: " +
                                      pop.speciesPattern);
         }
-        auto particleGraph = bng::parser::buildPatternGraph(particleSpecies, model_, false);
-        auto particleComp = bng::parser::extractSpeciesCompartment(particleSpecies);
-        if (particleComp.empty() && !model_.getCompartments().empty()) {
-            particleComp = ast::SpeciesGraph(particleGraph).inferCompartment(model_.getCompartments());
+        if (anyScopedRule) {
+            popSpeciesPatterns.push_back(pop.parsed.sg);
+        } else {
+            popSpeciesPatterns.push_back(std::move(pop.parsed.sg));
         }
-        if (!particleComp.empty()) {
-            for (auto it = particleGraph.begin(); it != particleGraph.end(); ++it) {
-                if ((*it)->in_degree() == 0 && (*it)->get_compartment().empty()) {
-                    (*it)->set_compartment(particleComp);
-                }
-            }
-        }
-        popSpeciesPatterns.emplace_back(std::move(particleGraph), std::move(particleComp));
 
-        const std::string normPopulation =
-            bng::parser::normalizeSpeciesPatternForParser(pop.populationName + "()");
-        antlr4::ANTLRInputStream populationInput(normPopulation);
-        BNGLexer populationLexer(&populationInput);
-        antlr4::CommonTokenStream populationTokens(&populationLexer);
-        BNGParser populationParser(&populationTokens);
-        auto* populationSpecies = populationParser.species_def();
-        if (populationParser.getNumberOfSyntaxErrors() != 0) {
-            throw std::runtime_error("Invalid population species type: " +
-                                     pop.populationName);
-        }
-        populationGraphs.emplace_back(
-            bng::parser::buildPatternGraph(populationSpecies, hybridModel, true),
-            pop.compartment);
+        BNGcore::PatternGraph popGraph;
+        auto* popNode = new BNGcore::Node(
+            hybridReg.ensureMoleculeType(ast::MoleculeType(pop.populationName, {}, true)));
+        popGraph.add_node(popNode);
+        populationGraphs.emplace_back(std::move(popGraph), pop.compartment);
     }
 
     // Compartment topology for the interacting-set check in restrictRule,
@@ -922,13 +1379,14 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
     ast::CompartmentContextScope compartmentScope(compartmentDimensions, compartmentParents);
 
     const auto evaluateObservableOnSpeciesPattern =
-        [&](const ast::Observable& obs, const std::string& speciesPat) -> std::size_t {
+        [&](const ast::Observable& obs, std::size_t popIdx) -> std::size_t {
         const bool isSpeciesObs = obs.getType() == "Species";
+        const auto& targetParsed = populations[popIdx].parsed;
         std::size_t total = 0;
         for (const auto& obsPattern : obs.getPatterns()) {
             const auto predicate = isSpeciesObs ? countPredicate(obsPattern) : std::nullopt;
             const std::string& sourcePat = predicate ? predicate->pattern : obsPattern;
-            const std::size_t rawMatches = countMatches(sourcePat, speciesPat);
+            const std::size_t rawMatches = countParsedMatches(getParsedObs(sourcePat), targetParsed);
             if (isSpeciesObs) {
                 const bool matched = predicate
                     ? satisfiesPredicate(rawMatches, *predicate)
@@ -948,7 +1406,7 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
     const auto specializeScopedExpression =
         [&](const auto& self,
             const ast::Expression& expr,
-            const std::unordered_map<std::string, std::string>& scopeToSpecies,
+            const std::unordered_map<std::string, std::size_t>& scopeToPopIdx,
             bool& substituted,
             int depth) -> ast::Expression {
         if (depth > 32) return expr;
@@ -958,13 +1416,13 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
             return expr;
         case ast::ExpressionKind::Unary: {
             if (expr.args().empty()) return expr;
-            auto child = self(self, expr.args()[0], scopeToSpecies, substituted, depth + 1);
+            auto child = self(self, expr.args()[0], scopeToPopIdx, substituted, depth + 1);
             return ast::Expression::unary(expr.name(), std::move(child));
         }
         case ast::ExpressionKind::Binary: {
             if (expr.args().size() < 2) return expr;
-            auto lhs = self(self, expr.args()[0], scopeToSpecies, substituted, depth + 1);
-            auto rhs = self(self, expr.args()[1], scopeToSpecies, substituted, depth + 1);
+            auto lhs = self(self, expr.args()[0], scopeToPopIdx, substituted, depth + 1);
+            auto rhs = self(self, expr.args()[1], scopeToPopIdx, substituted, depth + 1);
             return ast::Expression::binary(expr.name(), std::move(lhs), std::move(rhs));
         }
         case ast::ExpressionKind::ObservableRef:
@@ -974,8 +1432,8 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
             // Scoped observable evaluation: Obs(x) where x is bound to a
             // concrete population species pattern.
             if (args.size() == 1 && args[0].kind() == ast::ExpressionKind::Identifier) {
-                const auto scopeIt = scopeToSpecies.find(args[0].name());
-                if (scopeIt != scopeToSpecies.end()) {
+                const auto scopeIt = scopeToPopIdx.find(args[0].name());
+                if (scopeIt != scopeToPopIdx.end()) {
                     for (const auto& obs : model_.getObservables()) {
                         if (obs.getName() == fnName) {
                             substituted = true;
@@ -986,23 +1444,20 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
                     }
                 }
             }
-            // Scoped user function call: f(x, ...) where at least one argument
-            // binds to a concrete population species pattern. Check before
-            // returning ObservableRef because BNGAstVisitor parses user function
-            // calls as ObservableRef nodes.
+            // Scoped user function call
             for (const auto& modelFn : model_.getFunctions()) {
                 if (modelFn.getName() != fnName ||
                     modelFn.getArgs().size() != args.size() ||
                     args.empty()) {
                     continue;
                 }
-                std::unordered_map<std::string, std::string> nestedScopes;
+                std::unordered_map<std::string, std::size_t> nestedScopes;
                 std::unordered_map<std::string, ast::Expression> unboundParamSubs;
                 bool anyBound = false;
                 for (std::size_t ai = 0; ai < args.size(); ++ai) {
                     if (args[ai].kind() == ast::ExpressionKind::Identifier) {
-                        const auto scopeIt = scopeToSpecies.find(args[ai].name());
-                        if (scopeIt != scopeToSpecies.end()) {
+                        const auto scopeIt = scopeToPopIdx.find(args[ai].name());
+                        if (scopeIt != scopeToPopIdx.end()) {
                             nestedScopes[modelFn.getArgs()[ai]] = scopeIt->second;
                             anyBound = true;
                             continue;
@@ -1056,7 +1511,7 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
             std::vector<ast::Expression> newArgs;
             newArgs.reserve(args.size());
             for (const auto& arg : args) {
-                newArgs.push_back(self(self, arg, scopeToSpecies, substituted, depth + 1));
+                newArgs.push_back(self(self, arg, scopeToPopIdx, substituted, depth + 1));
             }
             if (expr.kind() == ast::ExpressionKind::ObservableRef) {
                 return ast::Expression::observableRef(fnName, std::move(newArgs));
@@ -1065,7 +1520,7 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
         }
         case ast::ExpressionKind::TableFunction: {
             if (expr.args().size() != 1) return expr;
-            auto counter = self(self, expr.args()[0], scopeToSpecies, substituted, depth + 1);
+            auto counter = self(self, expr.args()[0], scopeToPopIdx, substituted, depth + 1);
             return ast::Expression::tableFunction(
                 expr.tableXValues(), expr.tableYValues(), expr.tableFilePath(),
                 std::move(counter), expr.tableMethod());
@@ -1075,12 +1530,13 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
         }
     };
 
-    const auto findPopulationSpeciesPattern =
-        [&](const std::string& popName, const std::string& comp) -> std::optional<std::string> {
-        for (const auto& pop : populations) {
+    const auto findPopulationIndex =
+        [&](const std::string& popName, const std::string& comp) -> std::optional<std::size_t> {
+        for (std::size_t i = 0; i < populations.size(); ++i) {
+            const auto& pop = populations[i];
             if (pop.populationName == popName &&
                 (comp.empty() || pop.compartment.empty() || pop.compartment == comp)) {
-                return pop.speciesPattern;
+                return i;
             }
         }
         return std::nullopt;
@@ -1219,6 +1675,11 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
         }
     }
 
+    std::shared_ptr<ast::RefineRulePopulationIndex> sharedPopIndex;
+    if (popSpeciesPatterns.size() > 2) {
+        sharedPopIndex = ast::buildRefineRulePopulationIndex(popSpeciesPatterns);
+    }
+
     std::size_t ruleCount = 0;
     for (const auto& rule : model_.getReactionRules()) {
         std::optional<ast::Expression> parentBarrierExpr;
@@ -1237,6 +1698,7 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
         refineParams.safe = opts.safe;
         refineParams.populationParticleGraphs = &popSpeciesPatterns;
         refineParams.populationGraphs = &populationGraphs;
+        refineParams.populationIndex = sharedPopIndex.get();
         auto expanded = ast::expandRule(
             rule, popSpeciesPatterns, model_, hybridModel, refineParams);
         const std::size_t childCount = expanded.childRules.size();
@@ -1282,7 +1744,8 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
             // population type, evaluate scoped functions referencing x against
             // that population's particle graph so the emitted hybrid rule is
             // self-contained and executable.
-            std::unordered_map<std::string, std::string> boundPopScopes;
+            if (childRule.hasScopePrefix()) {
+            std::unordered_map<std::string, std::size_t> boundPopScopes;
             std::vector<std::string> updatedReactants = childRule.getReactants();
             std::vector<std::string> updatedProducts = childRule.getProducts();
             for (std::size_t ri = 0; ri < updatedReactants.size(); ++ri) {
@@ -1301,8 +1764,8 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
                 const auto lparen = body.find('(');
                 if (lparen != std::string::npos && body.find('.') == std::string::npos) {
                     const std::string molName = body.substr(0, lparen);
-                    if (const auto sp = findPopulationSpeciesPattern(molName, comp)) {
-                        boundPopScopes[parsed.name] = *sp;
+                    if (const auto popIdx = findPopulationIndex(molName, comp)) {
+                        boundPopScopes[parsed.name] = *popIdx;
                         updatedReactants[ri] = parsed.remainder;
                     }
                 }
@@ -1404,6 +1867,7 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
                 }
                 childRule = std::move(specializedRule);
             }
+            } // if (childRule.hasScopePrefix())
             hybridModel.addReactionRule(std::move(childRule));
             ++ruleCount;
         }
@@ -1421,15 +1885,8 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
     std::cerr << indent << stepIndex << ":Fetching population maps.. ";
     ++stepIndex;
 
-    for (const auto& pm : model_.getPopulationMaps()) {
-        // In Perl: write rule as string from $pop->MappingRule->toString(),
-        // then parse it back. Here we construct mapping rules directly.
-        // A population mapping rule maps: species_pattern -> population()
-        // Rate is typically 0 (the mapping is applied by the simulator, not kinetics)
-
-        // Build the mapping rule: pattern -> popName()  rate
-        // These are typically: species_pattern -> popName()  kmap
-        // where kmap is effectively handled by the hybrid simulator
+    for (std::size_t pmIdx = 0; pmIdx < model_.getPopulationMaps().size(); ++pmIdx) {
+        const auto& pm = model_.getPopulationMaps()[pmIdx];
         const auto& populationName = !pm.populationName.empty()
             ? pm.populationName : pm.populationFunction;
         std::string populationPattern = populationName + "(";
@@ -1439,7 +1896,7 @@ HybridModelGenerator::generate(const std::filesystem::path& sourcePath, const Op
             populationPattern += args[i];
         }
         populationPattern += ")";
-        const auto mapCompartment = speciesCompartmentOf(pm.patternText);
+        const std::string& mapCompartment = populations[pmIdx].compartment;
         if (!mapCompartment.empty()) {
             populationPattern = "@" + mapCompartment + ":" + populationPattern;
         }
