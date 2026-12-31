@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-import _bionetgen_cpp as cpp
+import bionetgen._bionetgen_cpp as cpp
 
 _CROSS_DIMENSION_TRANSPORT = """begin model
 begin parameters

@@ -12,8 +12,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import _bionetgen_cpp as cpp
 import bionetgen
+import bionetgen._bionetgen_cpp as cpp
 
 
 def _run_nf_mean(
