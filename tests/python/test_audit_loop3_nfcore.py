@@ -819,12 +819,47 @@ begin reaction rules
 end reaction rules
 end model
 """
-    ode_biv = _run_ode_final(src_biv, ["Bonds"], t_end=0.5)
-    ens_biv = _run_nfcore_ensemble(
-        src_biv, ["Bonds"], t_end=0.5, n_steps=4, n_runs=16, require_direct=False
+    # Upstream NFsim explicitly rejects homotypic Arrhenius binding on a
+    # repeated component because the energy expansion miscounts symmetric pairs.
+    with pytest.raises(
+        RuntimeError, match="Failed to initialize NFSim system from model XML"
+    ):
+        _run_nfcore_ensemble(
+            src_biv, ["Bonds"], t_end=0.5, n_steps=4, n_runs=1, require_direct=False
+        )
+
+    src_het_biv = """
+begin model
+begin parameters
+  phi 0.5
+  Ea0 3.0
+  dG -2.0
+end parameters
+begin molecule types
+  A(b,b)
+  B(a)
+end molecule types
+begin seed species
+  A(b,b) 100
+  B(a) 100
+end seed species
+begin observables
+  Molecules Bonds A(b!+)
+end observables
+begin energy patterns
+  A(b!1,b).B(a!1) dG
+end energy patterns
+begin reaction rules
+  A(b,b) + B(a) <-> A(b!1,b).B(a!1) Arrhenius(phi, Ea0)
+end reaction rules
+end model
+"""
+    ode_het_biv = _run_ode_final(src_het_biv, ["Bonds"], t_end=0.5)
+    ens_het_biv = _run_nfcore_ensemble(
+        src_het_biv, ["Bonds"], t_end=0.5, n_steps=4, n_runs=16, require_direct=False
     )
-    assert ens_biv["Bonds"][0] <= 100.0
-    _assert_close_to_oracle(*ens_biv["Bonds"], ode_biv["Bonds"])
+    assert ens_het_biv["Bonds"][0] <= 100.0
+    _assert_close_to_oracle(*ens_het_biv["Bonds"], ode_het_biv["Bonds"])
 
 
 def test_l3_08_02_energy_pattern_center_site_constraints_and_detailed_balance() -> None:
