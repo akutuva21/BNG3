@@ -19,6 +19,7 @@ parameters.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from bionetgen.atomizer.modern import Atomizer
 
@@ -227,3 +228,44 @@ def test_global_parameter_display_name_does_not_capture_a_formal():
     body = model.function_definitions["mass_action"].math
     assert "k1_1" not in body, body
     assert "k1" in body
+
+
+@pytest.mark.parametrize("parameter", ["offset", "sbml_fn_sin"])
+def test_user_function_and_mathml_sine_have_distinct_bindings(parameter):
+    """Only an apply headed by ci calls the model's function (SBML L3V2 §4.3.4)."""
+    sbml = f"""<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+      <model>
+        <listOfFunctionDefinitions>
+          <functionDefinition id="sin">
+            <math xmlns="http://www.w3.org/1998/Math/MathML">
+              <lambda><bvar><ci>u</ci></bvar><apply><plus/><ci>u</ci><cn>2</cn></apply></lambda>
+            </math>
+          </functionDefinition>
+        </listOfFunctionDefinitions>
+        <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+        <listOfSpecies>
+          <species id="Y" compartment="c" initialAmount="0" constant="false"
+                   boundaryCondition="false" hasOnlySubstanceUnits="true"/>
+        </listOfSpecies>
+        <listOfParameters>
+          <parameter id="{parameter}" value="0.5" constant="true"/>
+        </listOfParameters>
+        <listOfRules>
+          <rateRule variable="Y">
+            <math xmlns="http://www.w3.org/1998/Math/MathML">
+              <apply><plus/>
+                <apply><ci>sin</ci><ci>{parameter}</ci></apply>
+                <apply><sin/><ci>{parameter}</ci></apply>
+              </apply>
+            </math>
+          </rateRule>
+        </listOfRules>
+      </model>
+    </sbml>"""
+    result = Atomizer(atomize=False, quiet_mode=True).atomize(sbml)
+    assert result.success, result.error
+    times = np.linspace(0, 1, 5)
+    # The parameter may already occupy the first name chosen for the user function.
+    rate = 2.5 + np.sin(0.5)
+    trajectory = _simulate(result.bngl, times)
+    np.testing.assert_allclose(trajectory.observables["Y"], rate * times, atol=1e-12)
