@@ -4212,6 +4212,67 @@ bool buildExpandedCompiledReactants(
     return !expandedPatterns.empty();
 }
 
+bool configureCompiledReactionDelay(
+    const CompiledModel& model,
+    const CompiledRule& rule,
+    const CompiledRuleDirection& direction,
+    NFcore::ReactionClass* reaction,
+    NFcore::TransformationSet* transformations,
+    NFcore::System& system,
+    std::string& diagnostic,
+    bool& semanticRejection) {
+    if (!rule.resolvedDelayExpression().has_value()) {
+        return true;
+    }
+    double delayVal = 0.0;
+    std::unordered_map<std::string, bng::compile::ResolvedExpression> delayHelperFuncs;
+    if (!NFinput::evaluateConstantNonNegativeDelay(
+            model, *rule.resolvedDelayExpression(), delayVal, diagnostic, &delayHelperFuncs)) {
+        semanticRejection = true;
+        return false;
+    }
+    if (delayVal <= 0.0) {
+        return true;
+    }
+    auto hasPopulationPattern = [&](const std::vector<bng::compile::Pattern>& patterns) {
+        for (const auto& pat : patterns) {
+            for (const auto& mol : pat.molecules()) {
+                if (mol.moleculeTypeId.has_value()) {
+                    const auto* mt = model.moleculeType(*mol.moleculeTypeId);
+                    if (mt != nullptr && mt->population) return true;
+                }
+            }
+        }
+        return false;
+    };
+    if (hasPopulationPattern(direction.reactantPatterns) ||
+        hasPopulationPattern(direction.productPatterns)) {
+        diagnostic = "NFsim does not support delayed reactions (delay=tau) involving population species";
+        semanticRejection = true;
+        return false;
+    }
+    NFcore::System::DelayedRxnKind kind = NFcore::System::DelayedRxnKind::None;
+    if (rule.isNonConsuming()) {
+        if (transformations->hasReactantMutations()) {
+            diagnostic = "NFsim does not support NonConsuming delayed rules that mutate or delete reactants";
+            semanticRejection = true;
+            return false;
+        }
+        kind = NFcore::System::DelayedRxnKind::NonConsumingSynthesis;
+    } else if (reaction->getNumOfReactants() == 0) {
+        kind = NFcore::System::DelayedRxnKind::Synthesis;
+    } else if (transformations->isPureDegradation()) {
+        kind = NFcore::System::DelayedRxnKind::ConsumingDegradation;
+    } else {
+        kind = NFcore::System::DelayedRxnKind::ConsumingTransform;
+        system.setUsingComplex(true);
+    }
+    reaction->setDelay(
+        delayVal, kind, *rule.resolvedDelayExpression(), std::move(delayHelperFuncs));
+    system.setHasDelayedRules(true);
+    return true;
+}
+
 SymmetricCompiledExpansionResult addSymmetricCompiledDirection(
     const CompiledModel& model,
     const CompiledRule& rule,
@@ -4587,6 +4648,12 @@ SymmetricCompiledExpansionResult addSymmetricCompiledDirection(
                 }
                 reaction->setReactantVolumeCompartments(converted);
             }
+        }
+        if (!configureCompiledReactionDelay(
+                model, rule, direction, reaction, transformations, system,
+                diagnostic, semanticRejection)) {
+            delete reaction;
+            return false;
         }
         ++reactionOrdinal;
         if (reaction->getRxnType() == NFcore::ReactionClass::BASIC_RXN &&
@@ -5184,55 +5251,11 @@ bool lowerDirection(const CompiledModel& model,
         }
     }
 
-    if (rule.resolvedDelayExpression().has_value()) {
-        double delayVal = 0.0;
-        std::unordered_map<std::string, bng::compile::ResolvedExpression> delayHelperFuncs;
-        if (!NFinput::evaluateConstantNonNegativeDelay(
-                model, *rule.resolvedDelayExpression(), delayVal, diagnostic, &delayHelperFuncs)) {
-            semanticRejection = true;
-            delete reaction;
-            return false;
-        }
-        if (delayVal > 0.0) {
-            auto hasPopulationPattern = [&](const std::vector<bng::compile::Pattern>& patterns) {
-                for (const auto& pat : patterns) {
-                    for (const auto& mol : pat.molecules()) {
-                        if (mol.moleculeTypeId.has_value()) {
-                            const auto* mt = model.moleculeType(*mol.moleculeTypeId);
-                            if (mt != nullptr && mt->population) return true;
-                        }
-                    }
-                }
-                return false;
-            };
-            if (hasPopulationPattern(direction.reactantPatterns) ||
-                hasPopulationPattern(direction.productPatterns)) {
-                diagnostic = "NFsim does not support delayed reactions (delay=tau) involving population species";
-                semanticRejection = true;
-                delete reaction;
-                return false;
-            }
-            NFcore::System::DelayedRxnKind kind = NFcore::System::DelayedRxnKind::None;
-            if (rule.isNonConsuming()) {
-                if (transformations->hasReactantMutations()) {
-                    diagnostic = "NFsim does not support NonConsuming delayed rules that mutate or delete reactants";
-                    semanticRejection = true;
-                    delete reaction;
-                    return false;
-                }
-                kind = NFcore::System::DelayedRxnKind::NonConsumingSynthesis;
-            } else if (reaction->getNumOfReactants() == 0) {
-                kind = NFcore::System::DelayedRxnKind::Synthesis;
-            } else if (transformations->isPureDegradation()) {
-                kind = NFcore::System::DelayedRxnKind::ConsumingDegradation;
-            } else {
-                kind = NFcore::System::DelayedRxnKind::ConsumingTransform;
-                system.setUsingComplex(true);
-            }
-            reaction->setDelay(
-                delayVal, kind, *rule.resolvedDelayExpression(), std::move(delayHelperFuncs));
-            system.setHasDelayedRules(true);
-        }
+    if (!configureCompiledReactionDelay(
+            model, rule, direction, reaction, transformations, system,
+            diagnostic, semanticRejection)) {
+        delete reaction;
+        return false;
     }
 
     if (reaction->getRxnType() == NFcore::ReactionClass::BASIC_RXN &&

@@ -308,3 +308,88 @@ def test_nfcore_and_rm_preserve_delay_on_arrhenius_rules(
         assert abs(mean - exact) <= max(4.5 * se, 3.0), (
             f"{case_id} ({method}) {k}: {mean:.2f} +/- {se:.2f} vs exact {exact:.2f}"
         )
+
+
+@pytest.mark.parametrize("method", ["nfcore", "rm"])
+@pytest.mark.parametrize(
+    "case_id,bngl,t_end,obs_names",
+    [
+        (
+            "sym_state_change_delay",
+            """begin model
+begin parameters
+  k 0.5
+  tau 0.5
+end parameters
+begin molecule types
+  A(s~0~1,s~0~1)
+end molecule types
+begin seed species
+  A(s~0,s~0) 200
+end seed species
+begin observables
+  Molecules A00 A(s~0,s~0)
+  Molecules A1 A(s~1)
+end observables
+begin reaction rules
+  A(s~0,s~0) -> A(s~1,s~0) k delay=tau
+end reaction rules
+end model
+""",
+            1.2,
+            ["A00", "A1"],
+        ),
+        (
+            "sym_bimol_binding_delay",
+            """begin model
+begin parameters
+  k 0.005
+  tau 0.5
+end parameters
+begin molecule types
+  A(b,b)
+  B(a)
+end molecule types
+begin seed species
+  A(b,b) 150
+  B(a) 150
+end seed species
+begin observables
+  Molecules Afree A(b,b)
+  Molecules AB A(b!1).B(a!1)
+end observables
+begin reaction rules
+  A(b,b) + B(a) -> A(b!1,b).B(a!1) k delay=tau
+end reaction rules
+end model
+""",
+            1.0,
+            ["Afree", "AB"],
+        ),
+    ],
+    ids=["sym_state_change_delay", "sym_bimol_binding_delay"],
+)
+def test_nfcore_and_rm_preserve_delay_on_symmetric_site_rules(
+    tmp_path: Path,
+    method: str,
+    case_id: str,
+    bngl: str,
+    t_end: float,
+    obs_names: list[str],
+):
+    """NFcore and RuleMonkey must honor delay=tau on symmetric-site-expanded rules."""
+    ode = _run_bngl(
+        tmp_path / f"{case_id}_ode",
+        bngl,
+        f'generate_network({{overwrite=>1}})\nsimulate({{method=>"ode",t_end=>{t_end},n_steps=>120}})',
+        name="ode",
+    )
+    stats = _run_nf_ensemble(
+        tmp_path / case_id, bngl, method, t_end, obs_names, n_runs=30
+    )
+    for k in obs_names:
+        exact = float(ode[k][-1])
+        mean, se = stats[k]
+        assert abs(mean - exact) <= max(4.5 * se, 3.0), (
+            f"{case_id} ({method}) {k}: {mean:.2f} +/- {se:.2f} vs ODE {exact:.2f}"
+        )
