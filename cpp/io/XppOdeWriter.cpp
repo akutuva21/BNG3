@@ -39,6 +39,64 @@ std::string speciesVar(std::size_t idx) {
     return "S" + std::to_string(idx + 1);
 }
 
+std::string renderTruncToXpp(const std::string& exprStr) {
+    return "(if((" + exprStr + ")>=0)then(flr(" + exprStr + "))else(-flr(-(" + exprStr + "))))";
+}
+
+std::string renderQuotientToXpp(const std::string& a, const std::string& b) {
+    return renderTruncToXpp("((" + a + ")/(" + b + "))");
+}
+
+std::string renderRemToXpp(const std::string& a, const std::string& b) {
+    return "((" + a + ")-(" + b + ")*" + renderQuotientToXpp(a, b) + ")";
+}
+
+std::string renderSatToXpp(
+    const std::string& vmax,
+    const std::string& km,
+    const std::string& s) {
+    return "(if((((" + km + ")+(" + s + "))==0)|(((" + km + ")>=0)&((" + s + ")<=0)))then(0)else(((" +
+           vmax + ")*(" + s + "))/((" + km + ")+(" + s + "))))";
+}
+
+std::string renderMM4ToXpp(
+    const std::string& kcat,
+    const std::string& km,
+    const std::string& st,
+    const std::string& et) {
+    const std::string b = "((" + st + ")-(" + km + ")-(" + et + "))";
+    const std::string disc = "((" + b + "^2)+(4*(" + st + ")*(" + km + ")))";
+    const std::string q = "sqrt(max(" + disc + ",0))";
+    const std::string denomPos = "((" + st + ")+(" + et + ")+(" + km + ")+" + q + ")";
+    const std::string posKmRate =
+        "(if(" + denomPos + "==0)then(0)else((2*(" + kcat + ")*(" + st + ")*(" + et + "))/" + denomPos + "))";
+    const std::string qMinusB = "(" + q + "-" + b + ")";
+    const std::string sFree =
+        "(if(" + b + ">=0)then(0.5*(" + b + "+" + q + "))else("
+        "if(" + qMinusB + "~=0)then((2*(" + st + ")*(" + km + "))/" + qMinusB + ")else(0)))";
+    const std::string kmPlusS = "((" + km + ")+" + sFree + ")";
+    const std::string negKmRate =
+        "(if((" + disc + "<0)|(" + kmPlusS + "==0))then(0)else(((" + kcat + ")*(" + et + ")*" + sFree + ")/" + kmPlusS + "))";
+    return "(if(((" + st + ")<=0)|((" + et + ")<=0))then(0)else("
+           "if((" + km + ")>=0)then(" + posKmRate + ")else(" + negKmRate + ")))";
+}
+
+std::string renderHillToXpp(
+    const std::string& vmax,
+    const std::string& kh,
+    const std::string& n,
+    const std::string& s) {
+    const std::string posKh =
+        "(if((" + n + ")==0)then(0.5*(" + vmax + "))else((" + vmax + ")/(1+exp(-((" + n +
+        ")*(log(" + s + ")-log(" + kh + ")))))))";
+    const std::string zeroKh =
+        "(if((" + n + ")>0)then(" + vmax + ")else(if((" + n + ")==0)then(0.5*(" + vmax + "))else(0)))";
+    const std::string negKh =
+        "(((" + vmax + ")*((" + s + ")^(" + n + ")))/(((" + kh + ")^(" + n + "))+((" + s + ")^(" + n + "))))";
+    return "(if((" + s + ")<=0)then(0)else(if((" + kh + ")>0)then(" + posKh + ")else(if((" +
+           kh + ")==0)then(" + zeroKh + ")else(" + negKh + "))))";
+}
+
 std::string renderTfunToXpp(
     const std::string& argStr,
     const std::vector<double>& x,
@@ -141,7 +199,7 @@ std::string renderExprToXpp(
                 return "(" + lhs + "^" + rhs + ")";
             }
             if (op == "%") {
-                return "mod(" + lhs + "," + rhs + ")";
+                return renderRemToXpp(lhs, rhs);
             }
             if (op == "!=" || op == "~=") {
                 return "(if(" + lhs + "~=" + rhs + ")then(1)else(0))";
@@ -226,6 +284,37 @@ std::string renderExprToXpp(
                 }
                 return acc + ")/" + std::to_string(renderedArgs.size()) + ")";
             }
+            if (lower == "quotient" && renderedArgs.size() == 2) {
+                return renderQuotientToXpp(renderedArgs[0], renderedArgs[1]);
+            }
+            if (lower == "rem" && renderedArgs.size() == 2) {
+                return renderRemToXpp(renderedArgs[0], renderedArgs[1]);
+            }
+            if (lower == "asinh" && renderedArgs.size() == 1) {
+                return "(sign(" + renderedArgs[0] + ")*log(abs(" + renderedArgs[0] +
+                       ")+sqrt(((" + renderedArgs[0] + ")^2)+1)))";
+            }
+            if (lower == "acosh" && renderedArgs.size() == 1) {
+                return "log((" + renderedArgs[0] + ")+sqrt(((" + renderedArgs[0] + ")^2)-1))";
+            }
+            if (lower == "atanh" && renderedArgs.size() == 1) {
+                return "(0.5*log((1+(" + renderedArgs[0] + "))/(1-(" + renderedArgs[0] + "))))";
+            }
+            if ((lower == "sat" || lower == "mm") && renderedArgs.size() == 3) {
+                return renderSatToXpp(renderedArgs[0], renderedArgs[1], renderedArgs[2]);
+            }
+            if (lower == "mm" && renderedArgs.size() == 4) {
+                return renderMM4ToXpp(renderedArgs[0], renderedArgs[1], renderedArgs[2], renderedArgs[3]);
+            }
+            if (lower == "hill" && renderedArgs.size() == 4) {
+                return renderHillToXpp(renderedArgs[0], renderedArgs[1], renderedArgs[2], renderedArgs[3]);
+            }
+            if (lower == "delay") {
+                throw std::runtime_error("XPP ODE export does not support delay() expressions");
+            }
+            if (lower == "rateof") {
+                throw std::runtime_error("XPP ODE export does not support rateOf() expressions");
+            }
             if (lower == "functionproduct" && renderedArgs.size() == 2) {
                 return "((" + renderedArgs[0] + ")*(" + renderedArgs[1] + "))";
             }
@@ -254,7 +343,7 @@ std::string renderExprToXpp(
                 usedObservables.insert(fname);
                 return fname;
             }
-            return fname + "(" + joinArgs() + ")";
+            throw std::runtime_error("XPP ODE export does not support function '" + fname + "'");
         }
         case Kind::ObservableRef: {
             const auto& name = expr.name();

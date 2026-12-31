@@ -3134,6 +3134,197 @@ end model
     }
 }
 
+TEST_CASE("XppOdeWriter lowers Sat/MM/Hill, inverse hyperbolics, quotient/rem/% and rejects unsupported builtins", "[interchange][xpp]") {
+    // 1) Top-level Sat, 1-reactant MM, 2-reactant self-consistent MM, Hill, and explicit-arg
+    //    Sat/MM/Hill inside functions must lower to pure XPPAUT expressions matching OdeIntegrator.
+    {
+        const std::string src = R"bngl(
+begin model
+begin parameters
+  Vsat 4.0
+  Ksat 2.5
+  kcat1 1.8
+  Km1 3.0
+  kcat2 2.2
+  Km2 1.5
+  Vhill 5.0
+  Khill 3.5
+  nhill 3.0
+end parameters
+begin molecule types
+  A()
+  B()
+  E()
+  P()
+  Q()
+end molecule types
+begin seed species
+  A() 6.0
+  B() 4.0
+  E() 2.5
+  P() 0.0
+  Q() 0.0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+  Molecules Etot E()
+end observables
+begin functions
+  explicit_rate() = Sat(Vsat, Ksat, Atot) + MM(kcat2, Km2, Btot, Etot) + Hill(Vhill, Khill, nhill, Atot)
+end functions
+begin reaction rules
+  R_sat: A() -> P() Sat(Vsat, Ksat)
+  R_mm1: B() -> P() MM(kcat1, Km1)
+  R_mm2: A() + E() -> P() + E() MM(kcat2, Km2)
+  R_hill: B() -> P() Hill(Vhill, Khill, nhill)
+  R_exp: 0 -> Q() explicit_rate()
+end reaction rules
+end model
+)bngl";
+        auto [model, net] = buildNetwork(src);
+        const std::string xpp = bng::io::XppOdeWriter::write(*model, net);
+        CHECK(xpp.find("Sat(") == std::string::npos);
+        CHECK(xpp.find("MM(") == std::string::npos);
+        CHECK(xpp.find("Hill(") == std::string::npos);
+
+        const auto prog = XppProgram::parse(xpp);
+        bng::engine::OdeOptions odeOpts;
+        odeOpts.method = "cvode";
+        odeOpts.tEnd = 0.5;
+        odeOpts.nSteps = 10;
+        bng::engine::OdeIntegrator ode(*model, net);
+        const auto odeRes = ode.integrate(odeOpts);
+
+        // Integrate XPP RHS with RK4 (h = 1e-4) and verify trajectory parity vs CVODE
+        std::vector<double> y(net.species.size(), 0.0);
+        for (std::size_t i = 0; i < y.size(); ++i) {
+            y[i] = net.species.get(i).getAmount();
+        }
+        const double h = 1e-4;
+        for (int step = 0; step < 5000; ++step) {
+            const double t = step * h;
+            const auto k1 = prog.evalRhs(y, t);
+            std::vector<double> y2(y.size()), y3(y.size()), y4(y.size());
+            for (std::size_t j = 0; j < y.size(); ++j) y2[j] = y[j] + 0.5 * h * k1[j];
+            const auto k2 = prog.evalRhs(y2, t + 0.5 * h);
+            for (std::size_t j = 0; j < y.size(); ++j) y3[j] = y[j] + 0.5 * h * k2[j];
+            const auto k3 = prog.evalRhs(y3, t + 0.5 * h);
+            for (std::size_t j = 0; j < y.size(); ++j) y4[j] = y[j] + h * k3[j];
+            const auto k4 = prog.evalRhs(y4, t + h);
+            for (std::size_t j = 0; j < y.size(); ++j) {
+                y[j] += (h / 6.0) * (k1[j] + 2.0 * k2[j] + 2.0 * k3[j] + k4[j]);
+            }
+        }
+        for (std::size_t j = 0; j < y.size(); ++j) {
+            CHECK(y[j] == Approx(odeRes.concentrations.back()[j]).epsilon(1e-5).margin(1e-9));
+        }
+        // Check zero-substrate edge (A=0, B=0) stays finite and gives zero rates
+        const auto zeroRhs = prog.evalRhs(std::vector<double>(y.size(), 0.0), 0.0);
+        for (const double v : zeroRhs) {
+            CHECK(std::isfinite(v));
+            CHECK(v == Approx(0.0).margin(1e-12));
+        }
+    }
+
+    // 2) State-dependent truncating quotient(), rem(), negative %, and inverse hyperbolics
+    //    asinh/acosh/atanh (using Atot so NetworkGenerator cannot constant-fold them away)
+    {
+        const std::string src = R"bngl(
+begin model
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 1.0
+end seed species
+begin observables
+  Molecules Atot A()
+end observables
+begin functions
+  f_rate() = 20.0 + quotient(-7*Atot, 3) + 2*quotient(7*Atot, -3) + 3*rem(-7*Atot, 3) + 4*rem(7*Atot, -3) + 5*((-7*Atot) % 3) + 6*((7*Atot) % (-3)) + asinh(-2.5*Atot) + acosh(2.0 + Atot) + atanh(0.4 / (1.0 + Atot))
+end functions
+begin reaction rules
+  0 -> A() f_rate()
+end reaction rules
+end model
+)bngl";
+        auto [model, net] = buildNetwork(src);
+        const std::string xpp = bng::io::XppOdeWriter::write(*model, net);
+        CHECK(xpp.find("quotient(") == std::string::npos);
+        CHECK(xpp.find("rem(") == std::string::npos);
+        CHECK(xpp.find("mod(") == std::string::npos);
+        CHECK(xpp.find("asinh(") == std::string::npos);
+        CHECK(xpp.find("acosh(") == std::string::npos);
+        CHECK(xpp.find("atanh(") == std::string::npos);
+        // Confirm state-dependent lowering actually reached XPP output (not constant-folded)
+        CHECK(xpp.find("Atot") != std::string::npos);
+        CHECK(xpp.find("flr(") != std::string::npos);
+
+        const auto prog = XppProgram::parse(xpp);
+        const double expectedAt1 =
+            20.0 + (-2.0) + 2.0 * (-2.0) + 3.0 * (-1.0) + 4.0 * 1.0 +
+            5.0 * (-1.0) + 6.0 * 1.0 +
+            std::asinh(-2.5) + std::acosh(3.0) + std::atanh(0.2);
+        CHECK(prog.evalRhs({1.0}, 0.0)[0] == Approx(expectedAt1).epsilon(1e-12));
+        // Also evaluate at a non-integer Atot = 1.25 to verify negative-dividend remainder/quotient:
+        // -7 * 1.25 = -8.75 -> quotient(-8.75, 3) = -2, rem(-8.75, 3) = -2.75
+        const double expectedAt125 =
+            20.0 + (-2.0) + 2.0 * (-2.0) + 3.0 * (-2.75) + 4.0 * 2.75 +
+            5.0 * (-2.75) + 6.0 * 2.75 +
+            std::asinh(-2.5 * 1.25) + std::acosh(3.25) + std::atanh(0.4 / 2.25);
+        CHECK(prog.evalRhs({1.25}, 0.0)[0] == Approx(expectedAt125).epsilon(1e-12));
+
+        // Verify trajectory against BNG3 CVODE OdeIntegrator over t in [0, 0.015]
+        // (Atot rises from 1.0 to ~1.25, keeping 7*Atot strictly in (6, 9) with no jump crossing)
+        bng::engine::OdeOptions odeOpts;
+        odeOpts.method = "cvode";
+        odeOpts.tEnd = 0.015;
+        odeOpts.nSteps = 5;
+        bng::engine::OdeIntegrator ode(*model, net);
+        const auto odeRes = ode.integrate(odeOpts);
+        std::vector<double> y = {1.0};
+        const double h = 1e-4;
+        for (int step = 0; step < 150; ++step) {
+            const double t = step * h;
+            const auto k1 = prog.evalRhs(y, t);
+            const auto k2 = prog.evalRhs({y[0] + 0.5 * h * k1[0]}, t + 0.5 * h);
+            const auto k3 = prog.evalRhs({y[0] + 0.5 * h * k2[0]}, t + 0.5 * h);
+            const auto k4 = prog.evalRhs({y[0] + h * k3[0]}, t + h);
+            y[0] += (h / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0]);
+        }
+        CHECK(y[0] == Approx(odeRes.concentrations.back()[0]).epsilon(1e-6));
+    }
+
+    // 3) Unsupported state-dependent constructs (delay() in expressions, mratio(), factorial()) must fail closed
+    for (const std::string& exprText : {
+             std::string("delay(Atot, 0.5)"),
+             std::string("mratio(1, 2, Atot)"),
+             std::string("factorial(floor(Atot))")}) {
+        const std::string src =
+            "begin model\n"
+            "begin molecule types\n"
+            "  A()\n"
+            "end molecule types\n"
+            "begin seed species\n"
+            "  A() 2.0\n"
+            "end seed species\n"
+            "begin observables\n"
+            "  Molecules Atot A()\n"
+            "end observables\n"
+            "begin functions\n"
+            "  bad_fn() = " + exprText + "\n"
+            "end functions\n"
+            "begin reaction rules\n"
+            "  0 -> A() bad_fn()\n"
+            "end reaction rules\n"
+            "end model\n";
+        auto [model, net] = buildNetwork(src);
+        INFO("Expected XppOdeWriter to reject: " << exprText);
+        CHECK_THROWS_AS(bng::io::XppOdeWriter::write(*model, net), std::runtime_error);
+    }
+}
+
 TEST_CASE("NetReader covers expression operators, tfun forms, compartments, groups, and error guards", "[interchange][net]") {
     // 1) Rich valid .net covering power (^, **), unary (+, -, !, ~), logical (||, ^^, &&),
     //    relational (<=, >=, <, >, !=, ~=), modulo (%), _pi/_e in compartment volumes,
