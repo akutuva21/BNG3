@@ -321,8 +321,6 @@ std::string XppOdeWriter::write(
     const ast::Model& model,
     const engine::GeneratedNetwork& network,
     const XppOdeOptions& options) {
-    requireNoEnergySemantics(model, "XPP ODE export");
-    compile::requireNoNativeEvents(model, "XPP ODE export");
     std::optional<compile::CompiledModel> ownedCompiled;
     const compile::CompiledModel* compiledPtr = options.precompiled;
     if (!compiledPtr) {
@@ -330,6 +328,8 @@ std::string XppOdeWriter::write(
         compiledPtr = &(*ownedCompiled);
     }
     const compile::CompiledModel& compiled = *compiledPtr;
+    requireNoEnergySemantics(compiled, "XPP ODE export");
+    compile::requireNoNativeEvents(model, "XPP ODE export");
 
     const std::string modelName = !options.modelName.empty()
         ? options.modelName

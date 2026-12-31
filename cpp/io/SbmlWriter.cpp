@@ -6,7 +6,10 @@
 #include <iomanip>
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <optional>
@@ -63,9 +66,34 @@ struct ScopedBooleanMathML {
     }
 };
 
+bool tryParseFullDouble(const std::string& s, double& out) {
+    if (s.empty()) return false;
+    std::size_t i = 0;
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    if (i == s.size()) return false;
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (!((c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-' ||
+          c == 'i' || c == 'I' || c == 'n' || c == 'N')) {
+        return false;
+    }
+    errno = 0;
+    char* endPtr = nullptr;
+    const double val = std::strtod(s.c_str(), &endPtr);
+    if (errno == ERANGE || endPtr != s.c_str() + s.size()) {
+        return false;
+    }
+    out = val;
+    return true;
+}
+
 std::string formatXmlDouble(double value) {
     if (std::isnan(value)) return "NaN";
     if (std::isinf(value)) return value > 0 ? "INF" : "-INF";
+    char buf[64];
+    const int n = std::snprintf(buf, sizeof(buf), "%.17g", value);
+    if (n > 0 && static_cast<std::size_t>(n) < sizeof(buf)) {
+        return std::string(buf, static_cast<std::size_t>(n));
+    }
     std::ostringstream out;
     out << std::setprecision(17) << value;
     return out.str();
@@ -934,7 +962,11 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
 }
 
 std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNetwork* network, const Options& options) {
-    requireNoEnergySemantics(model, "SBML");
+    std::optional<compile::CompiledModel> ownedCompiled;
+    const compile::CompiledModel& compiled = options.precompiled
+        ? *options.precompiled
+        : ownedCompiled.emplace(model);
+    requireNoEnergySemantics(compiled, "SBML");
     ScopedTfunPathContext scopedTfunPaths(model.getSourcePath(), options.tfunBaseDir);
     if (!std::isfinite(options.startTime)) {
         throw std::runtime_error("SBML start time must be finite");
@@ -950,10 +982,6 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
             "Unsupported SBML Level " + std::to_string(options.level) +
             " Version " + std::to_string(options.version));
     }
-    std::optional<compile::CompiledModel> ownedCompiled;
-    const compile::CompiledModel& compiled = options.precompiled
-        ? *options.precompiled
-        : ownedCompiled.emplace(model);
     const bool usesDistrib = modelUsesDistrib(model);
     if (usesDistrib && options.level < 3) {
         throw std::invalid_argument(
@@ -2897,12 +2925,8 @@ std::string SbmlWriter::rateLawToMathML(
         if (localPos != std::string::npos) {
             cleanRate = cleanRate.substr(0, localPos);
         }
-        bool isBareNumeric = false;
-        try {
-            std::size_t pos = 0;
-            (void)std::stod(cleanRate, &pos);
-            if (pos == cleanRate.size()) isBareNumeric = true;
-        } catch (...) {}
+        double parsedNum = 0.0;
+        const bool isBareNumeric = tryParseFullDouble(cleanRate, parsedNum);
         const bool isKnownBareSymbol =
             symbolIds.parameters.count(cleanRate) != 0 ||
             symbolIds.functions.count(cleanRate) != 0 ||
@@ -3029,13 +3053,8 @@ std::string SbmlWriter::rateLawToMathML(
             cleanRate = cleanRate.substr(0, localPos);
         }
 
-        bool isNumeric = false;
         double rateVal = 0.0;
-        try {
-            std::size_t pos = 0;
-            rateVal = std::stod(cleanRate, &pos);
-            if (pos == cleanRate.size()) isNumeric = true;
-        } catch (...) {}
+        const bool isNumeric = tryParseFullDouble(cleanRate, rateVal);
 
         // Count total multiplication terms
         int termCount = 0;

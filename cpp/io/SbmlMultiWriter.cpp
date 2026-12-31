@@ -1489,8 +1489,6 @@ std::string SbmlMultiWriter::write(const ast::Model& model) {
 
 std::string SbmlMultiWriter::write(const ast::Model& model, const Options& options) {
     engine::requireNoDelayedRuleSemantics(model, "SBML-Multi export");
-    requireNoEnergySemantics(model, "SBML-multi");
-    compile::requireNoNativeEvents(model, "SBML-Multi export");
     std::optional<compile::CompiledModel> ownedCompiled;
     const compile::CompiledModel* compiledPtr = options.precompiled;
     if (!compiledPtr) {
@@ -1498,6 +1496,8 @@ std::string SbmlMultiWriter::write(const ast::Model& model, const Options& optio
         compiledPtr = &(*ownedCompiled);
     }
     const compile::CompiledModel& compiled = *compiledPtr;
+    requireNoEnergySemantics(compiled, "SBML-multi");
+    compile::requireNoNativeEvents(model, "SBML-Multi export");
     if (sbml_units::enabled(compiled) && !model.getReactionRules().empty()) {
         throw std::invalid_argument(
             "SBML-Multi cannot preserve unit-aware reaction-rule rates because "
