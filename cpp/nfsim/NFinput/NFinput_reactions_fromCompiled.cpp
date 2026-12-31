@@ -2246,6 +2246,43 @@ bool addCompiledArrheniusDirection(const CompiledModel& model,
         }
     }
 
+    double arrheniusDelayVal = 0.0;
+    std::unordered_map<std::string, bng::compile::ResolvedExpression> arrheniusDelayHelperFuncs;
+    bool arrheniusHasDelay = false;
+    if (rule.resolvedDelayExpression().has_value()) {
+        if (!NFinput::evaluateConstantNonNegativeDelay(
+                model, *rule.resolvedDelayExpression(), arrheniusDelayVal,
+                diagnostic, &arrheniusDelayHelperFuncs)) {
+            semanticRejection = true;
+            return false;
+        }
+        if (arrheniusDelayVal > 0.0) {
+            auto hasPopulation = [&](const std::vector<bng::compile::Pattern>& patterns) {
+                for (const auto& pat : patterns) {
+                    for (const auto& mol : pat.molecules()) {
+                        if (mol.moleculeTypeId.has_value()) {
+                            const auto* mt = model.moleculeType(*mol.moleculeTypeId);
+                            if (mt != nullptr && mt->population) return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            if (hasPopulation(direction.reactantPatterns) ||
+                hasPopulation(direction.productPatterns)) {
+                diagnostic = "NFsim does not support delayed reactions (delay=tau) involving population species";
+                semanticRejection = true;
+                return false;
+            }
+            if (rule.isNonConsuming()) {
+                diagnostic = "NFsim does not support NonConsuming delayed rules that mutate or delete reactants";
+                semanticRejection = true;
+                return false;
+            }
+            arrheniusHasDelay = true;
+        }
+    }
+
     const std::size_t firstReaction = system.getAllReactions().size();
     int reactionCount = 0;
     bool ok = false;
@@ -2508,6 +2545,17 @@ bool addCompiledArrheniusDirection(const CompiledModel& model,
                 reaction->setMatchOnce(static_cast<unsigned int>(reactant), true);
             }
         }
+        if (arrheniusHasDelay) {
+            reaction->setDelay(
+                arrheniusDelayVal,
+                NFcore::System::DelayedRxnKind::ConsumingTransform,
+                *rule.resolvedDelayExpression(),
+                arrheniusDelayHelperFuncs);
+        }
+    }
+    if (arrheniusHasDelay && reactions.size() > firstReaction) {
+        system.setUsingComplex(true);
+        system.setHasDelayedRules(true);
     }
     return true;
 }
