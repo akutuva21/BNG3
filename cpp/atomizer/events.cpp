@@ -33,6 +33,95 @@
 
 namespace bng::atomizer {
 
+EventTranslationContext::EventTranslationContext()
+    : resolve_species_pattern([](const std::string&) { return std::nullopt; }),
+      resolve_param([](const std::string&) { return std::nullopt; }),
+      is_param([](const std::string&) { return false; }),
+      is_compile_time_constant([](const std::string&) { return true; }),
+      resolve_constant([](const std::string&) { return std::nullopt; }),
+      expand_functions([](const std::string& expr) { return expr; }),
+      is_compartment([](const std::string&) { return false; }),
+      resolve_static_compartment_volume([](const std::string&) { return std::nullopt; }),
+      resolve_initial_value([](const std::string&) { return std::nullopt; }),
+      resolve_rate_rule_expression_for_event(
+          [](const std::string&, const SBMLEvent&) { return std::nullopt; }),
+      resolve_affine_rate([](const std::string&) { return std::nullopt; }),
+      resolve_affine_rate_for_event(
+          [](const std::string&, const SBMLEvent&) { return std::nullopt; }),
+      resolve_affine_priority_rate(
+          [](const std::string&, const SBMLEvent&) { return std::nullopt; }),
+      resolve_exponential_rate([](const std::string&) { return std::nullopt; }),
+      resolve_exponential_rate_for_event(
+          [](const std::string&, const SBMLEvent&) { return std::nullopt; }),
+      resolve_square_linear_rate_for_event(
+          [](const std::string&, const SBMLEvent&) { return std::nullopt; }),
+      resolve_species_volume_change_for_event(
+          [](const std::string&, const SBMLEvent&) { return std::nullopt; }),
+      resolve_event_volume_assignment_targets(
+          [](const std::string&, const SBMLEvent&) { return std::vector<std::string>{}; }),
+      resolve_compartment_state_pattern([](const std::string&) { return std::nullopt; }),
+      resolve_species_concentration_volume(
+          [](const std::string&, const SBMLEvent&, double) -> std::optional<double> {
+              return 1.0;
+          }),
+      resolve_quadratic_rate_for_event(
+          [](const std::string&, const SBMLEvent&) { return std::nullopt; }),
+      resolve_quadratic_state_values_for_event(
+          [](const std::string&, double, const SBMLEvent&) { return std::nullopt; }),
+      resolve_quadratic_rate_from_state(
+          [](const std::string&,
+             const SBMLEvent&,
+             const std::unordered_map<std::string, double>&) { return std::nullopt; }),
+      resolve_quadratic_state_values_from_state(
+          [](const std::string&,
+             double,
+             const SBMLEvent&,
+             const std::unordered_map<std::string, double>&) { return std::nullopt; }),
+      resolve_reaction_rate_for_event(
+          [](const std::string&, const SBMLEvent&) { return std::nullopt; }),
+      resolve_priority_reaction_rate_for_event(
+          [](const std::string&,
+             const SBMLEvent&,
+             const std::unordered_map<std::string, double>*) { return std::nullopt; }),
+      resolve_priority_assignment_value(
+          [](const std::string&,
+             double,
+             const SBMLEvent&,
+             const std::unordered_map<std::string, double>&) { return std::nullopt; }),
+      resolve_assignment_rule_value_for_event(
+          [](const std::string&,
+             double,
+             const SBMLEvent&,
+             const std::unordered_map<std::string, double>&) { return std::nullopt; }),
+      resolve_priority_initial_parameter_value([](const std::string&) { return std::nullopt; }),
+      resolve_rate_reset([](const std::string&) { return std::nullopt; }),
+      resolve_rate_rule_state_pattern([](const std::string&) { return std::nullopt; }),
+      resolve_first_order_cycle_event_system([]() { return std::nullopt; }),
+      resolve_first_order_transfer_event_system([]() { return std::nullopt; }),
+      resolve_first_order_chain_event_system([]() { return std::nullopt; }),
+      resolve_native_state([](const std::string&) { return std::nullopt; }),
+      resolve_native_parameter([](const std::string&) { return std::nullopt; }),
+      resolve_native_assignment_function([](const std::string&) { return std::nullopt; }),
+      resolve_explicit_rate_rule_expression([](const std::string&) { return std::nullopt; }),
+      resolve_compartment_volume_rescales(
+          [](const std::string&,
+             const SBMLEvent&,
+             double,
+             double,
+             const std::set<std::string>&) {
+              return std::vector<std::tuple<std::string, std::string, double>>{};
+          }),
+      resolve_assignment_rule_expression([](const std::string&) { return std::nullopt; }),
+      is_algebraic_state([](const std::string&) { return false; }) {}
+
+EventTranslationContext::~EventTranslationContext() = default;
+EventTranslationContext::EventTranslationContext(const EventTranslationContext&) = default;
+EventTranslationContext::EventTranslationContext(EventTranslationContext&&) noexcept = default;
+EventTranslationContext& EventTranslationContext::operator=(
+    const EventTranslationContext&) = default;
+EventTranslationContext& EventTranslationContext::operator=(
+    EventTranslationContext&&) noexcept = default;
+
 namespace {
 
 inline bool is_word_ch(char c) noexcept {
