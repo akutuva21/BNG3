@@ -337,8 +337,22 @@ void appendParametersJson(JsonWriter& oss, const bng::ast::Model& model) {
         if (i > 0) oss << ",";
         oss << "{\"name\":" << jsonString(params[i].getName())
             << ",\"value\":" << jsonDouble(params[i].getValue())
-            << ",\"expression\":" << jsonString(params[i].getExpression().toString())
-            << "}";
+            << ",\"expression\":";
+        const auto& expr = params[i].getExpression();
+        if (expr.kind() == bng::ast::ExpressionKind::Number) {
+            char buf[64];
+            const int n = std::snprintf(buf, sizeof(buf), "%.17g", expr.numberValue());
+            if (n > 0 && static_cast<std::size_t>(n) < sizeof(buf)) {
+                oss << "\"" << std::string_view(buf, static_cast<std::size_t>(n)) << "\"";
+            } else {
+                oss << jsonString(expr.toString());
+            }
+        } else if (expr.kind() == bng::ast::ExpressionKind::Identifier) {
+            oss << jsonString(expr.name());
+        } else {
+            oss << jsonString(expr.toString());
+        }
+        oss << "}";
     }
     oss << "]";
 }
@@ -550,7 +564,7 @@ BNG_HOST_NOINLINE HostResponse handleSessionOpen(HostContext& ctx, JsonValue& re
 
     const uint32_t sessionHandle = storeSession(ctx, std::move(sess));
 
-    JsonWriter oss;
+    JsonWriter oss(512 + m.getParameters().all().size() * 64 + m.getObservables().size() * 48);
     oss << "{"
         << "\"ok\":true,"
         << "\"status\":\"complete\","
@@ -833,7 +847,7 @@ BNG_HOST_NOINLINE HostResponse handleSessionUpdate(HostContext& ctx, const JsonV
     }
 
     const bool networkInvalidated = !sess->executor->state().network.has_value();
-    JsonWriter oss;
+    JsonWriter oss(512 + sess->model->getParameters().all().size() * 64);
     oss << "{"
         << "\"ok\":true,"
         << "\"status\":\"complete\","
@@ -938,18 +952,7 @@ BNG_HOST_NOINLINE HostResponse handleSessionGenerateNetwork(HostContext& ctx, co
         prov.truncationReason = "maxIterations";
     }
 
-    std::vector<std::string> speciesNames;
-    speciesNames.reserve(speciesCount);
-    for (std::size_t s = 0; s < speciesCount; ++s) {
-        speciesNames.push_back(net.species.get(s).getSpeciesGraph().toString());
-    }
-    std::vector<std::string> obsNames;
-    obsNames.reserve(observableCount);
-    for (const auto& obs : sess->model->getObservables()) {
-        obsNames.push_back(obs.getName());
-    }
-
-    JsonWriter oss;
+    JsonWriter oss(512 + speciesCount * 32 + observableCount * 24);
     oss << "{"
         << "\"ok\":true,"
         << "\"status\":" << jsonString(prov.truncated ? "limit" : "complete") << ","
@@ -960,11 +963,18 @@ BNG_HOST_NOINLINE HostResponse handleSessionGenerateNetwork(HostContext& ctx, co
         << "\"species_count\":" << speciesCount << ","
         << "\"reaction_count\":" << reactionCount << ","
         << "\"observable_count\":" << observableCount << ","
-        << "\"species_names\":";
-    appendStringArrayJson(oss, speciesNames);
-    oss << ",\"observable_names\":";
-    appendStringArrayJson(oss, obsNames);
-    oss << ",\"buffers\":[],\"warnings\":[],\"diagnostics\":[],"
+        << "\"species_names\":[";
+    for (std::size_t s = 0; s < speciesCount; ++s) {
+        if (s > 0) oss << ",";
+        oss << jsonString(net.species.get(s).getSpeciesGraph().toString());
+    }
+    oss << "],\"observable_names\":[";
+    const auto& obsDefs = sess->model->getObservables();
+    for (std::size_t i = 0; i < obsDefs.size(); ++i) {
+        if (i > 0) oss << ",";
+        oss << jsonString(obsDefs[i].getName());
+    }
+    oss << "],\"buffers\":[],\"warnings\":[],\"diagnostics\":[],"
         << "\"provenance\":";
     appendProvenanceJson(oss, prov);
     oss << "}";
@@ -974,36 +984,44 @@ BNG_HOST_NOINLINE HostResponse handleSessionGenerateNetwork(HostContext& ctx, co
 std::vector<uint8_t> packFiringLogBinary(
     const HostedSession& sess,
     const std::vector<bng::engine::OdeResult::FiringLogEntry>& firingLog) {
-    // Map origin rule name -> 0-based rule index in model
-    std::unordered_map<std::string, uint32_t> ruleIndexByName;
-    const auto& rules = sess.model->getReactionRules();
-    for (std::size_t i = 0; i < rules.size(); ++i) {
-        const uint32_t idx = static_cast<uint32_t>(i);
-        if (!rules[i].getRuleName().empty()) {
-            ruleIndexByName.emplace(rules[i].getRuleName(), idx);
+    // Precompute reaction index -> 0-based model rule index once in O(R) so
+    // packing O(E) firing events avoids per-event hash lookups.
+    std::vector<uint32_t> rxnToRuleIdx;
+    const auto& netOpt = sess.executor->state().network;
+    if (netOpt.has_value() && !firingLog.empty()) {
+        const auto& rules = sess.model->getReactionRules();
+        std::unordered_map<std::string_view, uint32_t> ruleIndexByName;
+        ruleIndexByName.reserve(rules.size() * 2);
+        for (std::size_t i = 0; i < rules.size(); ++i) {
+            const uint32_t idx = static_cast<uint32_t>(i);
+            if (!rules[i].getRuleName().empty()) {
+                ruleIndexByName.emplace(rules[i].getRuleName(), idx);
+            }
+            if (!rules[i].getLabel().empty()) {
+                ruleIndexByName.emplace(rules[i].getLabel(), idx);
+            }
         }
-        if (!rules[i].getLabel().empty()) {
-            ruleIndexByName.emplace(rules[i].getLabel(), idx);
+        const auto& rxns = netOpt->reactions.all();
+        rxnToRuleIdx.assign(rxns.size(), 0xFFFFFFFFu);
+        for (std::size_t r = 0; r < rxns.size(); ++r) {
+            const auto& origin = rxns[r].getOriginRuleName();
+            if (!origin.empty()) {
+                auto it = ruleIndexByName.find(origin);
+                if (it != ruleIndexByName.end()) {
+                    rxnToRuleIdx[r] = it->second;
+                }
+            }
         }
     }
 
-    const auto& netOpt = sess.executor->state().network;
     std::vector<uint8_t> bytes(firingLog.size() * BNG_HOST_FIRING_LOG_RECORD_BYTES, 0);
     for (std::size_t i = 0; i < firingLog.size(); ++i) {
         const auto& entry = firingLog[i];
         uint8_t* dst = bytes.data() + i * BNG_HOST_FIRING_LOG_RECORD_BYTES;
         const double t = entry.time;
         const uint32_t rxnIdx = static_cast<uint32_t>(entry.reactionIndex);
-        uint32_t ruleIdx = 0xFFFFFFFFu;
-        if (netOpt.has_value() && entry.reactionIndex < netOpt->reactions.size()) {
-            const auto& origin = netOpt->reactions.all()[entry.reactionIndex].getOriginRuleName();
-            if (!origin.empty()) {
-                auto it = ruleIndexByName.find(origin);
-                if (it != ruleIndexByName.end()) {
-                    ruleIdx = it->second;
-                }
-            }
-        }
+        const uint32_t ruleIdx =
+            entry.reactionIndex < rxnToRuleIdx.size() ? rxnToRuleIdx[entry.reactionIndex] : 0xFFFFFFFFu;
         std::memcpy(dst + 0, &t, sizeof(double));
         std::memcpy(dst + 8, &rxnIdx, sizeof(uint32_t));
         std::memcpy(dst + 12, &ruleIdx, sizeof(uint32_t));
