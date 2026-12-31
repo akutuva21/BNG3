@@ -137,10 +137,10 @@ bool NFutil::tryConvertToDouble(const std::string& s, double& value)
 	}
 	if (*p != '\0') return false;
 
-	char *end = 0;
+	char *end = nullptr;
 	errno = 0;
 	double x = std::strtod(begin, &end);
-	if (end == begin || end == 0 || *end != '\0' || !std::isfinite(x)) return false;
+	if (end == begin || end == nullptr || *end != '\0' || !std::isfinite(x)) return false;
 	value = x;
 	return true;
 }
@@ -155,10 +155,10 @@ double NFutil::convertToDouble(const std::string& s)
 bool NFutil::tryConvertToInt(const std::string& s, int& value)
 {
 	const char *begin = s.c_str();
-	char *end = 0;
+	char *end = nullptr;
 	errno = 0;
 	long x = std::strtol(begin, &end, 10);
-	if (end == begin || end == 0 || *end != '\0' || errno == ERANGE ||
+	if (end == begin || end == nullptr || *end != '\0' || errno == ERANGE ||
 			x < INT_MIN || x > INT_MAX)
 		return false;
 	value = static_cast<int>(x);
@@ -167,10 +167,10 @@ bool NFutil::tryConvertToInt(const std::string& s, int& value)
 int NFutil::convertToInt(const std::string& s)
 {
 	const char *begin = s.c_str();
-	char *end = 0;
+	char *end = nullptr;
 	errno = 0;
 	long x = std::strtol(begin, &end, 10);
-	if (end == begin || end == 0 || *end != '\0' || errno == ERANGE ||
+	if (end == begin || end == nullptr || *end != '\0' || errno == ERANGE ||
 			x < INT_MIN || x > INT_MAX)
 		throw std::runtime_error("error in NFutil::convertToInt(\"" + s + "\")");
 	return static_cast<int>(x);

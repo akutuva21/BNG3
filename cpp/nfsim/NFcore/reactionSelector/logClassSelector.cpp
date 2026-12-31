@@ -38,7 +38,7 @@ LogClassSelector::LogClassSelector(vector <ReactionClass *> &rxns, System *sys) 
 	minClassLimit = 1075;
 	Atot = 0;
 	n_reactions = rxns.size();
-	reactionClassList = 0;
+	reactionClassList = nullptr;
 
 	n_activeLogClasses = 0;
 
@@ -78,7 +78,7 @@ LogClassSelector::LogClassSelector(vector <ReactionClass *> &rxns, System *sys) 
 		logClassCapacity[i]=0;
 		logClassPropensity[i]=0;
 		isLogClassActive[i]=false;
-		logClassList[i] = 0;
+		logClassList[i] = nullptr;
 	}
 
 
@@ -96,7 +96,7 @@ LogClassSelector::LogClassSelector(vector <ReactionClass *> &rxns, System *sys) 
 
 	refactorPropensities();
 
-	if (getenv("NFSIM_LOGSEL_STATS") != 0) {
+	if (getenv("NFSIM_LOGSEL_STATS") != nullptr) {
 		for(int i=-halfSpan; i<=halfSpan; i++) {
 			if (logClassSize[i] == 0) continue;
 			cout<<"logClassList["<<i<<"], size= "<<logClassSize[i];
@@ -152,7 +152,7 @@ void LogClassSelector::place(ReactionClass *r,int logClass,double a)
 		for(int k=0; k<oldCap; k++)
 			singleLogClass[k]=logClassList[logClass][k];
 		for(int k=oldCap; k<newCap; k++)
-			singleLogClass[k]=0;
+			singleLogClass[k]=nullptr;
 
 		//delete the old data
 		delete [] logClassList[logClass];
@@ -183,7 +183,7 @@ LogClassSelector::~LogClassSelector()
 	const int halfSpan = (totalLogClassCount - 1) / 2;
 	/* The class histogram is useful when tuning but must not be printed on
 	 * every run; it corrupted stdout for any caller parsing simulator output. */
-	if (getenv("NFSIM_LOGSEL_STATS") != 0) {
+	if (getenv("NFSIM_LOGSEL_STATS") != nullptr) {
 		for(int i=-halfSpan; i<=halfSpan; i++) {
 			if (logClassSize[i] == 0) continue;
 			cout<<"logClassList["<<i<<"], size= "<<logClassSize[i];
@@ -217,7 +217,7 @@ double LogClassSelector::refactorPropensities()
 	for(int i=-halfSpan; i<=halfSpan; i++) {
 		for(int k=0; k<logClassSize[i]; k++) {
 			tempRxnListArray[trla_index] = logClassList[i][k];
-			logClassList[i][k] = 0;
+			logClassList[i][k] = nullptr;
 			tempRxnListArray[trla_index]->update_a();
 			trla_index++;
 		}
@@ -274,12 +274,12 @@ double LogClassSelector::update(ReactionClass *r,double oldA, double newA)
 		int oldPos = mapRxnIdToLogClassPosition[r->getRxnId()];
 		if(oldPos==(logClassSize[oldClass]-1)){
 			//at the last pos already, so special handling is required
-			logClassList[oldClass][logClassSize[oldClass]-1] = 0;
+			logClassList[oldClass][logClassSize[oldClass]-1] = nullptr;
 			logClassSize[oldClass]--;
 
 		} else {
 			logClassList[oldClass][oldPos] = logClassList[oldClass][logClassSize[oldClass]-1];
-			logClassList[oldClass][logClassSize[oldClass]-1] = 0;
+			logClassList[oldClass][logClassSize[oldClass]-1] = nullptr;
 			mapRxnIdToLogClassPosition[logClassList[oldClass][oldPos]->getRxnId()]=oldPos;
 			logClassSize[oldClass]--;
 		}
@@ -308,7 +308,7 @@ double LogClassSelector::update(ReactionClass *r,double oldA, double newA)
 
 double LogClassSelector::getNextReactionClass(ReactionClass *&rc)
 {
-	rc = 0;
+	rc = nullptr;
 	if (!std::isfinite(Atot)) {
 		throw std::runtime_error("NFsim LogClassSelector encountered non-finite total propensity");
 	}

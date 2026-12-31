@@ -333,7 +333,7 @@ class BNGGdiff:
             if len(curr_names) > 0:
                 # let's get IDs and map them
                 curr_name = self._get_node_name(curr_node)
-                if not (g2node is None):
+                if g2node is not None:
                     # also check for name
                     if "data" in g2node.keys():
                         g2name = self._get_node_name(g2node)
@@ -556,7 +556,7 @@ class BNGGdiff:
                         node = cnode
                         try:
                             nodes = node["graph"]["node"]
-                        except:
+                        except (KeyError, TypeError):
                             break
             else:
                 if cnode["@id"] == key:

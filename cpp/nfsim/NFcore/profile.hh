@@ -152,17 +152,17 @@ public:
     void recordReactionFire(int rxnId, const std::string &name,
                             clock_t elapsed, bool nullEvent);
     void recordMatchCandidate() {
-        if (!enabled || !activeReaction || activeStats == 0) return;
+        if (!enabled || !activeReaction || activeStats == nullptr) return;
         ++activeStats->candidateChecks;
     }
     void recordMembershipUpdate() {
-        if (!enabled || !activeReaction || activeStats == 0) return;
+        if (!enabled || !activeReaction || activeStats == nullptr) return;
         ++activeStats->membershipUpdates;
         ++activeMembershipUpdates;
     }
     void recordMembershipPhase(double elapsed);
     bool isReactionActive() const {
-        return enabled && activeReaction && activeStats != 0;
+        return enabled && activeReaction && activeStats != nullptr;
     }
     void beginTemplateCompare() {
         if (!isReactionActive()) return;

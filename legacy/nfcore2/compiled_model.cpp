@@ -22,8 +22,8 @@ void DependencyIndex::build(std::size_t feature_count,
 
 std::pair<const MatcherId*, const MatcherId*> DependencyIndex::dependents(FeatureId feature) const {
     const std::uint32_t f = feature.value();
-    if (f + 1 >= offsets.size()) return std::make_pair((const MatcherId*)0, (const MatcherId*)0);
-    const MatcherId* base = matchers.empty() ? (const MatcherId*)0 : &matchers[0];
+    if (f + 1 >= offsets.size()) return std::make_pair((const MatcherId*)nullptr, (const MatcherId*)nullptr);
+    const MatcherId* base = matchers.empty() ? (const MatcherId*)nullptr : &matchers[0];
     if (!base) return std::make_pair(base, base);
     return std::make_pair(base + offsets[f], base + offsets[f + 1]);
 }

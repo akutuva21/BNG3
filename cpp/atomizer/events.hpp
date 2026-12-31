@@ -70,11 +70,16 @@ struct EventTranslationResult {
 using EventActionsResult = EventTranslationResult;
 
 struct EventTranslationContext {
-    std::function<std::optional<std::string>(const std::string&)> resolve_species_pattern =
-        [](const std::string&) { return std::nullopt; };
-    std::function<std::optional<double>(const std::string&)> resolve_param =
-        [](const std::string&) { return std::nullopt; };
-    std::function<bool(const std::string&)> is_param = [](const std::string&) { return false; };
+    EventTranslationContext();
+    ~EventTranslationContext();
+    EventTranslationContext(const EventTranslationContext&);
+    EventTranslationContext(EventTranslationContext&&) noexcept;
+    EventTranslationContext& operator=(const EventTranslationContext&);
+    EventTranslationContext& operator=(EventTranslationContext&&) noexcept;
+
+    std::function<std::optional<std::string>(const std::string&)> resolve_species_pattern;
+    std::function<std::optional<double>(const std::string&)> resolve_param;
+    std::function<bool(const std::string&)> is_param;
 
     std::string method = "ode";
     bool scheduled_events_present = false;
@@ -84,134 +89,87 @@ struct EventTranslationContext {
     int base_steps = 100;
     bool horizon_specified = true;
 
-    std::function<bool(const std::string&)> is_compile_time_constant =
-        [](const std::string&) { return true; };
+    std::function<bool(const std::string&)> is_compile_time_constant;
     bool unapplied_algebraic_rule = false;
 
-    std::function<std::optional<double>(const std::string&)> resolve_constant =
-        [](const std::string&) { return std::nullopt; };
-    std::function<std::string(const std::string&)> expand_functions =
-        [](const std::string& expr) { return expr; };
-    std::function<bool(const std::string&)> is_compartment =
-        [](const std::string&) { return false; };
-    std::function<std::optional<double>(const std::string&)> resolve_static_compartment_volume =
-        [](const std::string&) { return std::nullopt; };
-    std::function<std::optional<double>(const std::string&)> resolve_initial_value =
-        [](const std::string&) { return std::nullopt; };
+    std::function<std::optional<double>(const std::string&)> resolve_constant;
+    std::function<std::string(const std::string&)> expand_functions;
+    std::function<bool(const std::string&)> is_compartment;
+    std::function<std::optional<double>(const std::string&)> resolve_static_compartment_volume;
+    std::function<std::optional<double>(const std::string&)> resolve_initial_value;
     std::function<std::optional<std::string>(const std::string&, const SBMLEvent&)>
-        resolve_rate_rule_expression_for_event =
-            [](const std::string&, const SBMLEvent&) { return std::nullopt; };
+        resolve_rate_rule_expression_for_event;
     std::function<std::optional<std::pair<double, double>>(const std::string&)>
-        resolve_affine_rate = [](const std::string&) { return std::nullopt; };
+        resolve_affine_rate;
     std::function<std::optional<std::pair<double, double>>(const std::string&, const SBMLEvent&)>
-        resolve_affine_rate_for_event =
-            [](const std::string&, const SBMLEvent&) { return std::nullopt; };
+        resolve_affine_rate_for_event;
     std::function<std::optional<std::pair<double, double>>(const std::string&, const SBMLEvent&)>
-        resolve_affine_priority_rate =
-            [](const std::string&, const SBMLEvent&) { return std::nullopt; };
+        resolve_affine_priority_rate;
     std::function<std::optional<std::pair<double, double>>(const std::string&)>
-        resolve_exponential_rate = [](const std::string&) { return std::nullopt; };
+        resolve_exponential_rate;
     std::function<std::optional<std::pair<double, double>>(const std::string&, const SBMLEvent&)>
-        resolve_exponential_rate_for_event =
-            [](const std::string&, const SBMLEvent&) { return std::nullopt; };
+        resolve_exponential_rate_for_event;
     std::function<std::optional<std::pair<double, double>>(const std::string&, const SBMLEvent&)>
-        resolve_square_linear_rate_for_event =
-            [](const std::string&, const SBMLEvent&) { return std::nullopt; };
+        resolve_square_linear_rate_for_event;
     std::function<std::optional<std::pair<double, double>>(const std::string&, const SBMLEvent&)>
-        resolve_species_volume_change_for_event =
-            [](const std::string&, const SBMLEvent&) { return std::nullopt; };
+        resolve_species_volume_change_for_event;
     std::function<std::vector<std::string>(const std::string&, const SBMLEvent&)>
-        resolve_event_volume_assignment_targets =
-            [](const std::string&, const SBMLEvent&) { return std::vector<std::string>{}; };
+        resolve_event_volume_assignment_targets;
     std::function<std::optional<std::string>(const std::string&)>
-        resolve_compartment_state_pattern = [](const std::string&) { return std::nullopt; };
+        resolve_compartment_state_pattern;
     std::function<std::optional<double>(const std::string&, const SBMLEvent&, double)>
-        resolve_species_concentration_volume =
-            [](const std::string&, const SBMLEvent&, double) -> std::optional<double> {
-        return 1.0;
-    };
+        resolve_species_concentration_volume;
     std::function<std::optional<std::array<double, 4>>(const std::string&, const SBMLEvent&)>
-        resolve_quadratic_rate_for_event =
-            [](const std::string&, const SBMLEvent&) { return std::nullopt; };
+        resolve_quadratic_rate_for_event;
     std::function<std::optional<std::unordered_map<std::string, double>>(
         const std::string&, double, const SBMLEvent&)>
-        resolve_quadratic_state_values_for_event =
-            [](const std::string&, double, const SBMLEvent&) { return std::nullopt; };
+        resolve_quadratic_state_values_for_event;
     std::function<std::optional<std::array<double, 4>>(
         const std::string&, const SBMLEvent&, const std::unordered_map<std::string, double>&)>
-        resolve_quadratic_rate_from_state =
-            [](const std::string&,
-               const SBMLEvent&,
-               const std::unordered_map<std::string, double>&) { return std::nullopt; };
+        resolve_quadratic_rate_from_state;
     std::function<std::optional<std::unordered_map<std::string, double>>(
         const std::string&, double, const SBMLEvent&, const std::unordered_map<std::string, double>&)>
-        resolve_quadratic_state_values_from_state =
-            [](const std::string&,
-               double,
-               const SBMLEvent&,
-               const std::unordered_map<std::string, double>&) { return std::nullopt; };
+        resolve_quadratic_state_values_from_state;
     std::function<std::optional<double>(const std::string&, const SBMLEvent&)>
-        resolve_reaction_rate_for_event =
-            [](const std::string&, const SBMLEvent&) { return std::nullopt; };
+        resolve_reaction_rate_for_event;
     std::function<std::optional<double>(
         const std::string&, const SBMLEvent&, const std::unordered_map<std::string, double>*)>
-        resolve_priority_reaction_rate_for_event =
-            [](const std::string&,
-               const SBMLEvent&,
-               const std::unordered_map<std::string, double>*) { return std::nullopt; };
+        resolve_priority_reaction_rate_for_event;
     std::function<std::optional<double>(
         const std::string&, double, const SBMLEvent&, const std::unordered_map<std::string, double>&)>
-        resolve_priority_assignment_value =
-            [](const std::string&,
-               double,
-               const SBMLEvent&,
-               const std::unordered_map<std::string, double>&) { return std::nullopt; };
+        resolve_priority_assignment_value;
     std::function<std::optional<double>(
         const std::string&, double, const SBMLEvent&, const std::unordered_map<std::string, double>&)>
-        resolve_assignment_rule_value_for_event =
-            [](const std::string&,
-               double,
-               const SBMLEvent&,
-               const std::unordered_map<std::string, double>&) { return std::nullopt; };
+        resolve_assignment_rule_value_for_event;
     std::function<std::optional<double>(const std::string&)>
-        resolve_priority_initial_parameter_value =
-            [](const std::string&) { return std::nullopt; };
+        resolve_priority_initial_parameter_value;
     std::function<std::optional<std::pair<double, double>>(const std::string&)>
-        resolve_rate_reset = [](const std::string&) { return std::nullopt; };
+        resolve_rate_reset;
     std::function<std::optional<std::string>(const std::string&)>
-        resolve_rate_rule_state_pattern = [](const std::string&) { return std::nullopt; };
+        resolve_rate_rule_state_pattern;
 
     bool static_event_state = false;
 
     std::function<std::optional<std::pair<std::array<std::string, 3>, std::array<double, 3>>>()>
-        resolve_first_order_cycle_event_system = []() { return std::nullopt; };
+        resolve_first_order_cycle_event_system;
     std::function<std::optional<std::tuple<std::string, std::string, double>>()>
-        resolve_first_order_transfer_event_system = []() { return std::nullopt; };
+        resolve_first_order_transfer_event_system;
     std::function<std::optional<std::tuple<std::string, std::string, std::string, double, double>>()>
-        resolve_first_order_chain_event_system = []() { return std::nullopt; };
+        resolve_first_order_chain_event_system;
 
-    std::function<std::optional<NativeStateTarget>(const std::string&)> resolve_native_state =
-        [](const std::string&) { return std::nullopt; };
-    std::function<std::optional<std::string>(const std::string&)> resolve_native_parameter =
-        [](const std::string&) { return std::nullopt; };
+    std::function<std::optional<NativeStateTarget>(const std::string&)> resolve_native_state;
+    std::function<std::optional<std::string>(const std::string&)> resolve_native_parameter;
     std::function<std::optional<std::string>(const std::string&)>
-        resolve_native_assignment_function = [](const std::string&) { return std::nullopt; };
+        resolve_native_assignment_function;
     std::function<std::optional<std::string>(const std::string&)>
-        resolve_explicit_rate_rule_expression = [](const std::string&) { return std::nullopt; };
+        resolve_explicit_rate_rule_expression;
 
     bool has_reactions = false;
     bool has_reaction_reading_rate_rule = false;
 
     std::function<std::vector<std::tuple<std::string, std::string, double>>(
         const std::string&, const SBMLEvent&, double, double, const std::set<std::string>&)>
-        resolve_compartment_volume_rescales =
-            [](const std::string&,
-               const SBMLEvent&,
-               double,
-               double,
-               const std::set<std::string>&) {
-                return std::vector<std::tuple<std::string, std::string, double>>{};
-            };
+        resolve_compartment_volume_rescales;
 
     std::map<std::tuple<std::string, std::string, std::string>,
              std::pair<std::string, std::vector<std::string>>>
@@ -221,9 +179,8 @@ struct EventTranslationContext {
         or_trigger_vars;
 
     std::function<std::optional<std::string>(const std::string&)>
-        resolve_assignment_rule_expression = [](const std::string&) { return std::nullopt; };
-    std::function<bool(const std::string&)> is_algebraic_state =
-        [](const std::string&) { return false; };
+        resolve_assignment_rule_expression;
+    std::function<bool(const std::string&)> is_algebraic_state;
 };
 
 // ---------------------------------------------------------------------------
@@ -362,8 +319,6 @@ std::optional<double> fold_numeric(
 std::optional<std::string_view> _comparison_alias(std::string_view name) noexcept;
 std::optional<std::string_view> _equality_alias(std::string_view name) noexcept;
 std::optional<std::string_view> _reversed_comparison_operator(std::string_view op) noexcept;
-std::optional<std::string_view> _comparison_complement(std::string_view op) noexcept;
-std::optional<std::string_view> _native_comparison_operator(std::string_view op) noexcept;
 bool is_reserved_trigger_symbol(std::string_view name);
 
 // ---------------------------------------------------------------------------
@@ -481,9 +436,6 @@ std::optional<std::tuple<std::string, std::string, double>> _assignment_action(
     double time,
     double value,
     const std::optional<std::string>& pattern);
-
-std::vector<std::string> _render_sets(
-    const std::vector<std::tuple<std::string, std::string, double>>& sets);
 
 // ---------------------------------------------------------------------------
 // Disjunctive triggers, periodic trig triggers, time-tail intervals (events_actions.cpp)

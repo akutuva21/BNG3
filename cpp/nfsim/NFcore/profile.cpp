@@ -77,7 +77,7 @@ unsigned long long profileHistogramQuantile(
     unsigned long long numerator,
     unsigned long long denominator)
 {
-    if (hist == 0 || samples == 0 || denominator == 0 || numerator == 0)
+    if (hist == nullptr || samples == 0 || denominator == 0 || numerator == 0)
         return 0;
 
     // Compute ceil(samples * numerator / denominator) without overflowing
@@ -192,7 +192,7 @@ std::atomic<int> NFsimProfile::activeReactionCount(0);
 
 NFsimProfile::NFsimProfile()
     : enabled(false), outputPath(), phaseCpuSeconds(), reactionStats(),
-      activeReaction(false), activeStats(0), templateCompareDepth(0),
+      activeReaction(false), activeStats(nullptr), templateCompareDepth(0),
       templateCompareStart(),
       connectivityContext(PROFILE_CONNECTIVITY_OTHER),
       activeTopologyMutationCalls(0), activeMembershipUpdates(0),
@@ -229,7 +229,7 @@ void NFsimProfile::reset()
         activeReactionCount.fetch_sub(1, std::memory_order_relaxed);
     }
     activeReaction = false;
-    activeStats = 0;
+    activeStats = nullptr;
     templateCompareDepth = 0;
     templateCompareStart = ProfileTime();
     connectivityContext = PROFILE_CONNECTIVITY_OTHER;
@@ -294,7 +294,7 @@ void NFsimProfile::recordReactionFire(int rxnId, const string &name,
                                        clock_t elapsed, bool nullEvent)
 {
     if (!enabled) return;
-    ProfileReactionStats *activeStatsForFire = activeReaction && activeStats != 0
+    ProfileReactionStats *activeStatsForFire = activeReaction && activeStats != nullptr
         ? activeStats
         : &reactionStats[rxnId];
     setReactionIdentity(*activeStatsForFire, rxnId, name);
@@ -308,7 +308,7 @@ void NFsimProfile::recordReactionFire(int rxnId, const string &name,
         activeReactionCount.fetch_sub(1, std::memory_order_relaxed);
     }
     activeReaction = false;
-    activeStats = 0;
+    activeStats = nullptr;
     connectivityContext = PROFILE_CONNECTIVITY_OTHER;
     activeTopologyMutationCalls = 0;
     activeMembershipUpdates = 0;

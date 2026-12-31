@@ -126,8 +126,8 @@ TEST(DependencyIndex_EmptyIndexHasNullRange){
     std::vector<std::vector<MatcherId> > a;
     d.build(0,a);
     std::pair<const MatcherId*,const MatcherId*> r=d.dependents(FeatureId(0));
-    EXPECT_TRUE(r.first==0);
-    EXPECT_TRUE(r.second==0);
+    EXPECT_TRUE(r.first==nullptr);
+    EXPECT_TRUE(r.second==nullptr);
 }
 
 TEST(DependencyIndex_PreservesFeatureOrderAndMultiplicity){
@@ -156,8 +156,8 @@ TEST(DependencyIndex_OutOfRangeFeatureReturnsNullRange){
     a[0].push_back(MatcherId(0));
     d.build(1,a);
     std::pair<const MatcherId*,const MatcherId*> r=d.dependents(FeatureId(2));
-    EXPECT_TRUE(r.first==0);
-    EXPECT_TRUE(r.second==0);
+    EXPECT_TRUE(r.first==nullptr);
+    EXPECT_TRUE(r.second==nullptr);
 }
 
 TEST(CompiledModel_SetFeatureDependenciesBuildsCSR){

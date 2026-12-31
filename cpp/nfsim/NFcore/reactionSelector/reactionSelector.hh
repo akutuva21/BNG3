@@ -84,7 +84,7 @@ namespace NFcore
 
 		protected:
 			struct CompactPoolSelectionGroup {
-				CompactPoolSelectionGroup() : pool(0), poolSize(0),
+				CompactPoolSelectionGroup() : pool(nullptr), poolSize(0),
 						totalCoefficient(0.0), blockCoefficients(), reactionIndices() {}
 				CompactPartnerPool *pool;
 				int poolSize;

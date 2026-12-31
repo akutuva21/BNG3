@@ -502,7 +502,7 @@ def _native_sample_sobol(
 ) -> np.ndarray:
     sampler = _make_sobol_sampler(2 * D, rng)
     if N > 0 and (N & (N - 1)) == 0:
-        m = int(round(math.log2(N)))
+        m = round(math.log2(N))
         base = sampler.random_base2(m=m)
     else:
         with warnings.catch_warnings():
@@ -764,7 +764,7 @@ def _native_sample_fast(
 ) -> tuple[np.ndarray, int, int]:
     M_eff = M
     if N <= 4 * M_eff * M_eff:
-        M_eff = max(1, int(math.floor(math.sqrt(max(1, N - 1) / 4.0))))
+        M_eff = max(1, math.floor(math.sqrt(max(1, N - 1) / 4.0)))
     omega_i = max(1, (N - 1) // (2 * M_eff))
     max_comp = max(1, omega_i // (2 * M_eff))
 
@@ -895,7 +895,7 @@ def _native_sample_dgsm(
     if N > 0 and (N & (N - 1)) == 0:
         try:
             sampler = _make_sobol_sampler(D, rng)
-            base = sampler.random_base2(m=int(round(math.log2(N))))
+            base = sampler.random_base2(m=round(math.log2(N)))
         except ImportError:
             base = rng.random((N, D))
     else:

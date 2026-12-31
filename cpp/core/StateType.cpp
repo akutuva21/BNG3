@@ -33,7 +33,7 @@ StateType::operator< ( const StateType & type2 ) const
         return true;
     else
     {
-        if ( parent_type != 0 )
+        if ( parent_type != nullptr )
             return (  *parent_type < type2  );
         else
             return false;

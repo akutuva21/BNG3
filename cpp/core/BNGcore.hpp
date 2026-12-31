@@ -132,7 +132,7 @@ namespace BNGcore
     {
         public:
             StateType ( const std::string & _type_name )
-               : type_name(_type_name), parent_type( 0 ), type_hash_(hashTypeString(_type_name)) { };
+               : type_name(_type_name), parent_type( nullptr ), type_hash_(hashTypeString(_type_name)) { };
             StateType ( const std::string & _type_name, const StateType & _parent_type )
                : type_name(_type_name), parent_type( &_parent_type ), type_hash_(hashTypeString(_type_name)) { };
             virtual ~StateType ( ) { };
@@ -404,7 +404,7 @@ namespace BNGcore
             
             // get basic info
             const std::string &  get_type_name     ( ) const { return type_name;     };
-            bool                 has_parent_type   ( ) const { return parent_type != 0; };
+            bool                 has_parent_type   ( ) const { return parent_type != nullptr; };
             bool                 is_entity_subtype ( ) const { return is_entity_subtype_; };
             bool                 is_link_subtype   ( ) const { return is_link_subtype_; };
             bool                 is_bond_type      ( ) const { return is_bond_type_; };

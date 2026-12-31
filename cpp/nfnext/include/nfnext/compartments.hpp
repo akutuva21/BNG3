@@ -1,6 +1,5 @@
 #pragma once
 
-#include "nfnext/dependency_dag.hpp"
 #include "nfnext/types.hpp"
 
 #include <cmath>

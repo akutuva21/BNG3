@@ -41,7 +41,7 @@ bool NFinput::FindReactionRuleSymmetry(
 
 		//Read the pattern for symmetry
 		TiXmlElement *pReactant;
-		for ( pReactant = pListOfReactantPatterns->FirstChildElement("ReactantPattern"); pReactant != 0; pReactant = pReactant->NextSiblingElement("ReactantPattern"))
+		for ( pReactant = pListOfReactantPatterns->FirstChildElement("ReactantPattern"); pReactant != nullptr; pReactant = pReactant->NextSiblingElement("ReactantPattern"))
 		{
 			const char *reactantName = pReactant->Attribute("id");
 			if(!reactantName) {
@@ -70,7 +70,7 @@ bool NFinput::FindReactionRuleSymmetry(
 
 		//First extract out the state changes
 		TiXmlElement *pStateChange;
-		for ( pStateChange = pListOfOperations->FirstChildElement("StateChange"); pStateChange != 0; pStateChange = pStateChange->NextSiblingElement("StateChange"))
+		for ( pStateChange = pListOfOperations->FirstChildElement("StateChange"); pStateChange != nullptr; pStateChange = pStateChange->NextSiblingElement("StateChange"))
 		{
 			//Make sure all the information about the state change is here
 			string site, finalState;
@@ -103,7 +103,7 @@ bool NFinput::FindReactionRuleSymmetry(
 
 		//Search for symmetric sites in the bonds that are formed...
 		TiXmlElement *pAddBond;
-		for ( pAddBond = pListOfOperations->FirstChildElement("AddBond"); pAddBond != 0; pAddBond = pAddBond->NextSiblingElement("AddBond"))
+		for ( pAddBond = pListOfOperations->FirstChildElement("AddBond"); pAddBond != nullptr; pAddBond = pAddBond->NextSiblingElement("AddBond"))
 		{
 			//Make sure all the information about the binding operation is here
 			string site1, site2;
@@ -186,7 +186,7 @@ bool NFinput::FindReactionRuleSymmetry(
 
 		//Next extract out removal of bonds
 		TiXmlElement *pDeleteBond;
-		for ( pDeleteBond = pListOfOperations->FirstChildElement("DeleteBond"); pDeleteBond != 0; pDeleteBond = pDeleteBond->NextSiblingElement("DeleteBond"))
+		for ( pDeleteBond = pListOfOperations->FirstChildElement("DeleteBond"); pDeleteBond != nullptr; pDeleteBond = pDeleteBond->NextSiblingElement("DeleteBond"))
 		{
 			//Make sure all the information about the unbinding operation change is here
 			string site1,site2;
@@ -822,7 +822,7 @@ bool NFinput::readPatternForSymmetry(
 		bool /*verbose*/)
 {
 	TiXmlElement *pMol;
-	for ( pMol = pListOfMol->FirstChildElement("Molecule"); pMol != 0; pMol = pMol->NextSiblingElement("Molecule"))
+	for ( pMol = pListOfMol->FirstChildElement("Molecule"); pMol != nullptr; pMol = pMol->NextSiblingElement("Molecule"))
 	{
 		//First get the type of molecule and retrieve the moleculeType object from the system
 		string molName, molUid;
@@ -846,7 +846,7 @@ bool NFinput::readPatternForSymmetry(
 		if(pListOfComp)
 		{
 			TiXmlElement *pComp;
-			for ( pComp = pListOfComp->FirstChildElement("Component"); pComp != 0; pComp = pComp->NextSiblingElement("Component"))
+			for ( pComp = pListOfComp->FirstChildElement("Component"); pComp != nullptr; pComp = pComp->NextSiblingElement("Component"))
 			{
 				//Get the basic components of this molecule
 				string compId, compName, compBondCount, compStateLabel;

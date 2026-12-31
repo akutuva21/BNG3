@@ -56,7 +56,7 @@ bool splitSpeciesStream(const string &filename, string &skeleton,
 		vector<SpeciesSpan> &spans)
 {
 	vector<SpeciesSpan> unusedRules;
-	return splitImpl(filename, skeleton, &spans, 0);
+	return splitImpl(filename, skeleton, &spans, nullptr);
 }
 
 bool splitImpl(const string &filename, string &skeleton,
@@ -67,7 +67,7 @@ bool splitImpl(const string &filename, string &skeleton,
 	if (ruleSpans) ruleSpans->clear();
 
 	FILE *in = fopen(filename.c_str(), "rb");
-	if (in == 0) return false;
+	if (in == nullptr) return false;
 
 	const size_t BUFSZ = 1 << 16;
 	vector<char> buffer(BUFSZ);
@@ -78,8 +78,8 @@ bool splitImpl(const string &filename, string &skeleton,
 
 	/* Which container we are currently inside, and which child element name
 	 * we are eliding within it. 0 = none. */
-	const char *activeChild = 0;
-	vector<SpeciesSpan> *activeOut = 0;
+	const char *activeChild = nullptr;
+	vector<SpeciesSpan> *activeOut = nullptr;
 	int speciesDepth = 0;       // >0 while inside an elided child element
 	long long speciesStart = 0;
 	bool sawSpeciesList = false;
@@ -101,7 +101,7 @@ bool splitImpl(const string &filename, string &skeleton,
 				 * a close or same-name open can change speciesDepth.  If a possible
 				 * marker straddles this fread block (or starts special markup), use
 				 * the normal tag scanner below as the conservative fallback. */
-				if (speciesDepth == 1 && activeChild != 0 && c == '<') {
+				if (speciesDepth == 1 && activeChild != nullptr && c == '<') {
 					const size_t nameLen = strlen(activeChild);
 					const size_t avail = got - k;
 					const size_t closeNeed = nameLen + 3; // </name plus one boundary byte
@@ -199,11 +199,11 @@ bool splitImpl(const string &filename, string &skeleton,
 			}
 			if (name == "ListOfSpecies") { sawSpeciesList = true; skeleton += tag; continue; }
 			if (name == "/ListOfSpecies" || name == "/ListOfReactionRules") {
-				activeChild = 0; activeOut = 0;
+				activeChild = nullptr; activeOut = nullptr;
 				skeleton += tag;
 				continue;
 			}
-			if (activeChild != 0 && name == activeChild) {
+			if (activeChild != nullptr && name == activeChild) {
 				if (isSelfClosing(tag)) {
 					SpeciesSpan sp;
 					sp.start = speciesStart;
@@ -232,7 +232,7 @@ bool splitImpl(const string &filename, string &skeleton,
 
 bool readSpeciesSpan(FILE *handle, const SpeciesSpan &span, string &fragment)
 {
-	if (handle == 0 || span.length <= 0) return false;
+	if (handle == nullptr || span.length <= 0) return false;
 	if (fseek(handle, (long) span.start, SEEK_SET) != 0) return false;
 	fragment.resize((size_t) span.length);
 	size_t got = fread(&fragment[0], 1, (size_t) span.length, handle);

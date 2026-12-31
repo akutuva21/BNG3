@@ -36,7 +36,7 @@ namespace NFcore
 				string id, 
 				int spatialDimensions, 
 				double size, 
-				Compartment* parent = 0
+				Compartment* parent = nullptr
 			);
 			
 			//! Destructor

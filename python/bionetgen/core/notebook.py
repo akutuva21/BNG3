@@ -28,8 +28,8 @@ class BNGNotebook:
     def __init__(self, nb_template, **kwargs):
         self.template = nb_template
         self.odict = {}
-        for key in kwargs:
-            self.odict[key] = kwargs[key]
+        for key, value in kwargs.items():
+            self.odict[key] = value
 
     @staticmethod
     def _replace_in_source_line(line: str, odict: dict, *, is_code: bool) -> str:
