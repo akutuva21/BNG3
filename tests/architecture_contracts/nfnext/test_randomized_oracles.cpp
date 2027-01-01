@@ -1,5 +1,6 @@
 #include "nfnext/fenwick.hpp"
 #include "nfnext/generic_state.hpp"
+#include "nfnext/nfir.hpp"
 #include "nfnext/lattice.hpp"
 #include "nfnext/matcher.hpp"
 

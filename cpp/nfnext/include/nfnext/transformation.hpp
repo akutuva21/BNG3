@@ -1,7 +1,6 @@
 #pragma once
 
 #include "nfnext/dependency_dag.hpp"
-#include "nfnext/generic_state.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +11,9 @@
 #include <vector>
 
 namespace nfnext {
+
+class GenericGraphState;
+struct ModelIR;
 
 class TransformationError : public std::runtime_error {
 public:

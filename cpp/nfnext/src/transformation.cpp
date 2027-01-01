@@ -1,5 +1,7 @@
 #include "nfnext/transformation.hpp"
 
+#include "nfnext/generic_state.hpp"
+#include "nfnext/nfir.hpp"
 #include "nfnext/validator.hpp"
 
 #include <algorithm>

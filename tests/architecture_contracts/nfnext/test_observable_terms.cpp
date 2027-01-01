@@ -1,5 +1,6 @@
 #include "nfnext/cache.hpp"
 #include "nfnext/generic_state.hpp"
+#include "nfnext/nfir.hpp"
 #include "nfnext/observable.hpp"
 #include "nfnext/validation.hpp"
 #include "nfnext/xml_import.hpp"

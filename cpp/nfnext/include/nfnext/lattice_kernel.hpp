@@ -5,8 +5,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -196,11 +196,19 @@ public:
         return sparse_occupant_.size() * (sizeof(Position) * 2 + 32) + heads_.size() * 32;
     }
     std::string canonicalState() const {
-        std::ostringstream out;
-        for (const auto head : heads_) out << head << ',';
-        out << '|';
-        for (const auto& segment : blockedSegments()) out << segment.first << '-' << segment.second << ',';
-        return out.str();
+        std::string out;
+        for (const auto head : heads_) {
+            out += std::to_string(head);
+            out.push_back(',');
+        }
+        out.push_back('|');
+        for (const auto& segment : blockedSegments()) {
+            out += std::to_string(segment.first);
+            out.push_back('-');
+            out += std::to_string(segment.second);
+            out.push_back(',');
+        }
+        return out;
     }
 
 private:
