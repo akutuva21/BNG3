@@ -484,7 +484,7 @@ int schedulerInterpreter(int* argc, char*** argv) {
 
 	FinalizeMPI();
 	return 0;
-};
+}
 
 void printParallelJobOutput(vector<job*> jobQueue) {
 	//First organizing all output buffers from all jobs by filename

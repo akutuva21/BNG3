@@ -335,5 +335,5 @@ Map::quick_merge ( map_container_t & maps )
             nodemap.insert ( *map_iter );
         // clear current map
         delete curr_map;
-    };
-};
+    }
+}
