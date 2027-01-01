@@ -4217,3 +4217,48 @@ end model
             std::runtime_error);
     }
 }
+
+TEST_CASE("ParameterEstimation::posteriorPredictive accumulates isomorphic duplicate seed species and preserves seed normalization", "[analysis][posterior_predictive][redteam]") {
+    auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  X0 10.0
+  Y0 20.0
+  k 1.0
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b!1).B(a!1) X0
+  B(a!1).A(b!1) Y0
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+end observables
+begin reaction rules
+  A(b!1).B(a!1) -> A(b) + B(a) k
+end reaction rules
+end model
+)bngl");
+
+    bng::analysis::PosteriorPredictiveOptions opts;
+    opts.nSamples = 4;
+    opts.tEnd = 1.0;
+    opts.nSteps = 2;
+    opts.method = "ode";
+    opts.observables = {"AB"};
+    const auto ppc = bng::analysis::ParameterEstimation::posteriorPredictive(
+        *model, net, {"X0", "Y0", "k"}, {{15.0, 25.0, 1.0}}, {1.0}, opts);
+    REQUIRE(ppc.nSuccessful == 4);
+    REQUIRE(ppc.nFailed == 0);
+    const auto& ab = ppc.observables.at("AB");
+    REQUIRE(ab.mean.size() == 3);
+    // Isomorphic seeds must sum to X0 + Y0 = 40.0 (not overwrite to 25.0)
+    CHECK(ab.mean.front() == Approx(40.0).margin(1e-8));
+    CHECK(ab.mean.back() == Approx(40.0 * std::exp(-1.0)).margin(1e-5));
+    // Original parameters restored
+    CHECK(model->getParameters().evaluate("X0") == Approx(10.0).margin(1e-12));
+    CHECK(model->getParameters().evaluate("Y0") == Approx(20.0).margin(1e-12));
+}

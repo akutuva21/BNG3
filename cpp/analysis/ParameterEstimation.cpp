@@ -1433,28 +1433,14 @@ PosteriorPredictiveResult ParameterEstimation::posteriorPredictive(
     for (std::size_t idx : sampledIndices) {
         const auto& theta = particles[idx];
         for (std::size_t i = 0; i < paramNames.size(); ++i) {
-            model.getParameters().add(
-                ast::Parameter(paramNames[i], ast::Expression::number(theta[i])));
+            setTrialParameter(model, paramNames[i], theta[i]);
         }
         model.getParameters().evaluateAll();
         model.refreshParameterDependentCompartments();
 
         for (std::size_t rep = 0; rep < replicateCount; ++rep) {
             try {
-                engine::GeneratedNetwork netCopy = network;
-                netCopy.resetSimulationSession();
-                const auto& seeds = model.getSeedSpecies();
-                for (std::size_t k = 0; k < seeds.size() && k < netCopy.seedSpeciesIndices.size(); ++k) {
-                    const std::size_t spIdx = netCopy.seedSpeciesIndices[k];
-                    if (spIdx < netCopy.species.size()) {
-                        const double amt = seeds[k].getAmount().evaluate([&](const std::string& nm) {
-                            return model.getParameters().evaluate(nm);
-                        }, 0.0);
-                        if (std::isfinite(amt)) {
-                            netCopy.species.get(spIdx).setAmount(amt);
-                        }
-                    }
-                }
+                const auto netCopy = cloneNetworkWithRefreshedSeeds(model, network);
 
                 engine::OdeIntegrator integ(model, netCopy);
                 engine::OdeOptions odeOpts;
