@@ -965,3 +965,78 @@ Persistent log of daily adversarial bug-hunting and bug-fixing passes across `Ru
   - `.net` (`NetWriter` -> `NetReader`) round-trips on `Arrhenius`, `substanceUnits("Concentration")`, `delay=`/`delay()`, `time`-dependent params, `Species` count-relation observables, `tfun`, and local functions in compartments; `BnglWriter` round-trips.
   - `PythonExportWriter` (`writeCPYfile`) executed across 17 models including DDE (`delay=`, `NonConsuming`, 2 lags, `time`-dependent rate, zero-order, fixed `$`, compartments, `Sat`, `t_start > 0`, `step`-TFUN) and math builtins; compiled SUNDIALS `CppExportWriter` (`writeCPPfile`) across math builtins, `substanceUnits("Concentration")`, fixed `$` + compartments, `time`-dependent params, `Species` count-relation observables, and `step`-TFUN.
   - `XmlWriter` -> native `NFsim` across 1-arg local functions, `Species` count-relation observables, `DeleteMolecules`, `if()`, `Arrhenius`, fixed `$`, and `{MatchOnce}` homodimer; fail-closed `bng3_events` guards verified on `writeCPYfile`, `writeCPPfile`, `writeMfile`, `writeMexfile`, `writeXML`, `writeLatex`, `writeNET`, `sympy_odes`, `identifiability`, and `XppOdeWriter`.
+
+---
+
+## 2027-01-01
+
+- **Base**: `origin/fix/daily-redteam-2026-12-31` (`addb5199`, stacked on PR `#69`) in `akutuva21/BNG3`
+- **Branch**: `fix/daily-redteam-2027-01-01`
+- **Hunted lanes** (rotation: lanes 5/7 and 2/3/9 hunted on 12-31 / 12-30):
+  - **Lane 1**: Parser, Lexer, Expressions & Actions (`cpp/actions/ActionDispatch.cpp`, `cpp/actions/InMemoryActionExecutor.cpp`, `cpp/parser/`, `cpp/ast/`: multi-phase `setParameter`/`setConcentration`/`addConcentration`/`saveConcentrations`/`resetConcentrations`/`saveParameters`/`resetParameters`/`setVolume`, `parameter_scan`/`bifurcate`, `substanceUnits("Concentration")`, `sample_times`, `t_start`, `print_functions`, `steady_state`, `stop_if`, `readFile`, function argument shadowing, nested multi-arg functions, line continuations, variadic builtins vs `BNG2.pl` 2.9.5 + `run_network` and exact analytical solutions)
+  - **Lane 8**: Python API, CLI, Bindings & Analysis Engines (`python/bionetgen/`, `cpp/analysis/`: `BifurcationAnalyzer`, `FimAnalyzer`, `LnaAnalyzer`, `FluxAnalyzer`, `QssaReducer`, `ParameterEstimation`, `FirstPassageTime`, `bionetgen.scan`, `sensitivity`, `gsa`, `petab`, `bngir`, `semantic_equal`, `cli` vs exact analytical laws and `OdeIntegrator`)
+- **Open PRs deduplicated against**: `#76`/`#47`/`#30` (`fix/cov-blindspots-*`: JAX step-table/trig/SSA, MCP perturbation scores), `#75`/`#74`/`#68`/`#59`/`#58`/`#53`/`#46`/`#41` (`fix/oracle-fuzz-*`: SBML atomizer & CVODE delay reinit), `#73`/`#67`/`#57`/`#52`/`#45`/`#40`/`#28` (`perf/daily-wasm-*`), `#72`/`#50`/`#44`/`#36`/`#29` (`perf/evolve-*`), `#70`/`#66`/`#55`/`#49`/`#43`/`#39`/`#32` (`chore/daily-code-health-*`), `#69`/`#65`/`#54`/`#48`/`#42`/`#37`/`#31` (red-team stack, `#69` stack base), `#64`–`#60` (`review/*` opt-in features: catalytic families, IDA constraint preconditioner, pseudo-arclength continuation, block-forward FIM, selected-endpoint LNA), `#51` (`chore/upstream-sync-2026-12-28`), `#38`/`#35` (`perf/daily-netgen-nfnext-*`), `#34` (`docs/weekly-sync-2026-12-25`). Open issues deduplicated against: `#71`, `#56`, `#33`, `#26`.
+
+### Fixed Bugs
+
+1. **RT-2027-01-01-01 (High — `cpp/analysis/BifurcationAnalyzer.cpp`)**: `BifurcationAnalyzer::analyze()` ignored parameter-dependent seed species and fixed `$species` amounts across parameter sweeps, producing completely flat, erroneous steady-state branches whenever the swept parameter controlled a fixed bath/input species (`$Input() inp`) or conserved total pool (`A() Atot0`); additionally lacked a fail-closed guard for delayed reactions, crashing inside CVODE with flag `-3`.
+   - **Minimal reproducers**:
+     - `$Input() inp`, `A() 10`, `B() 0`, `Input() + A() -> Input() + B() 1`, `B() -> A() 1`, sweeping `inp` over `[0.5, 4.0]`.
+     - `A() Atot0`, `B() 0`, `A() <-> B() 2, 1`, sweeping `Atot0` over `[5.0, 25.0]`.
+     - `A() -> B() k delay=0.5`, sweeping `k` over `[0.5, 2.0]`.
+   - **Independent oracle comparison (exact closed-form steady-state laws)**: Exact `B* = 10*inp/(inp+1)` spans `3.3333..8.0`, and `B* = (2/3)*Atot0` spans `3.3333..16.6667`. Before fix, `BifurcationAnalyzer::analyze` returned flat `B* = 5.0` (up to `37.5%` / `3.0` error) and flat `B* = 6.6667` (up to `60%` / `10.0` error) at every sweep point, and crashed with `CVODE failed with flag -3` on delayed rules. After fix, both forward and backward branches match exact steady states to `< 1e-5` and delayed rules fail closed with `std::runtime_error`.
+   - **Root cause**: `yRef`/`yIRef` were captured once from the initial network before the sweep, and `runSweep` / `solveAtParam` copied `network` verbatim without calling `setTrialParameter` + `cloneNetworkWithRefreshedSeeds(model, network)` or updating the conservation-manifold reference state for each `pVal`.
+   - **Fix commit**: `42669d07` (`fix(analysis): refresh parameter-dependent seed and fixed species in BifurcationAnalyzer`).
+   - **Regression test**:
+     - `tests/cpp/test_analysis_interchange.cpp` — `BifurcationAnalyzer refreshes parameter-dependent fixed and seed species across sweeps`
+
+2. **RT-2027-01-01-02 (Critical — `cpp/analysis/BifurcationAnalyzer.cpp`)**: `BifurcationAnalyzer::attributeBifurcation()` evaluated eigenvalues on the full `nS x nS` Jacobian instead of the reduced dynamic subspace, double-multiplied `isAbsoluteFlux` (`Sat`/`MM`/`Hill`/`TotalRate`) fluxes by reactant concentrations, mutated fixed `$species` derivatives when scaling reactions, and failed to reject delayed semantics.
+   - **Minimal reproducers**:
+     - Conserved reversible cycle `R1: A() -> B() 2`, `R2: B() -> A() 1` at equilibrium `(10/3, 20/3)`.
+     - Michaelis-Menten saturation `R_in: 0 -> A() 5`, `R_sat: A() -> 0 Sat(10, 5)` at `A = 5`.
+     - Fixed enzyme/substrate consumption `$E() 2`, `S() 5`, `R_in: 0 -> S() 5`, `R_deg: E() + S() -> 0 0.5`.
+   - **Independent oracle comparison (exact analytical dynamic eigenvalues and sensitivities)**:
+     - Conserved `A <-> B`: exact dynamic `lambda = -3.0`, `d(lambda)/ds(R1) = -2.0` (`66.7%`), `d(lambda)/ds(R2) = -1.0` (`33.3%`). Before fix: `baselineMaxRealEigenvalue = -3.38e-18` (trivial zero conservation eigenvalue) and sensitivities `~1e-14` noise (`94.5%` / `5.5%`).
+     - `Sat(10, 5)`: exact `d(lambda)/ds(R_sat) = -0.5`. Before fix: `-7.5` (**15x wrong** due to multiplying `isAbsoluteFlux` rate by `A = 5` a second time).
+     - Fixed `$E()`: exact dynamic `lambda = -1.0`, `d(lambda)/ds(R_deg) = -1.0`. Before fix: `baseline = -1.26e-16`, `sens = +4.84e-14`.
+     - After fix, all three match analytical values to `< 1e-3` (and delayed models fail closed).
+   - **Root cause**: `attributeBifurcation` did not project `Jfull` onto `sub = DenseLinAlg::conservedSubspace(N, fixedSpecies)` via `J_I = P_I * Jfull * L`, omitted `if (!cr.isAbsoluteFlux)` before multiplying by `y[ri]`, and omitted `if (!fixedSpecies[idx])` when applying reaction stoichiometry.
+   - **Fix commit**: `eca17399` (`fix(analysis): use reduced dynamic Jacobian and respect isAbsoluteFlux/fixed species in attributeBifurcation`).
+   - **Regression test**:
+     - `tests/cpp/test_analysis_interchange.cpp` — `BifurcationAnalyzer::attributeBifurcation uses reduced dynamic Jacobian, respects isAbsoluteFlux, and preserves fixed species`
+
+3. **RT-2027-01-01-03 (High — `cpp/analysis/QssaReducer.cpp`)**: `QssaReducer::reduce()` hardcoded `t = 0.0` in all 5 `integ.derivs(...)` calls (`computeFdJacobian`, `solveFastQssa`, and `slowDerivs`), freezing time-dependent drives/rates at `t = 0` (`78.6%` error and false rejection on valid fast-slow systems), and silently ran without rejecting delayed semantics or native events.
+   - **Minimal reproducer**: Slow->fast->slow cascade `0 -> A() 1 + 5*time()`, `A() -> B() 0.5`, `B() -> C() 100.0`, `C() -> 0 0.2` (`t_end = 2.0`, spectral gap `200`), plus delayed reaction and `bng3_events` models.
+   - **Independent oracle comparison (CVODE full reference trajectory & exact QSSA)**: Before fix, `QssaReducer::reduce` returned `accepted = false`, `maxRelativeError = 0.7863` (`78.6%` error) on the time-dependent cascade and did not throw on delayed or event-bearing models. After fix, `accepted = true`, `maxRelativeError < 0.01`, `fastSpeciesNames == ["B()"]`, and delayed/event models throw `std::runtime_error`.
+   - **Root cause**: `computeFdJacobian`, `solveFastQssa`, and `slowDerivs` passed literal `0.0` to `integ.derivs()` instead of the midpoint Jacobian time `fullRes.timePoints[evalIdx]` and RK4 stage times `tStage`, `tStage + 0.5*dt`, `tStage + dt`, and `QssaReducer::reduce` lacked `requireNoDelayedSemantics` and `!model.getEvents().empty()` guards.
+   - **Fix commit**: `43ea692d` (`fix(analysis): evaluate time-dependent RHS/Jacobian at stage times in QssaReducer and fail closed on delays/events`).
+   - **Regression test**:
+     - `tests/cpp/test_analysis_interchange.cpp` — `QssaReducer evaluates time-dependent rates at stage times and rejects delayed/event models`
+
+4. **RT-2027-01-01-04 (Critical — `cpp/analysis/ParameterEstimation.cpp`)**: `ParameterEstimation::makeBnglSseObjective()` set `opts.tStart = timePoints.front()` instead of `0.0` and passed raw `timePoints` directly to `OdeOptions::sampleTimes`, time-shifting every simulated trajectory when observations start at `t > 0` and silently returning `1e30` penalty on replicate or unsorted timestamps.
+   - **Minimal reproducer**: `A() -> B() k` (`A(0) = 100`, true `k = 1.0`) with exact observations `100*exp(-t)` at `t = [1.0, 2.0, 3.0]` and unsorted/replicate `t = [2.0, 1.0, 1.0, 3.0]`.
+   - **Independent oracle comparison (exact exponential decay `100*exp(-k*t)`)**: Before fix, evaluating SSE at the exact true parameter `k = 1.0` on `t = [1, 2, 3]` returned `4609.72` (instead of `0.0`), Nelder-Mead converged to `k = 1.94` (**+94% error**, `bestCost = 4004.95`), and replicate/unsorted timestamps returned `1e30`. After fix, `sseFn({1.0}) < 1e-7` for positive-only, replicate/unsorted, and `t = [0.0]` datasets, Nelder-Mead recovers `k = 1.0` to `< 1e-4`, and negative/NaN timestamps fail closed up front.
+   - **Root cause**: `opts.tStart = timePoints.front()` placed the model's `t = 0` initial condition at `timePoints.front()`, and passing duplicate/unsorted timestamps directly to `OdeIntegrator::integrate` triggered `sample_times must be strictly increasing`, which `catch (...)` converted into `sse = 1e30`.
+   - **Fix commit**: `2cb9df0f` (`fix(analysis): integrate makeBnglSseObjective from t=0 and support replicate/unsorted timestamps`).
+   - **Regression test**:
+     - `tests/cpp/test_analysis_interchange.cpp` — `ParameterEstimation::makeBnglSseObjective integrates from t=0 for positive, unsorted, and replicate timestamps`
+
+5. **RT-2027-01-01-05 (High — `cpp/analysis/ParameterEstimation.cpp`)**: `ParameterEstimation::posteriorPredictive()` (also exposed via Python `bionetgen._bionetgen_cpp.analysis.posterior_predictive` and MCP `posterior_predictive`) manually overwrote each seed species' amount per entry instead of using `setTrialParameter` + `cloneNetworkWithRefreshedSeeds()`, silently overwriting isomorphic duplicate seed species and bypassing seed-amount normalization.
+   - **Minimal reproducer**: Isomorphic duplicate seed species `A(b!1).B(a!1) X0` + `B(a!1).A(b!1) Y0` with `A(b!1).B(a!1) -> A(b) + B(a) k`, particle `[X0=15, Y0=25, k=1.0]`.
+   - **Independent oracle comparison (exact decay `40*exp(-t)` and `NetworkGenerator` seed accumulation)**: Exact `AB(0) = 40.0`, `AB(1) = 14.7152`. Before fix, `posteriorPredictive` returned `AB(0) = 25.0` and `AB(1) = 9.1970` (**-37.5% error**). After fix, both C++ and Python APIs return `AB(0) = 40.0`, `AB(1) = 14.7152` to `< 1e-5`.
+   - **Root cause**: Duplicated manual loop calling `netCopy.species.get(spIdx).setAmount(amt)` per seed entry instead of reusing `setTrialParameter` and `cloneNetworkWithRefreshedSeeds(model, network)`.
+   - **Fix commit**: `40351c65` (`fix(analysis): reuse setTrialParameter and cloneNetworkWithRefreshedSeeds in posteriorPredictive`).
+   - **Regression tests**:
+     - `tests/cpp/test_analysis_interchange.cpp` — `ParameterEstimation::posteriorPredictive accumulates isomorphic duplicate seed species and preserves seed normalization`
+     - `tests/python/test_redteam_2027_01_01.py::test_posterior_predictive_accumulates_isomorphic_duplicate_seed_species`
+
+### Deferred / Reproduced Only
+
+- None.
+
+### Probed / Clean Surfaces
+
+- **Lane 1 — Parser, Lexer, Expressions & Actions (vs `BNG2.pl` 2.9.5 + `run_network` & exact analytical laws)**:
+  - `ActionDispatch` (`bng_cpp`) vs `BNG2.pl`: `parameter_scan` (derived seed/rate/compartment volume, `par_scan_vals`, `log_scale=>1`, `reset_conc=>0/1`, `t_start > 0`, descending `par_min > par_max`, `setConcentration` before scan), `bifurcate` (linear & bistable Schlögl forward/backward `.scan`), `setParameter` formula retention (`k = "2*k0"` then mutating `k0`), `saveParameters`/`resetParameters` with derived parameters, `setConcentration`/`addConcentration` (with `substanceUnits("Concentration")`, negative deltas, expressions, pre-`generate_network`, fixed `$` species), `saveConcentrations`/`resetConcentrations` (multiple named labels, after `setParameter`), `setVolume` (expression & followed by unrelated `setParameter`), `print_functions=>1`, `sample_times` (positive start & `continue=>1`), `t_start > 0`, `simulate_ode` legacy alias, `steady_state=>1` + `continue=>1`, `readFile` on `.net` in model directory, line continuations with trailing spaces, user parameters shadowing `pi`/`e`, function-argument shadowing and nested multi-arg functions, and `InMemoryActionExecutor` multi-phase protocols.
+- **Lane 8 — Python API, CLI, Bindings & Analysis Engines (vs exact analytical laws & native ODE)**:
+  - `FimAnalyzer::analyze` (exact forward variational sensitivities on fixed `$E`, homodimer + compartment `Vc`, zero-order compartmental synthesis, `Arrhenius` energy patterns, `tStart > 0`, and FD fallback on `delay=`), `LnaAnalyzer::analyzeSteadyState` (birth-death, compartment `Vc=4`, homodimer conservation subspace, fail-closed on `delay=`), `FluxAnalyzer::analyzeTrajectory` (`Sat` + homodimer + compartment, residual `1.8e-15`), `FirstPassageTime::analyze` (homodimer exact hitting time), `ParameterEstimation::sobolAnalyzeBngl` (seed parameter Sobol indices), `bionetgen.petab.evaluate_nll` (positive-only measurement times `t = [1, 2, 3]`), `bionetgen.parameter_scan` (serial vs `parallel=2` on derived compartment+seed), `bionetgen.sensitivity_analysis` (`steady_state=True`), `bionetgen.semantic_equal` (delay, compartment volume, Arrhenius energy differences), `BioNetGenModel.set_parameter` on derived compartment+seed, and `python3 -m bionetgen run` CLI.
