@@ -4032,3 +4032,113 @@ end model
             std::runtime_error);
     }
 }
+
+TEST_CASE("QssaReducer evaluates time-dependent rates at stage times and rejects delayed/event models", "[analysis][qssa][redteam]") {
+    // 1) Time-dependent slow drive feeding a slow->fast->slow cascade (A -> B [fast] -> C)
+    //    Fast intermediate B has |J_BB| = 100 vs slow modes 0.5 and 0.2 (spectral gap = 200).
+    //    With t frozen at 0.0, drive(t)=1+5*t stays stuck at 1.0 (>70% error, rejected).
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k_ab 0.5
+  k_bc 100.0
+  k_deg 0.2
+end parameters
+begin molecule types
+  A()
+  B()
+  C()
+end molecule types
+begin seed species
+  A() 2.0
+  B() 0.01
+  C() 1.0
+end seed species
+begin functions
+  drive() = 1.0 + 5.0 * time()
+end functions
+begin reaction rules
+  0 -> A() drive()
+  A() -> B() k_ab
+  B() -> C() k_bc
+  C() -> 0 k_deg
+end reaction rules
+end model
+)bngl");
+        bng::analysis::QssaOptions opts;
+        opts.tEnd = 2.0;
+        opts.nSteps = 40;
+        const auto q = bng::analysis::QssaReducer::reduce(*model, net, opts);
+        CHECK(q.accepted);
+        CHECK(q.timescaleGapRatio > 100.0);
+        CHECK(q.maxRelativeError < 0.01);
+        REQUIRE(q.fastSpeciesNames.size() == 1);
+        CHECK(q.fastSpeciesNames[0] == "B()");
+    }
+
+    // 2) Delayed reaction fails closed
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  kf 100.0
+  kr 100.0
+  kd 0.5
+end parameters
+begin molecule types
+  X()
+  Y()
+  Z()
+end molecule types
+begin seed species
+  X() 5.0
+  Y() 5.0
+end seed species
+begin reaction rules
+  X() <-> Y() kf, kr
+  Y() -> Z() kd delay=0.5
+end reaction rules
+end model
+)bngl");
+        CHECK_THROWS_AS(bng::analysis::QssaReducer::reduce(*model, net), std::runtime_error);
+    }
+
+    // 3) Native events fail closed
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  kf 100.0
+  kr 100.0
+  kd 0.5
+end parameters
+begin molecule types
+  X()
+  Y()
+end molecule types
+begin seed species
+  X() 5.0
+  Y() 5.0
+end seed species
+begin observables
+  Molecules Xtot X()
+end observables
+begin reaction rules
+  X() <-> Y() kf, kr
+  Y() -> 0 kd
+end reaction rules
+begin bng3_events version 1
+  event "kick"
+    trigger: time >= 1.0
+    initial_value: true
+    persistent: true
+    use_values_from_trigger_time: true
+    assignment: Xtot = 10.0
+  end event
+end bng3_events
+end model
+)bngl");
+        CHECK_THROWS_AS(bng::analysis::QssaReducer::reduce(*model, net), std::runtime_error);
+    }
+}
