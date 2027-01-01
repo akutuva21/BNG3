@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -16,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -803,15 +806,72 @@ std::string formatSpecies(const ast::Species& species) {
     return species.canonicalName();
 }
 
+std::string formatNetDouble(double value) {
+    char buf[32];
+    const int n = std::snprintf(buf, sizeof(buf), "%.17g", value);
+    return n > 0 ? std::string(buf, static_cast<std::size_t>(n)) : std::string("0");
+}
+
+class NetTextWriter {
+public:
+    explicit NetTextWriter(std::size_t reserveBytes = 1024) {
+        buf_.reserve(reserveBytes);
+    }
+
+    NetTextWriter& operator<<(const char* s) {
+        if (s) buf_.append(s);
+        return *this;
+    }
+
+    NetTextWriter& operator<<(std::string_view s) {
+        buf_.append(s.data(), s.size());
+        return *this;
+    }
+
+    NetTextWriter& operator<<(const std::string& s) {
+        buf_.append(s);
+        return *this;
+    }
+
+    NetTextWriter& operator<<(char c) {
+        buf_.push_back(c);
+        return *this;
+    }
+
+    NetTextWriter& operator<<(double v) {
+        char tmp[32];
+        const int n = std::snprintf(tmp, sizeof(tmp), "%.17g", v);
+        if (n > 0) buf_.append(tmp, static_cast<std::size_t>(n));
+        else buf_.push_back('0');
+        return *this;
+    }
+
+    template <typename IntT,
+              std::enable_if_t<std::is_integral_v<IntT> && !std::is_same_v<IntT, bool> &&
+                                   !std::is_same_v<IntT, char>,
+                               int> = 0>
+    NetTextWriter& operator<<(IntT v) {
+        char tmp[32];
+        auto [ptr, ec] = std::to_chars(tmp, tmp + sizeof(tmp), v);
+        if (ec == std::errc{}) {
+            buf_.append(tmp, static_cast<std::size_t>(ptr - tmp));
+        }
+        return *this;
+    }
+
+    std::string&& takeString() noexcept { return std::move(buf_); }
+
+private:
+    std::string buf_;
+};
+
 std::string formatFactor(double factor) {
     if (factor == 0.0 ||
         (std::abs(factor) >= 0.5 && std::abs(factor) < 1e15 &&
          std::abs(factor - std::round(factor)) < 1e-9)) {
         return std::to_string(static_cast<long long>(std::llround(factor)));
     }
-    std::ostringstream out;
-    out << std::setprecision(17) << factor;
-    return out.str();
+    return formatNetDouble(factor);
 }
 
 std::string compactExpression(std::string text) {
@@ -871,33 +931,31 @@ std::string compactExpression(std::string text) {
 std::string formatSpeciesAmount(const ast::Species& species,
                                 const ast::Model& model,
                                 const compile::CompiledModel& compiledModel) {
-    const auto speciesLabel = species.getSpeciesGraph().canonicalLabel();
-    for (std::size_t i = 0; i < model.getSeedSpecies().size(); ++i) {
-        const auto& seed = model.getSeedSpecies()[i];
-        if (std::abs(species.getAmount()) > 1e-12 &&
-            seed.getCanonicalLabel() == speciesLabel &&
-            seed.isConstant() == species.isConstant() &&
-            seed.getCompartment() == species.getCompartment() &&
-            species.getSpeciesGraph().graphIsomorphicTo(seed.getGraph())) {
-            try {
-                const double initialAmount = engine::NetworkGenerator::normalizeSeedAmount(
-                    compiledModel, compiledModel.seeds().at(i));
-                if (species.getAmount() == initialAmount) {
-                    // Keep the source expression only while the live network
-                    // still has that seed's initial amount.
-                    return seed.getAmount().toString();
+    if (std::abs(species.getAmount()) > 1e-12 && !model.getSeedSpecies().empty()) {
+        const auto speciesLabel = species.getSpeciesGraph().canonicalLabel();
+        for (std::size_t i = 0; i < model.getSeedSpecies().size(); ++i) {
+            const auto& seed = model.getSeedSpecies()[i];
+            if (seed.getCanonicalLabel() == speciesLabel &&
+                seed.isConstant() == species.isConstant() &&
+                seed.getCompartment() == species.getCompartment() &&
+                species.getSpeciesGraph().graphIsomorphicTo(seed.getGraph())) {
+                try {
+                    const double initialAmount = engine::NetworkGenerator::normalizeSeedAmount(
+                        compiledModel, compiledModel.seeds().at(i));
+                    if (species.getAmount() == initialAmount) {
+                        // Keep the source expression only while the live network
+                        // still has that seed's initial amount.
+                        return seed.getAmount().toString();
+                    }
+                } catch (const std::exception&) {
+                    // Dynamic or otherwise unnormalizable seeds are emitted from
+                    // the current network state below.
                 }
-            } catch (const std::exception&) {
-                // Dynamic or otherwise unnormalizable seeds are emitted from
-                // the current network state below.
             }
         }
     }
 
-    std::ostringstream out;
-    out << std::setprecision(std::numeric_limits<double>::max_digits10)
-        << species.getAmount();
-    return out.str();
+    return formatNetDouble(species.getAmount());
 }
 
 // Check if a self-mapping of a pattern is an exact automorphism:
@@ -982,13 +1040,11 @@ std::size_t countEnergyPatternMatches(const ast::EnergyPattern& energyPattern,
 
 // Render an AST expression for .net output without invalid `--x`, bare `(-k ^ 2)`,
 // or spurious empty `()` on zero-argument observables.
-std::string formatNetExpression(const ast::Expression& expr, const ast::Model& model) {
+std::string formatNetExpressionImpl(const ast::Expression& expr,
+                                    const ast::Model& model,
+                                    bool scaleClockTime,
+                                    double timeScale) {
     using Kind = ast::ExpressionKind;
-    const double timeScale =
-        (compile::unitMode(model) != compile::UnitMode::Off)
-            ? compile::timeUnitToSeconds(model)
-            : 1.0;
-    const bool scaleClockTime = std::abs(timeScale - 1.0) > 1e-12;
     auto isShadowedT = [&]() -> bool {
         if (model.getParameters().contains("t")) return true;
         for (const auto& obs : model.getObservables()) {
@@ -1000,26 +1056,19 @@ std::string formatNetExpression(const ast::Expression& expr, const ast::Model& m
         return false;
     };
     auto formatScaledTime = [&]() -> std::string {
-        std::ostringstream out;
-        out << "(time / " << std::setprecision(std::numeric_limits<double>::max_digits10)
-            << timeScale << ")";
-        return out.str();
+        return "(time / " + formatNetDouble(timeScale) + ")";
     };
     auto joinArgs = [&](const std::vector<ast::Expression>& args) {
-        std::ostringstream out;
+        std::string out;
         for (std::size_t i = 0; i < args.size(); ++i) {
-            if (i > 0) out << ", ";
-            out << formatNetExpression(args[i], model);
+            if (i > 0) out.append(", ", 2);
+            out.append(formatNetExpressionImpl(args[i], model, scaleClockTime, timeScale));
         }
-        return out.str();
+        return out;
     };
     switch (expr.kind()) {
-    case Kind::Number: {
-        std::ostringstream out;
-        out << std::setprecision(std::numeric_limits<double>::max_digits10)
-            << expr.numberValue();
-        return out.str();
-    }
+    case Kind::Number:
+        return formatNetDouble(expr.numberValue());
     case Kind::Identifier:
         if (scaleClockTime &&
             (expr.name() == "time" || (expr.name() == "t" && !isShadowedT()))) {
@@ -1028,7 +1077,7 @@ std::string formatNetExpression(const ast::Expression& expr, const ast::Model& m
         return expr.name();
     case Kind::Unary: {
         const auto& child = expr.args().front();
-        const std::string rendered = formatNetExpression(child, model);
+        const std::string rendered = formatNetExpressionImpl(child, model, scaleClockTime, timeScale);
         const bool needsParens =
             child.kind() == Kind::Unary ||
             ((expr.name() == "-" || expr.name() == "+") &&
@@ -1038,8 +1087,8 @@ std::string formatNetExpression(const ast::Expression& expr, const ast::Model& m
                            : (expr.name() + rendered);
     }
     case Kind::Binary: {
-        std::string lhs = formatNetExpression(expr.args()[0], model);
-        const std::string rhs = formatNetExpression(expr.args()[1], model);
+        std::string lhs = formatNetExpressionImpl(expr.args()[0], model, scaleClockTime, timeScale);
+        const std::string rhs = formatNetExpressionImpl(expr.args()[1], model, scaleClockTime, timeScale);
         const auto& op = expr.name();
         if ((op == "^" || op == "**") &&
             (expr.args()[0].kind() == Kind::Unary ||
@@ -1048,7 +1097,16 @@ std::string formatNetExpression(const ast::Expression& expr, const ast::Model& m
                std::signbit(expr.args()[0].numberValue()))))) {
             lhs = "(" + lhs + ")";
         }
-        return "(" + lhs + " " + op + " " + rhs + ")";
+        std::string out;
+        out.reserve(lhs.size() + op.size() + rhs.size() + 4);
+        out.push_back('(');
+        out.append(lhs);
+        out.push_back(' ');
+        out.append(op);
+        out.push_back(' ');
+        out.append(rhs);
+        out.push_back(')');
+        return out;
     }
     case Kind::Function: {
         if (scaleClockTime && expr.args().empty() &&
@@ -1056,7 +1114,7 @@ std::string formatNetExpression(const ast::Expression& expr, const ast::Model& m
             return formatScaledTime();
         }
         const auto canonIt = builtinCanonicalName.find(expr.name());
-        const std::string name =
+        const std::string& name =
             canonIt != builtinCanonicalName.end() ? canonIt->second : expr.name();
         return name + "(" + joinArgs(expr.args()) + ")";
     }
@@ -1067,36 +1125,51 @@ std::string formatNetExpression(const ast::Expression& expr, const ast::Model& m
         return expr.name() + "(" + joinArgs(expr.args()) + ")";
     }
     case Kind::TableFunction: {
-        std::ostringstream out;
-        out << "tfun(";
+        std::string out;
+        out.reserve(64);
+        out.append("tfun(", 5);
         if (!expr.tableFilePath().empty()) {
             const char quote =
                 (expr.tableFilePath().find('\'') == std::string::npos) ? '\'' : '"';
-            out << quote << expr.tableFilePath() << quote;
+            out.push_back(quote);
+            out.append(expr.tableFilePath());
+            out.push_back(quote);
         } else {
             const auto writeValues = [&](const std::vector<double>& values) {
-                out << '[';
+                out.push_back('[');
                 for (std::size_t i = 0; i < values.size(); ++i) {
-                    if (i > 0) out << ", ";
-                    out << std::setprecision(17) << values[i];
+                    if (i > 0) out.append(", ", 2);
+                    out.append(formatNetDouble(values[i]));
                 }
-                out << ']';
+                out.push_back(']');
             };
             writeValues(expr.tableXValues());
-            out << ", ";
+            out.append(", ", 2);
             writeValues(expr.tableYValues());
         }
         if (!expr.args().empty()) {
-            out << ", " << formatNetExpression(expr.args().front(), model);
+            out.append(", ", 2);
+            out.append(formatNetExpressionImpl(expr.args().front(), model, scaleClockTime, timeScale));
         }
         if (expr.tableMethod() != "linear") {
-            out << ", method=>\"" << expr.tableMethod() << "\"";
+            out.append(", method=>\"", 11);
+            out.append(expr.tableMethod());
+            out.push_back('"');
         }
-        out << ')';
-        return out.str();
+        out.push_back(')');
+        return out;
     }
     }
     return expr.toBnglString();
+}
+
+std::string formatNetExpression(const ast::Expression& expr, const ast::Model& model) {
+    const double timeScale =
+        (compile::unitMode(model) != compile::UnitMode::Off)
+            ? compile::timeUnitToSeconds(model)
+            : 1.0;
+    const bool scaleClockTime = std::abs(timeScale - 1.0) > 1e-12;
+    return formatNetExpressionImpl(expr, model, scaleClockTime, timeScale);
 }
 
 struct ArrheniusInfo {
@@ -3308,19 +3381,44 @@ std::string NetWriter::writeToString(ast::Model& model, const engine::GeneratedN
     return writeToString(model, network, NetWriterOptions{});
 }
 
-std::string NetWriter::writeToString(ast::Model& model, const engine::GeneratedNetwork& network, const NetWriterOptions& writerOpts) {
-    std::ostringstream out;
-    write(out, model, network, writerOpts);
-    return out.str();
+void NetWriter::write(std::ostream& out, ast::Model& model, const engine::GeneratedNetwork& network, const NetWriterOptions& writerOpts) {
+    const std::string rendered = writeToString(model, network, writerOpts);
+    out.write(rendered.data(), static_cast<std::streamsize>(rendered.size()));
 }
 
-void NetWriter::write(std::ostream& out, ast::Model& model, const engine::GeneratedNetwork& network, const NetWriterOptions& writerOpts) {
+std::string NetWriter::writeToString(ast::Model& model, const engine::GeneratedNetwork& network, const NetWriterOptions& writerOpts) {
     compile::requireNoNativeEvents(model, "NET export");
     std::optional<compile::CompiledModel> ownedCompiled;
     const compile::CompiledModel& compiledModel = writerOpts.precompiled
         ? *writerOpts.precompiled
         : ownedCompiled.emplace(model);
     const engine::ObservableProjection projection(compiledModel);
+
+    NetTextWriter out(
+        network.species.size() * 80 + network.reactions.size() * 64 +
+        model.getParameters().all().size() * 32 + 1024);
+
+    bool anyModelAbsoluteFluxRule = false;
+    bool anyModelTotalRateRule = false;
+    for (const auto& rule : model.getReactionRules()) {
+        const bool isTr = compile::isTotalRateRule(rule);
+        if (isTr) {
+            anyModelTotalRateRule = true;
+            if (rule.isAbsoluteFlux()) {
+                anyModelAbsoluteFluxRule = true;
+            }
+        }
+    }
+    const auto isAbsFluxRxn = [&](const ast::Rxn& rxn) -> bool {
+        return rxn.isAbsoluteFlux() ||
+               (anyModelAbsoluteFluxRule &&
+                compile::isAbsoluteFluxReaction(model, rxn.getOriginRuleName()));
+    };
+    const auto isTotalRateRxn = [&](const ast::Rxn& rxn, bool absFlux) -> bool {
+        return absFlux ||
+               (anyModelTotalRateRule &&
+                hasTotalRateModifier(model, rxn.getOriginRuleName()));
+    };
 
     out << "# Created by bng_cpp\n";
     if (!model.getVersion().empty()) {
@@ -3337,8 +3435,7 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
     }
     std::string absoluteFluxReactionIndices;
     for (std::size_t index = 0; index < network.reactions.size(); ++index) {
-        if (!compile::isAbsoluteFluxReaction(model,
-                                             network.reactions.all()[index])) {
+        if (!isAbsFluxRxn(network.reactions.all()[index])) {
             continue;
         }
         if (!absoluteFluxReactionIndices.empty()) absoluteFluxReactionIndices += ',';
@@ -3452,7 +3549,14 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
     }
 
     std::map<std::size_t, std::pair<std::string, ast::Expression>> dynamicCompRateFunctions;
-    {
+    bool hasAnyDynamicCompartment = false;
+    for (const auto& comp : model.getCompartments()) {
+        if (compartmentIsDynamic(comp, model)) {
+            hasAnyDynamicCompartment = true;
+            break;
+        }
+    }
+    if (hasAnyDynamicCompartment) {
         std::unordered_set<std::string> occupiedFuncNames = occupiedParameterNames;
         for (const auto& func : model.getFunctions()) {
             occupiedFuncNames.insert(func.getName());
@@ -3470,10 +3574,8 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
         std::size_t compFuncCounter = 0;
         for (std::size_t rxnIdx = 0; rxnIdx < network.reactions.size(); ++rxnIdx) {
             const auto& reaction = network.reactions.all()[rxnIdx];
-            const bool absoluteFlux = compile::isAbsoluteFluxReaction(model, reaction);
-            const bool totalRate =
-                hasTotalRateModifier(model, reaction.getOriginRuleName()) ||
-                absoluteFlux;
+            const bool absoluteFlux = isAbsFluxRxn(reaction);
+            const bool totalRate = isTotalRateRxn(reaction, absoluteFlux);
             if (totalRate || absoluteFlux) continue;
             const auto dynUnit = dynamicUnitConversionExpression(reaction, model, network);
             if (!dynUnit.has_value()) continue;
@@ -3593,17 +3695,15 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
                 << formatNetExpression(parameter.getExpression(), model)
                 << parameterCommentSuffix(parameter.getName()) << '\n';
         } else {
-            std::ostringstream valStr;
-            valStr << std::setprecision(std::numeric_limits<double>::max_digits10) << parameter.getValue();
             out << "    " << parameterIndex++ << " " << parameter.getName() << " "
-                << valStr.str() << parameterCommentSuffix(parameter.getName()) << '\n';
+                << parameter.getValue() << parameterCommentSuffix(parameter.getName()) << '\n';
         }
     }
     for (const auto& [name, expression] : delayParameters) {
         out << "    " << parameterIndex++ << " " << name << " ";
         if (writerOpts.evaluateExpressions) {
             const auto value = engine::delayedTime(expression, model);
-            out << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
+            out << value;
         } else {
             out << expression.toBnglString();
         }
@@ -3627,9 +3727,7 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
                     }
                     return 0.0;
                 });
-            std::ostringstream voss;
-            voss << std::setprecision(std::numeric_limits<double>::max_digits10) << val;
-            return voss.str();
+            return formatNetDouble(val);
         } catch (...) {
             return compactExpression(info.expression);
         }
@@ -3651,10 +3749,8 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
                 }
                 std::sort(sorted.begin(), sorted.end());
                 for (const auto& [specIdx, paramPair] : sorted) {
-                    std::ostringstream voss;
-                    voss << std::setprecision(std::numeric_limits<double>::max_digits10) << paramPair.second;
                     out << "    " << parameterIndex++ << " " << paramPair.first << " "
-                        << voss.str() << '\n';
+                        << paramPair.second << '\n';
                 }
             } else {
                 out << "    " << parameterIndex++ << " " << found->second.paramName << " "
@@ -3710,10 +3806,8 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
                             << compactExpression(formatNetExpression(exprIt->second, model))
                             << "  # ConstantExpression\n";
                     } else {
-                        std::ostringstream voss;
-                        voss << std::setprecision(std::numeric_limits<double>::max_digits10) << pp.second;
                         out << "    " << parameterIndex++ << " " << pp.first << " "
-                            << voss.str() << "  # ConstantExpression\n";
+                            << pp.second << "  # ConstantExpression\n";
                     }
                 }
             }
@@ -3729,8 +3823,7 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
                 !isDynamicCompartment(comp, model)) {
                 out << formatNetExpression(*comp.getVolumeExpression(), model);
             } else {
-                out << std::setprecision(std::numeric_limits<double>::max_digits10)
-                    << comp.getVolume();
+                out << comp.getVolume();
             }
             if (!comp.getParent().empty()) {
                 out << " " << comp.getParent();
@@ -3878,35 +3971,48 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
             out << " delay=" << expression;
             if (reaction.isNonConsuming()) out << " NonConsuming";
         };
-        const bool absoluteFlux = compile::isAbsoluteFluxReaction(model, reaction);
-        const bool totalRate =
-            hasTotalRateModifier(model, reaction.getOriginRuleName()) ||
-            absoluteFlux;
+        const bool absoluteFlux = isAbsFluxRxn(reaction);
+        const bool totalRate = isTotalRateRxn(reaction, absoluteFlux);
         const bool suppressUnitConv = totalRate || absoluteFlux;
+        const auto derivedFound = derivedRateParams.find(reaction.getOriginRuleName());
+        const auto& rateExpr = reaction.getRateExpression();
+        std::optional<ast::Expression> cachedExpandedRate;
+        bool hasCachedImplicitSat = false;
+        const auto ensureExpandedRate = [&]() -> const ast::Expression& {
+            if (!cachedExpandedRate.has_value()) {
+                cachedExpandedRate = ast::partialEvaluate(
+                    expandParameterizedModelFunctions(*rateExpr, model.getFunctions(), 0),
+                    model.getFunctions());
+                hasCachedImplicitSat = containsImplicitSaturatingMacroForArity(
+                    *cachedExpandedRate, reaction.getReactants().size());
+            }
+            return *cachedExpandedRate;
+        };
+        const bool rateExprIsSimpleAtom =
+            rateExpr.has_value() && !hasModelFunctions &&
+            (rateExpr->kind() == ast::ExpressionKind::Identifier ||
+             rateExpr->kind() == ast::ExpressionKind::Number);
         // Perl BNG2 (Rxn.pm::stringID) sorts reactant/product indices for
         // Ele and Function rate laws, but preserves match order for the
         // saturating builtins (MM/Sat/Hill/Arrhenius).
         const bool isElementary = [&]() {
-            const auto derivedFound = derivedRateParams.find(reaction.getOriginRuleName());
             if (derivedFound != derivedRateParams.end()) {
                 // Derived _rateLaw() functions are Perl "Function" type and
                 // sort like Ele; only the saturating builtins keep order,
                 // and those never take the derived-function path.
                 return true;
             }
-            const auto& rateExpr = reaction.getRateExpression();
             if (rateExpr.has_value()) {
                 const auto kind = rateExpr->kind();
                 if (kind == ast::ExpressionKind::Function &&
                     builtinRateLawFunctions.count(rateExpr->name()) > 0) {
                     return false;
                 }
-                const auto expandedRate = ast::partialEvaluate(
-                    expandParameterizedModelFunctions(*rateExpr, model.getFunctions(), 0),
-                    model.getFunctions());
-                if (containsImplicitSaturatingMacroForArity(
-                        expandedRate, reaction.getReactants().size())) {
-                    return false;
+                if (!rateExprIsSimpleAtom) {
+                    (void)ensureExpandedRate();
+                    if (hasCachedImplicitSat) {
+                        return false;
+                    }
                 }
                 if (kind == ast::ExpressionKind::Function) {
                     return true;
@@ -3951,7 +4057,6 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
         out << " ";
         const std::size_t rxnIdx = reactionIndex - 2; // reactionIndex was incremented above
         const auto dynCompIt = dynamicCompRateFunctions.find(rxnIdx);
-        const auto derivedFound = derivedRateParams.find(reaction.getOriginRuleName());
     if (dynCompIt != dynamicCompRateFunctions.end()) {
         out << dynCompIt->second.first;
         writeDelayMetadata();
@@ -4115,7 +4220,7 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
             // so begin reactions stays valid BNG2 .net syntax.
             std::string directModelFunctionName;
             const std::string& origin = reaction.getOriginRuleName();
-            if (!origin.empty()) {
+            if (hasModelFunctions && !origin.empty()) {
                 const bool isRev = origin.rfind("_reverse__", 0) == 0;
                 const std::string baseOrigin = isRev
                     ? origin.substr(std::string("_reverse__").size())
@@ -4143,7 +4248,6 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
             }
             // Check if the rate is a built-in BNG function call (Sat, MM, Hill, etc.)
             // If so, write as "FunctionName arg1 arg2" (space-separated, Perl format)
-            const auto& rateExpr = reaction.getRateExpression();
             if (!directModelFunctionName.empty()) {
                 out << directModelFunctionName;
             } else if (rateExpr.has_value() &&
@@ -4198,14 +4302,11 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
                 }
             } else if (rateExpr.has_value()) {
                 {
-                    const auto expandedRate = ast::partialEvaluate(
-                        expandParameterizedModelFunctions(*rateExpr, model.getFunctions(), 0),
-                        model.getFunctions());
-                    const ast::Expression& emittedExpr =
-                        containsImplicitSaturatingMacroForArity(
-                            expandedRate, reaction.getReactants().size())
-                            ? expandedRate
-                            : *rateExpr;
+                    const ast::Expression& emittedExpr = [&]() -> const ast::Expression& {
+                        if (rateExprIsSimpleAtom) return *rateExpr;
+                        const auto& expandedRate = ensureExpandedRate();
+                        return hasCachedImplicitSat ? expandedRate : *rateExpr;
+                    }();
                     const bool needsParens =
                         std::abs(combinedFactor - 1.0) >= 1e-9 &&
                         (emittedExpr.kind() == ast::ExpressionKind::Binary ||
@@ -4292,6 +4393,7 @@ void NetWriter::write(std::ostream& out, ast::Model& model, const engine::Genera
         out << '\n';
     }
     out << "end groups\n";
+    return out.takeString();
 }
 
 namespace detail {
