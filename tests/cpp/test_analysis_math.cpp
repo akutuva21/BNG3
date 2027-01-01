@@ -1,7 +1,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <vector>
@@ -430,4 +432,232 @@ TEST_CASE("Row units do not turn independent equations into a singular system",
     DenseMatrix inv;
     CHECK(DenseLinAlg::invertMatrix(a, inv));
     CHECK(inv(1, 1) == Approx(1));
+}
+
+TEST_CASE("Blocked GEMM, LU, WY QR, Golub-Kahan SVD, tridiagonal eigen, Schur, Lyapunov and sparse RREF preserve algebraic invariants",
+          "[analysis][math][linalg]") {
+    auto nextRand = [](std::uint64_t& state) -> double {
+        state += 0x9e3779b97f4a7c15ULL;
+        std::uint64_t z = state;
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+        z ^= (z >> 31);
+        return -1.0 + 2.0 * (static_cast<double>(z >> 11) / 9007199254740992.0);
+    };
+    auto frobDiff = [](const DenseMatrix& x, const DenseMatrix& y) -> double {
+        double s = 0.0;
+        for (std::size_t i = 0; i < x.data.size(); ++i) {
+            const double d = x.data[i] - y.data[i];
+            s += d * d;
+        }
+        return std::sqrt(s);
+    };
+    auto frobNorm = [](const DenseMatrix& x) -> double {
+        double s = 0.0;
+        for (double v : x.data) s += v * v;
+        return std::sqrt(s);
+    };
+
+    std::uint64_t rng = 424242ULL;
+
+    // 1. Non-multiple-of-8 blocked matmul + tiled transpose
+    {
+        DenseMatrix A(37, 45), B(45, 53);
+        for (double& v : A.data) v = nextRand(rng);
+        for (double& v : B.data) v = nextRand(rng);
+        const DenseMatrix C = A.matmul(B);
+        DenseMatrix ref(37, 53, 0.0);
+        for (std::size_t i = 0; i < 37; ++i)
+            for (std::size_t k = 0; k < 45; ++k)
+                for (std::size_t j = 0; j < 53; ++j)
+                    ref(i, j) += A(i, k) * B(k, j);
+        CHECK(frobDiff(C, ref) / frobNorm(ref) < 1e-13);
+        CHECK(frobDiff(A.transpose().transpose(), A) == 0.0);
+    }
+
+    // 2. Blocked LU solve and inverse (n = 52 > kNB)
+    {
+        const std::size_t n = 52;
+        DenseMatrix A(n, n, 0.0);
+        std::vector<double> b(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double rowScale = (i % 2 == 0) ? 1e3 : 1e-3;
+            for (std::size_t j = 0; j < n; ++j) A(i, j) = rowScale * nextRand(rng);
+            A(i, i) += rowScale * 10.0;
+            b[i] = rowScale * nextRand(rng);
+        }
+        std::vector<double> x;
+        REQUIRE(DenseLinAlg::trySolveLU(A, b, x));
+        const auto ax = A.matvec(x);
+        for (std::size_t i = 0; i < n; ++i) {
+            CHECK(ax[i] == Approx(b[i]).margin(1e-8 * std::max(1.0, std::abs(b[i]))));
+        }
+        DenseMatrix inv;
+        REQUIRE(DenseLinAlg::invertMatrix(A, inv));
+        const auto I = DenseMatrix::identity(n);
+        const double condScale = frobNorm(A) * frobNorm(inv);
+        CHECK(frobDiff(A.matmul(inv), I) / condScale < 1e-14);
+        CHECK(frobDiff(inv.matmul(A), I) / condScale < 1e-14);
+        // Also check absolute residual on well-scaled 52x52 matrix
+        DenseMatrix Awell(n, n, 0.0);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; j < n; ++j) Awell(i, j) = nextRand(rng);
+            Awell(i, i) += 10.0;
+        }
+        DenseMatrix invWell;
+        REQUIRE(DenseLinAlg::invertMatrix(Awell, invWell));
+        CHECK(frobDiff(Awell.matmul(invWell), I) < 1e-12);
+        CHECK(frobDiff(invWell.matmul(Awell), I) < 1e-12);
+    }
+
+    // 3. Compact WY Block Householder QR (m = 68, n = 35)
+    {
+        DenseMatrix A(68, 35);
+        for (double& v : A.data) v = nextRand(rng);
+        DenseMatrix Q, R;
+        DenseLinAlg::qrDecomposition(A, Q, R);
+        CHECK(frobDiff(Q.matmul(R), A) / frobNorm(A) < 1e-12);
+        CHECK(frobDiff(Q.transpose().matmul(Q), DenseMatrix::identity(68)) < 1e-12);
+        for (std::size_t i = 0; i < 68; ++i)
+            for (std::size_t j = 0; j < std::min(i, std::size_t(35)); ++j)
+                CHECK(std::abs(R(i, j)) < 1e-12);
+    }
+
+    // 4. Chan R-SVD (tall 72x20, wide 18x54) and Golub-Kahan rank-deficient square SVD (40x40, rank 28)
+    {
+        for (const auto [m, n] : std::vector<std::pair<std::size_t, std::size_t>>{{72, 20}, {18, 54}}) {
+            DenseMatrix A(m, n);
+            for (double& v : A.data) v = nextRand(rng);
+            const auto sv = DenseLinAlg::svd(A);
+            DenseMatrix S(m, n, 0.0);
+            for (std::size_t i = 0; i < std::min(m, n); ++i) S(i, i) = sv.singularValues[i];
+            CHECK(frobDiff(sv.U.matmul(S).matmul(sv.V.transpose()), A) / frobNorm(A) < 1e-11);
+            CHECK(frobDiff(sv.U.transpose().matmul(sv.U), DenseMatrix::identity(m)) < 1e-11);
+            CHECK(frobDiff(sv.V.transpose().matmul(sv.V), DenseMatrix::identity(n)) < 1e-11);
+        }
+        DenseMatrix L(40, 28), R(28, 40);
+        for (double& v : L.data) v = nextRand(rng);
+        for (double& v : R.data) v = nextRand(rng);
+        const DenseMatrix A = L.matmul(R);
+        const auto sv = DenseLinAlg::svd(A);
+        CHECK(sv.rank == 28);
+        DenseMatrix S(40, 40, 0.0);
+        for (std::size_t i = 0; i < 40; ++i) S(i, i) = sv.singularValues[i];
+        CHECK(frobDiff(sv.U.matmul(S).matmul(sv.V.transpose()), A) / frobNorm(A) < 1e-11);
+        CHECK(frobDiff(sv.U.transpose().matmul(sv.U), DenseMatrix::identity(40)) < 1e-11);
+    }
+
+    // 5. Tridiagonal Householder + Implicit QL symmetric eigensolver (n = 48)
+    {
+        const std::size_t n = 48;
+        DenseMatrix B(n, n);
+        for (double& v : B.data) v = nextRand(rng);
+        const DenseMatrix Sym = B.transpose().matmul(B);
+        const auto eg = DenseLinAlg::jacobiEigen(Sym);
+        REQUIRE(eg.eigenvalues.size() == n);
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            CHECK(eg.eigenvalues[i] >= eg.eigenvalues[i + 1] - 1e-10);
+        }
+        DenseMatrix VL(n, n, 0.0);
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j)
+                VL(i, j) = eg.eigenvectors(i, j) * eg.eigenvalues[j];
+        CHECK(frobDiff(Sym.matmul(eg.eigenvectors), VL) / frobNorm(Sym) < 1e-11);
+        CHECK(frobDiff(eg.eigenvectors.transpose().matmul(eg.eigenvectors), DenseMatrix::identity(n)) < 1e-11);
+    }
+
+    // 6. Francis QR Schur, eigenvalue-only path, and inline Bartels-Stewart Lyapunov (n = 36)
+    {
+        const std::size_t n = 36;
+        DenseMatrix A(n, n, 0.0);
+        for (std::size_t i = 0; i < n;) {
+            if (i + 1 < n && (i % 3 != 2)) {
+                A(i, i) = -1.5 - 0.1 * static_cast<double>(i);
+                A(i, i + 1) = 2.0 + 0.05 * static_cast<double>(i);
+                A(i + 1, i) = -(2.0 + 0.05 * static_cast<double>(i));
+                A(i + 1, i + 1) = -1.8 - 0.1 * static_cast<double>(i);
+                i += 2;
+            } else {
+                A(i, i) = -2.0 - 0.15 * static_cast<double>(i);
+                ++i;
+            }
+        }
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = i + 2; j < n; ++j)
+                A(i, j) = 0.2 * nextRand(rng);
+        // Similarity transform via orthogonal Q
+        DenseMatrix Rnd(n, n), Qorth, Rtmp;
+        for (double& v : Rnd.data) v = nextRand(rng);
+        DenseLinAlg::qrDecomposition(Rnd, Qorth, Rtmp);
+        const DenseMatrix Adrift = Qorth.matmul(A).matmul(Qorth.transpose());
+
+        const auto sc = DenseLinAlg::francisQrSchur(Adrift);
+        CHECK(frobDiff(sc.U.matmul(sc.T).matmul(sc.U.transpose()), Adrift) / frobNorm(Adrift) < 1e-11);
+        CHECK(frobDiff(sc.U.transpose().matmul(sc.U), DenseMatrix::identity(n)) < 1e-11);
+
+        const auto eigsOnly = DenseLinAlg::francisQrEigen(Adrift);
+        REQUIRE(eigsOnly.size() == n);
+        auto sortEv = [](std::vector<std::complex<double>> v) {
+            std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) {
+                if (std::abs(a.real() - b.real()) > 1e-7) return a.real() > b.real();
+                return a.imag() > b.imag();
+            });
+            return v;
+        };
+        const auto s1 = sortEv(sc.eigenvalues);
+        const auto s2 = sortEv(eigsOnly);
+        for (std::size_t i = 0; i < n; ++i) {
+            CHECK(std::abs(s1[i] - s2[i]) < 1e-10);
+        }
+
+        const DenseMatrix Qdiff = Rnd.transpose().matmul(Rnd);
+        const DenseMatrix Sigma = DenseLinAlg::solveLyapunov(Adrift, Qdiff);
+        const DenseMatrix AX = Adrift.matmul(Sigma);
+        const DenseMatrix XAT = Sigma.matmul(Adrift.transpose());
+        double resSq = 0.0;
+        for (std::size_t i = 0; i < n * n; ++i) {
+            const double d = AX.data[i] + XAT.data[i] + Qdiff.data[i];
+            resSq += d * d;
+        }
+        const double denom = 2.0 * frobNorm(Adrift) * frobNorm(Sigma) + frobNorm(Qdiff);
+        CHECK(std::sqrt(resSq) / denom < 1e-11);
+        CHECK(frobDiff(Sigma, Sigma.transpose()) == 0.0);
+    }
+
+    // 7. Two-phase sparse RREF, leftNullspace, and conservedSubspace on moiety-conserving stoichiometry
+    {
+        const std::size_t nPools = 8, nSpecies = 48, nRxns = 96;
+        DenseMatrix N(nSpecies, nRxns, 0.0);
+        std::vector<std::vector<int>> comp(nSpecies, std::vector<int>(nPools, 0));
+        for (std::size_t p = 0; p < nPools; ++p) comp[p][p] = 1;
+        for (std::size_t s = nPools; s < nSpecies; ++s) {
+            comp[s][s % nPools] += 1;
+            comp[s][(s * 3 + 1) % nPools] += 1;
+        }
+        for (std::size_t r = 0; r < nRxns; ++r) {
+            const std::size_t s = nPools + (r % (nSpecies - nPools));
+            for (std::size_t p = 0; p < nPools; ++p) {
+                if (comp[s][p] > 0) N(p, r) -= static_cast<double>(comp[s][p]);
+            }
+            N(s, r) += 1.0;
+        }
+        const auto W = DenseLinAlg::leftNullspace(N);
+        CHECK(W.rows == nPools);
+        CHECK(DenseLinAlg::matrixRank(W) == nPools);
+        CHECK(frobNorm(W.matmul(N)) < 1e-11);
+
+        std::vector<bool> fixed(nSpecies, false);
+        fixed[0] = true;
+        fixed[10] = true;
+        const auto cs = DenseLinAlg::conservedSubspace(N, fixed);
+        CHECK(cs.fixedIndices.size() == 2);
+        CHECK(cs.reducedDim + cs.dependentIndices.size() + cs.fixedIndices.size() == nSpecies);
+        DenseMatrix Ndyn = N;
+        for (std::size_t i = 0; i < nSpecies; ++i) {
+            if (fixed[i]) {
+                for (std::size_t r = 0; r < nRxns; ++r) Ndyn(i, r) = 0.0;
+            }
+        }
+        CHECK(frobNorm(cs.conservationLaws.matmul(Ndyn)) < 1e-11);
+    }
 }
