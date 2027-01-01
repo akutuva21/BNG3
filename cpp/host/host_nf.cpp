@@ -250,116 +250,125 @@ bool modelHasFileBackedTfun(const bng::ast::Model& model) {
     return false;
 }
 
-void registerClockBreakpoints(NFcore::System& nfSystem, const bng::ast::Model& model) {
-    const auto evalConstExpr = [&](const bng::ast::Expression& e, double& out) -> bool {
-        try {
-            const double v = e.evaluate(
-                [&](const std::string& dep) {
-                    return model.getParameters().evaluate(dep, 0.0);
-                },
-                0.0);
-            if (std::isfinite(v)) {
-                out = v;
-                return true;
-            }
-        } catch (...) {
-        }
-        return false;
-    };
-    const auto isClockExpr = [](const bng::ast::Expression& e) -> bool {
-        if (e.kind() == bng::ast::ExpressionKind::Identifier) {
-            const std::string n = lowercase(e.name());
-            return n == "time" || n == "t";
-        }
-        if (e.kind() == bng::ast::ExpressionKind::Function && e.args().empty()) {
-            return lowercase(e.name()) == "time";
-        }
-        return false;
-    };
-    std::function<bool(const bng::ast::Expression&, double&, double&)> extractAffineClock;
-    extractAffineClock = [&](const bng::ast::Expression& e, double& slope, double& intercept) -> bool {
-        if (isClockExpr(e)) {
-            slope = 1.0;
-            intercept = 0.0;
+bool evalConstExprForBreakpoints(const bng::ast::Model& model,
+                                 const bng::ast::Expression& e,
+                                 double& out) {
+    try {
+        const double v = e.evaluate(
+            [&](const std::string& dep) {
+                return model.getParameters().evaluate(dep, 0.0);
+            },
+            0.0);
+        if (std::isfinite(v)) {
+            out = v;
             return true;
         }
-        if (e.kind() == bng::ast::ExpressionKind::Unary && e.args().size() == 1) {
-            double s = 0.0, b = 0.0;
-            if (!extractAffineClock(e.args()[0], s, b)) return false;
-            if (e.name() == "-") { slope = -s; intercept = -b; return true; }
-            if (e.name() == "+") { slope = s; intercept = b; return true; }
+    } catch (...) {
+    }
+    return false;
+}
+
+bool isClockExprForBreakpoints(const bng::ast::Expression& e) {
+    if (e.kind() == bng::ast::ExpressionKind::Identifier) {
+        const std::string n = lowercase(e.name());
+        return n == "time" || n == "t";
+    }
+    if (e.kind() == bng::ast::ExpressionKind::Function && e.args().empty()) {
+        return lowercase(e.name()) == "time";
+    }
+    return false;
+}
+
+bool extractAffineClockForBreakpoints(const bng::ast::Model& model,
+                                      const bng::ast::Expression& e,
+                                      double& slope,
+                                      double& intercept) {
+    if (isClockExprForBreakpoints(e)) {
+        slope = 1.0;
+        intercept = 0.0;
+        return true;
+    }
+    if (e.kind() == bng::ast::ExpressionKind::Unary && e.args().size() == 1) {
+        double s = 0.0, b = 0.0;
+        if (!extractAffineClockForBreakpoints(model, e.args()[0], s, b)) return false;
+        if (e.name() == "-") { slope = -s; intercept = -b; return true; }
+        if (e.name() == "+") { slope = s; intercept = b; return true; }
+        return false;
+    }
+    if (e.kind() == bng::ast::ExpressionKind::Binary && e.args().size() == 2) {
+        double s1 = 0.0, b1 = 0.0, s2 = 0.0, b2 = 0.0;
+        if (!extractAffineClockForBreakpoints(model, e.args()[0], s1, b1) ||
+            !extractAffineClockForBreakpoints(model, e.args()[1], s2, b2)) {
             return false;
         }
-        if (e.kind() == bng::ast::ExpressionKind::Binary && e.args().size() == 2) {
-            double s1 = 0.0, b1 = 0.0, s2 = 0.0, b2 = 0.0;
-            if (!extractAffineClock(e.args()[0], s1, b1) ||
-                !extractAffineClock(e.args()[1], s2, b2)) {
-                return false;
-            }
-            const auto& op = e.name();
-            if (op == "+") { slope = s1 + s2; intercept = b1 + b2; return true; }
-            if (op == "-") { slope = s1 - s2; intercept = b1 - b2; return true; }
-            if (op == "*") {
-                if (s1 == 0.0) { slope = b1 * s2; intercept = b1 * b2; return true; }
-                if (s2 == 0.0) { slope = s1 * b2; intercept = b1 * b2; return true; }
-            }
-            if (op == "/" && s2 == 0.0 && b2 != 0.0) {
-                slope = s1 / b2;
-                intercept = b1 / b2;
-                return true;
-            }
-            return false;
+        const auto& op = e.name();
+        if (op == "+") { slope = s1 + s2; intercept = b1 + b2; return true; }
+        if (op == "-") { slope = s1 - s2; intercept = b1 - b2; return true; }
+        if (op == "*") {
+            if (s1 == 0.0) { slope = b1 * s2; intercept = b1 * b2; return true; }
+            if (s2 == 0.0) { slope = s1 * b2; intercept = b1 * b2; return true; }
         }
-        double c = 0.0;
-        if (evalConstExpr(e, c)) {
-            slope = 0.0;
-            intercept = c;
+        if (op == "/" && s2 == 0.0 && b2 != 0.0) {
+            slope = s1 / b2;
+            intercept = b1 / b2;
             return true;
         }
         return false;
-    };
-    std::function<void(const bng::ast::Expression&)> scanBreakpoints;
-    scanBreakpoints = [&](const bng::ast::Expression& e) {
-        if (e.kind() == bng::ast::ExpressionKind::Binary && e.args().size() == 2) {
-            const auto& op = e.name();
-            if (op == "<" || op == "<=" || op == ">" || op == ">=" ||
-                op == "==" || op == "!=" || op == "~=") {
-                const auto trySurface = [&](const bng::ast::Expression& lhs,
-                                            const bng::ast::Expression& rhs) {
-                    const auto diff = bng::ast::Expression::binary("-", lhs, rhs);
-                    double slope = 0.0, intercept = 0.0;
-                    if (extractAffineClock(diff, slope, intercept) && slope != 0.0) {
-                        const double knot = -intercept / slope;
-                        if (std::isfinite(knot)) {
-                            nfSystem.addTimeBreakpoint(knot);
-                        }
+    }
+    double c = 0.0;
+    if (evalConstExprForBreakpoints(model, e, c)) {
+        slope = 0.0;
+        intercept = c;
+        return true;
+    }
+    return false;
+}
+
+void scanClockBreakpointsExpr(NFcore::System& nfSystem,
+                              const bng::ast::Model& model,
+                              const bng::ast::Expression& e) {
+    if (e.kind() == bng::ast::ExpressionKind::Binary && e.args().size() == 2) {
+        const auto& op = e.name();
+        if (op == "<" || op == "<=" || op == ">" || op == ">=" ||
+            op == "==" || op == "!=" || op == "~=") {
+            const auto trySurface = [&](const bng::ast::Expression& lhs,
+                                        const bng::ast::Expression& rhs) {
+                const auto diff = bng::ast::Expression::binary("-", lhs, rhs);
+                double slope = 0.0, intercept = 0.0;
+                if (extractAffineClockForBreakpoints(model, diff, slope, intercept) && slope != 0.0) {
+                    const double knot = -intercept / slope;
+                    if (std::isfinite(knot)) {
+                        nfSystem.addTimeBreakpoint(knot);
                     }
-                };
-                const auto& lhs = e.args()[0];
-                const auto& rhs = e.args()[1];
-                const std::string lhsL =
-                    lhs.kind() == bng::ast::ExpressionKind::Function ? lowercase(lhs.name()) : "";
-                const std::string rhsL =
-                    rhs.kind() == bng::ast::ExpressionKind::Function ? lowercase(rhs.name()) : "";
-                if ((lhsL == "min" || lhsL == "max") && !lhs.args().empty()) {
-                    for (const auto& arg : lhs.args()) trySurface(arg, rhs);
-                } else if ((rhsL == "min" || rhsL == "max") && !rhs.args().empty()) {
-                    for (const auto& arg : rhs.args()) trySurface(lhs, arg);
-                } else {
-                    trySurface(lhs, rhs);
                 }
+            };
+            const auto& lhs = e.args()[0];
+            const auto& rhs = e.args()[1];
+            const std::string lhsL =
+                lhs.kind() == bng::ast::ExpressionKind::Function ? lowercase(lhs.name()) : "";
+            const std::string rhsL =
+                rhs.kind() == bng::ast::ExpressionKind::Function ? lowercase(rhs.name()) : "";
+            if ((lhsL == "min" || lhsL == "max") && !lhs.args().empty()) {
+                for (const auto& arg : lhs.args()) trySurface(arg, rhs);
+            } else if ((rhsL == "min" || rhsL == "max") && !rhs.args().empty()) {
+                for (const auto& arg : rhs.args()) trySurface(lhs, arg);
+            } else {
+                trySurface(lhs, rhs);
             }
         }
-        for (const auto& child : e.args()) {
-            scanBreakpoints(child);
-        }
-    };
+    }
+    for (const auto& child : e.args()) {
+        scanClockBreakpointsExpr(nfSystem, model, child);
+    }
+}
+
+void registerClockBreakpoints(NFcore::System& nfSystem, const bng::ast::Model& model) {
     for (const auto& fn : model.getFunctions()) {
-        scanBreakpoints(fn.getExpression());
+        scanClockBreakpointsExpr(nfSystem, model, fn.getExpression());
     }
     for (const auto& rule : model.getReactionRules()) {
         for (const auto& rate : rule.getRates()) {
-            scanBreakpoints(rate);
+            scanClockBreakpointsExpr(nfSystem, model, rate);
         }
     }
 }
@@ -770,7 +779,8 @@ BNG_HOST_NOINLINE HostResponse handleNfRun(const JsonValue& req) {
     std::vector<std::string> warnings;
     std::vector<std::string> obsNames;
     std::vector<double> timePoints;
-    std::vector<std::vector<double>> obsSeries;
+    std::vector<double> obsCols;
+    const std::size_t colStride = nSteps + 1;
     std::uint64_t eventCount = 0;
 
     try {
@@ -798,23 +808,21 @@ BNG_HOST_NOINLINE HostResponse handleNfRun(const JsonValue& req) {
         }
 
         const auto& obsList = nfSystem->getObsToOutput();
+        std::vector<NFcore::Observable*> validObs;
+        validObs.reserve(obsList.size());
         obsNames.reserve(obsList.size());
         for (auto* obs : obsList) {
-            if (obs) obsNames.push_back(obs->getName());
+            if (obs) {
+                validObs.push_back(obs);
+                obsNames.push_back(obs->getName());
+            }
         }
-        const std::size_t nObs = obsNames.size();
-        obsSeries.resize(nObs);
-        for (auto& col : obsSeries) {
-            col.reserve(nSteps + 1);
-        }
+        const std::size_t nObs = validObs.size();
+        obsCols.resize(nObs * colStride);
 
-        const auto recordObservables = [&]() {
-            std::size_t idx = 0;
-            for (auto* obs : obsList) {
-                if (obs) {
-                    obsSeries[idx].push_back(static_cast<double>(obs->getCount()));
-                    ++idx;
-                }
+        const auto recordObservables = [&](std::size_t sampleIdx) {
+            for (std::size_t o = 0; o < nObs; ++o) {
+                obsCols[o * colStride + sampleIdx] = static_cast<double>(validObs[o]->getCount());
             }
         };
 
@@ -829,9 +837,9 @@ BNG_HOST_NOINLINE HostResponse handleNfRun(const JsonValue& req) {
         const bool useIndexedGrid = dt <= timeSpacing;
 
         double checkpoint = tStart;
-        timePoints.reserve(nSteps + 1);
+        timePoints.reserve(colStride);
         timePoints.push_back(tStart);
-        recordObservables();
+        recordObservables(0);
 
         for (std::size_t index = 0; index < nSteps; ++index) {
             const std::size_t step = index + 1;
@@ -859,8 +867,9 @@ BNG_HOST_NOINLINE HostResponse handleNfRun(const JsonValue& req) {
                     jsonDoubleStr(prov.lastValidTime));
                 break;
             }
+            const std::size_t sampleIdx = timePoints.size();
             timePoints.push_back(checkpoint);
-            recordObservables();
+            recordObservables(sampleIdx);
         }
         if (!prov.truncated) {
             eventCount = static_cast<std::uint64_t>(std::max(0, nfSystem->getGlobalEventCounter()));
@@ -877,16 +886,19 @@ BNG_HOST_NOINLINE HostResponse handleNfRun(const JsonValue& req) {
 
     const std::size_t sampleCount = timePoints.size();
     const std::size_t observableCount = obsNames.size();
-    std::vector<double> obsCols(observableCount * sampleCount, 0.0);
-    for (std::size_t o = 0; o < observableCount; ++o) {
-        for (std::size_t t = 0; t < sampleCount; ++t) {
-            const double v = obsSeries[o][t];
-            if (!std::isfinite(v)) {
-                return makeJsonResponse(buildErrorJson(
-                    "nf_run", "failed", "simulation", "NONFINITE_RESULT",
-                    "NFsim produced non-finite observable value", prov, diags));
-            }
-            obsCols[o * sampleCount + t] = v;
+    if (sampleCount < colStride && observableCount > 0) {
+        for (std::size_t o = 1; o < observableCount; ++o) {
+            std::memmove(obsCols.data() + o * sampleCount,
+                         obsCols.data() + o * colStride,
+                         sampleCount * sizeof(double));
+        }
+        obsCols.resize(observableCount * sampleCount);
+    }
+    for (const double v : obsCols) {
+        if (!std::isfinite(v)) {
+            return makeJsonResponse(buildErrorJson(
+                "nf_run", "failed", "simulation", "NONFINITE_RESULT",
+                "NFsim produced non-finite observable value", prov, diags));
         }
     }
 
@@ -894,7 +906,7 @@ BNG_HOST_NOINLINE HostResponse handleNfRun(const JsonValue& req) {
     const bool reachedRequestedEnd = !prov.truncated &&
         std::abs(finalTime - tEnd) <= 1e-9 * std::max(1.0, std::abs(tEnd));
 
-    JsonWriter oss(1024);
+    JsonWriter oss(1024 + observableCount * 64);
     oss << "{"
         << "\"ok\":true,"
         << "\"status\":" << jsonString(prov.truncated ? "limit" : "complete") << ","
@@ -924,7 +936,7 @@ BNG_HOST_NOINLINE HostResponse handleNfRun(const JsonValue& req) {
     oss << "],\"observable_values\":[";
     for (std::size_t o = 0; o < observableCount; ++o) {
         if (o > 0) oss << ",";
-        oss << jsonDouble(obsSeries[o].back());
+        oss << jsonDouble(obsCols[o * sampleCount + (sampleCount - 1)]);
     }
     oss << "]},\"buffers\":["
         << "{\"index\":1,\"name\":\"time\",\"role\":\"time\",\"dtype\":\"f64_le\","
