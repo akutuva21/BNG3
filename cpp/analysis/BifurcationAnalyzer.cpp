@@ -7,6 +7,8 @@
 #include <stdexcept>
 
 #include "analysis/DenseLinAlg.hpp"
+#include "analysis/ParameterPerturbation.hpp"
+#include "engine/DelayedSemanticsGuard.hpp"
 #include "engine/OdeIntegrator.hpp"
 #include "io/JsonUtils.hpp"
 
@@ -325,6 +327,7 @@ BifurcationResult BifurcationAnalyzer::analyze(
     if (options.parameterName.empty() || !model.getParameters().contains(options.parameterName)) {
         throw std::runtime_error("BifurcationAnalyzer: unknown parameter '" + options.parameterName + "'");
     }
+    engine::requireNoDelayedSemantics(model, network, "BifurcationAnalyzer");
     const std::size_t nS = network.species.size();
     const std::size_t nSteps = std::max<std::size_t>(2, options.numSteps);
 
@@ -355,20 +358,40 @@ BifurcationResult BifurcationAnalyzer::analyze(
     const auto sub = DenseLinAlg::conservedSubspace(N, fixedSpecies, options.conservationTol);
     const std::size_t rDim = sub.reducedDim;
 
-    std::vector<double> yRef(nS, 0.0);
-    for (std::size_t i = 0; i < nS; ++i) {
-        yRef[i] = network.species.get(i).getAmount();
-    }
-    std::vector<double> yIRef(rDim, 0.0);
-    for (std::size_t i = 0; i < rDim; ++i) {
-        yIRef[i] = yRef[sub.independentIndices[i]];
-    }
+    struct ParamState {
+        engine::GeneratedNetwork netCopy;
+        std::vector<double> yRef;
+        std::vector<double> yIRef;
+    };
+    const auto prepareParamState = [&](double pVal) -> ParamState {
+        setTrialParameter(model, options.parameterName, pVal);
+        model.getParameters().evaluateAll();
+        model.refreshParameterDependentCompartments();
 
-    const auto liftFromReduced = [&](const std::vector<double>& yI) -> std::vector<double> {
+        engine::GeneratedNetwork netCopy =
+            (model.getSeedSpecies().size() == network.seedSpeciesIndices.size())
+                ? cloneNetworkWithRefreshedSeeds(model, network)
+                : network;
+        netCopy.resetSimulationSession();
+
+        std::vector<double> yRefP(nS, 0.0);
+        for (std::size_t i = 0; i < nS; ++i) {
+            yRefP[i] = netCopy.species.get(i).getAmount();
+        }
+        std::vector<double> yIRefP(rDim, 0.0);
+        for (std::size_t i = 0; i < rDim; ++i) {
+            yIRefP[i] = yRefP[sub.independentIndices[i]];
+        }
+        return {std::move(netCopy), std::move(yRefP), std::move(yIRefP)};
+    };
+
+    const auto liftFromReduced = [&](const std::vector<double>& yI,
+                                     const std::vector<double>& yRefP,
+                                     const std::vector<double>& yIRefP) -> std::vector<double> {
         std::vector<double> dI(rDim, 0.0);
-        for (std::size_t i = 0; i < rDim; ++i) dI[i] = yI[i] - yIRef[i];
+        for (std::size_t i = 0; i < rDim; ++i) dI[i] = yI[i] - yIRefP[i];
         const auto dFull = sub.L.matvec(dI);
-        std::vector<double> yFull = yRef;
+        std::vector<double> yFull = yRefP;
         for (std::size_t s = 0; s < nS; ++s) {
             yFull[s] += dFull[s];
         }
@@ -395,13 +418,8 @@ BifurcationResult BifurcationAnalyzer::analyze(
                 ? (options.paramMin + frac * (options.paramMax - options.paramMin))
                 : (options.paramMax - frac * (options.paramMax - options.paramMin));
 
-            model.getParameters().add(ast::Parameter(options.parameterName, ast::Expression::number(pVal)));
-            model.getParameters().evaluateAll();
-            model.refreshParameterDependentCompartments();
-
-            engine::GeneratedNetwork netCopy = network;
-            netCopy.resetSimulationSession();
-            engine::OdeIntegrator integ(model, netCopy);
+            const auto pState = prepareParamState(pVal);
+            engine::OdeIntegrator integ(model, pState.netCopy);
 
             // First point or fallback: integrate ODE from initial / warm-started network
             if (!hasWarmStart) {
@@ -420,7 +438,7 @@ BifurcationResult BifurcationAnalyzer::analyze(
                         yICurrent[i] = lastY[sub.independentIndices[i]];
                     }
                 } else {
-                    yICurrent = yIRef;
+                    yICurrent = pState.yIRef;
                 }
                 hasWarmStart = true;
             }
@@ -429,7 +447,7 @@ BifurcationResult BifurcationAnalyzer::analyze(
             pt.paramValue = pVal;
 
             if (rDim == 0) {
-                pt.state = yRef;
+                pt.state = pState.yRef;
                 pt.converged = true;
                 pt.isStable = true;
                 pts.push_back(std::move(pt));
@@ -438,7 +456,7 @@ BifurcationResult BifurcationAnalyzer::analyze(
 
             std::vector<double> dydtFull(nS, 0.0);
             const auto reducedRhs = [&](const std::vector<double>& yI, std::vector<double>& fI) {
-                const auto yFull = liftFromReduced(yI);
+                const auto yFull = liftFromReduced(yI, pState.yRef, pState.yIRef);
                 integ.derivs(0.0, yFull.data(), dydtFull.data());
                 fI.resize(rDim);
                 for (std::size_t i = 0; i < rDim; ++i) {
@@ -452,10 +470,10 @@ BifurcationResult BifurcationAnalyzer::analyze(
                 options.jacobianStep, pt.residualNorm, J_I);
 
             // Check nonnegativity of lifted state; if Newton jumped negative, re-seed from ODE
-            auto lifted = liftFromReduced(yICurrent);
+            auto lifted = liftFromReduced(yICurrent, pState.yRef, pState.yIRef);
             bool negative = std::any_of(lifted.begin(), lifted.end(), [](double v) { return v < -1e-6; });
             if (!ok || negative) {
-                engine::GeneratedNetwork netSeed = network;
+                engine::GeneratedNetwork netSeed = pState.netCopy;
                 netSeed.resetSimulationSession();
                 engine::OdeIntegrator integSeed(model, netSeed);
                 engine::OdeOptions odeOpts;
@@ -473,7 +491,7 @@ BifurcationResult BifurcationAnalyzer::analyze(
                     ok = dampedNewtonSolve(
                         reducedRhs, yICurrent, options.newtonTol, options.maxNewtonIter,
                         options.jacobianStep, pt.residualNorm, J_I);
-                    lifted = liftFromReduced(yICurrent);
+                    lifted = liftFromReduced(yICurrent, pState.yRef, pState.yIRef);
                 }
             }
 
@@ -495,27 +513,22 @@ BifurcationResult BifurcationAnalyzer::analyze(
         double pVal,
         const std::vector<double>& seedFullState,
         std::vector<double>& outFullState) -> bool {
+        const auto pState = prepareParamState(pVal);
         if (rDim == 0) {
-            outFullState = yRef;
+            outFullState = pState.yRef;
             return true;
         }
-        model.getParameters().add(ast::Parameter(options.parameterName, ast::Expression::number(pVal)));
-        model.getParameters().evaluateAll();
-        model.refreshParameterDependentCompartments();
-
-        engine::GeneratedNetwork netCopy = network;
-        netCopy.resetSimulationSession();
-        engine::OdeIntegrator integ(model, netCopy);
+        engine::OdeIntegrator integ(model, pState.netCopy);
 
         std::vector<double> yI(rDim, 0.0);
         for (std::size_t i = 0; i < rDim; ++i) {
             const std::size_t idx = sub.independentIndices[i];
-            yI[i] = (idx < seedFullState.size()) ? seedFullState[idx] : yIRef[i];
+            yI[i] = (idx < seedFullState.size()) ? seedFullState[idx] : pState.yIRef[i];
         }
 
         std::vector<double> dydtFull(nS, 0.0);
         const auto reducedRhs = [&](const std::vector<double>& yInd, std::vector<double>& fI) {
-            const auto yFull = liftFromReduced(yInd);
+            const auto yFull = liftFromReduced(yInd, pState.yRef, pState.yIRef);
             integ.derivs(0.0, yFull.data(), dydtFull.data());
             fI.resize(rDim);
             for (std::size_t i = 0; i < rDim; ++i) {
@@ -531,7 +544,7 @@ BifurcationResult BifurcationAnalyzer::analyze(
         if (!ok) {
             return false;
         }
-        auto lifted = liftFromReduced(yI);
+        auto lifted = liftFromReduced(yI, pState.yRef, pState.yIRef);
         if (std::any_of(lifted.begin(), lifted.end(), [](double v) { return v < -1e-6; })) {
             return false;
         }

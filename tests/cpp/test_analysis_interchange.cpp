@@ -3779,3 +3779,139 @@ end model
         CHECK(sawComplexDeletion);
     }
 }
+
+TEST_CASE("BifurcationAnalyzer refreshes parameter-dependent fixed and seed species across sweeps", "[analysis][bifurcation][redteam]") {
+    // 1) Fixed bath/stimulus species ($Input) driven by the swept parameter
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  inp 1.0
+  k 1.0
+  kd 1.0
+end parameters
+begin molecule types
+  Input()
+  A()
+  B()
+end molecule types
+begin seed species
+  $Input() inp
+  A() 10.0
+  B() 0.0
+end seed species
+begin observables
+  Molecules Btot B()
+end observables
+begin reaction rules
+  Input() + A() -> Input() + B() k
+  B() -> A() kd
+end reaction rules
+end model
+)bngl");
+        bng::analysis::BifurcationOptions opts;
+        opts.parameterName = "inp";
+        opts.paramMin = 0.5;
+        opts.paramMax = 4.0;
+        opts.numSteps = 5;
+        opts.bidirectional = true;
+        const auto res = bng::analysis::BifurcationAnalyzer::analyze(*model, net, opts);
+        REQUIRE(res.forwardBranch.size() == 5);
+        REQUIRE(res.backwardBranch.size() == 5);
+        auto checkBranch = [](const std::vector<bng::analysis::ContinuationPoint>& branch) {
+            for (const auto& pt : branch) {
+                REQUIRE(pt.converged);
+                REQUIRE(pt.state.size() == 3);
+                const double exactB = 10.0 * pt.paramValue / (pt.paramValue + 1.0);
+                const double exactA = 10.0 - exactB;
+                CHECK(pt.state[0] == Approx(pt.paramValue).margin(1e-6));
+                CHECK(pt.state[1] == Approx(exactA).margin(1e-5));
+                CHECK(pt.state[2] == Approx(exactB).margin(1e-5));
+            }
+        };
+        checkBranch(res.forwardBranch);
+        checkBranch(res.backwardBranch);
+        CHECK(model->getParameters().evaluate("inp") == Approx(1.0).margin(1e-12));
+    }
+
+    // 2) Conserved total pool (A + B = Atot0) driven by the swept parameter
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  Atot0 10.0
+  k1 2.0
+  k2 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() Atot0
+  B() 0.0
+end seed species
+begin observables
+  Molecules Btot B()
+end observables
+begin reaction rules
+  A() <-> B() k1, k2
+end reaction rules
+end model
+)bngl");
+        bng::analysis::BifurcationOptions opts;
+        opts.parameterName = "Atot0";
+        opts.paramMin = 5.0;
+        opts.paramMax = 25.0;
+        opts.numSteps = 5;
+        opts.bidirectional = true;
+        const auto res = bng::analysis::BifurcationAnalyzer::analyze(*model, net, opts);
+        REQUIRE(res.forwardBranch.size() == 5);
+        for (const auto& pt : res.forwardBranch) {
+            REQUIRE(pt.converged);
+            REQUIRE(pt.state.size() == 2);
+            CHECK(pt.state[0] == Approx(pt.paramValue / 3.0).margin(1e-5));
+            CHECK(pt.state[1] == Approx(2.0 * pt.paramValue / 3.0).margin(1e-5));
+        }
+        for (const auto& pt : res.backwardBranch) {
+            REQUIRE(pt.converged);
+            CHECK(pt.state[1] == Approx(2.0 * pt.paramValue / 3.0).margin(1e-5));
+        }
+    }
+
+    // 3) Delayed reaction fails closed instead of crashing in CVODE
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10.0
+end seed species
+begin reaction rules
+  A() -> B() k delay=0.5
+end reaction rules
+end model
+)bngl");
+        bng::analysis::BifurcationOptions opts;
+        opts.parameterName = "k";
+        opts.paramMin = 0.5;
+        opts.paramMax = 2.0;
+        opts.numSteps = 3;
+        bool sawDelayReject = false;
+        try {
+            (void)bng::analysis::BifurcationAnalyzer::analyze(*model, net, opts);
+        } catch (const std::runtime_error& ex) {
+            const std::string msg = ex.what();
+            sawDelayReject = (msg.find("Delayed") != std::string::npos ||
+                              msg.find("delay") != std::string::npos) &&
+                             msg.find("BifurcationAnalyzer") != std::string::npos;
+        }
+        CHECK(sawDelayReject);
+    }
+}
