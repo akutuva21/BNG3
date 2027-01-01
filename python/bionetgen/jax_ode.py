@@ -10,7 +10,7 @@ import math
 import operator
 import os
 import sys
-from typing import Any, Callable, Dict, Mapping, Optional
+from typing import Any, Callable, Dict, Mapping, NamedTuple, Optional
 
 _USER_EXPLICIT_BACKEND = (
     "JAX_PLATFORMS" in os.environ or "JAX_PLATFORM_NAME" in os.environ
@@ -346,7 +346,7 @@ def _eval_snapshot_expr_f64(
         if builtin == "ceil":
             return float(math.ceil(args[0])) if math.isfinite(args[0]) else args[0]
         if builtin == "cos":
-            return math.cos(args[0])
+            return math.cos(args[0]) if math.isfinite(args[0]) else math.nan
         if builtin == "cosh":
             try:
                 return math.cosh(args[0])
@@ -415,7 +415,7 @@ def _eval_snapshot_expr_f64(
                 return math.nan
             return 1.0 if args[0] > 0.0 else (-1.0 if args[0] < 0.0 else 0.0)
         if builtin == "sin":
-            return math.sin(args[0])
+            return math.sin(args[0]) if math.isfinite(args[0]) else math.nan
         if builtin == "sinh":
             try:
                 return math.sinh(args[0])
@@ -425,7 +425,7 @@ def _eval_snapshot_expr_f64(
             x = args[0]
             return math.nan if x < 0.0 else math.sqrt(x)
         if builtin == "tan":
-            return math.tan(args[0])
+            return math.tan(args[0]) if math.isfinite(args[0]) else math.nan
         if builtin == "tanh":
             return math.tanh(args[0])
         raise ValueError(f"unsupported snapshot builtin {builtin!r}")
@@ -1057,7 +1057,7 @@ def _collect_time_tfun_step_knots(
     data: Dict[str, Any],
     custom_parameters: Optional[Any] = None,
 ) -> list[float]:
-    """Return sorted jump times of time-indexed and affine-time step TFUN expressions in `data`."""
+    """Mark affine-time step tables in the simulation snapshot and return their jump times."""
     roots, functions, parameters = _iter_active_rate_roots(data)
     snapshot = data.get("snapshot") or {}
     param_defs = snapshot.get("parameters", [])
@@ -1097,10 +1097,13 @@ def _collect_time_tfun_step_knots(
         node: Any,
         seen_fns: frozenset[int] = frozenset(),
         seen_params: frozenset[int] = frozenset(),
+        bindings: dict[str, tuple[float, float, bool]] | None = None,
     ) -> Optional[tuple[float, float, bool]]:
         if not isinstance(node, dict):
             return None
         kind = node.get("kind")
+        if kind == "local_ref":
+            return (bindings or {}).get(node.get("name"))
         if kind == "number":
             return (0.0, float(node["value"]), False)
         if kind == "time_ref" or (
@@ -1122,22 +1125,30 @@ def _collect_time_tfun_step_knots(
             return None
         if kind == "function_ref":
             fn_idx = node.get("symbol", {}).get("index")
-            if (
-                fn_idx in functions
-                and fn_idx not in seen_fns
-                and not node.get("arguments")
-            ):
-                return _extract_affine_time(
-                    functions[fn_idx].get("expression", {}),
-                    seen_fns | {fn_idx},
-                    seen_params,
+            if fn_idx not in functions or fn_idx in seen_fns:
+                return None
+            fn = functions[fn_idx]
+            names = fn.get("arguments") or []
+            args = node.get("arguments") or []
+            if len(names) != len(args):
+                return None
+            # Evaluate actual arguments in the caller's scope before binding formals.
+            local = {}
+            for index, name in enumerate(names):
+                value = _extract_affine_time(
+                    args[index], seen_fns, seen_params, bindings
                 )
-            return None
+                if value is None:
+                    return None
+                local[name] = value
+            return _extract_affine_time(
+                fn.get("expression", {}), seen_fns | {fn_idx}, seen_params, local
+            )
         if kind == "unary":
             args = list(node.get("arguments") or [])
             if len(args) != 1:
                 return None
-            sub = _extract_affine_time(args[0], seen_fns, seen_params)
+            sub = _extract_affine_time(args[0], seen_fns, seen_params, bindings)
             if sub is None:
                 return None
             slope, offset, has_time = sub
@@ -1146,20 +1157,14 @@ def _collect_time_tfun_step_knots(
                 return (slope, offset, has_time)
             if op in ("-", "negate"):
                 return (-slope, -offset, has_time)
-            if not has_time:
-                try:
-                    val = _eval_snapshot_expr_f64(node, param_vals, functions)
-                    if math.isfinite(val):
-                        return (0.0, float(val), False)
-                except Exception:
-                    return None
-            return None
-        if kind == "binary":
+            if has_time:
+                return None
+        elif kind == "binary":
             args = list(node.get("arguments") or [])
             if len(args) != 2:
                 return None
-            lhs = _extract_affine_time(args[0], seen_fns, seen_params)
-            rhs = _extract_affine_time(args[1], seen_fns, seen_params)
+            lhs = _extract_affine_time(args[0], seen_fns, seen_params, bindings)
+            rhs = _extract_affine_time(args[1], seen_fns, seen_params, bindings)
             if lhs is None or rhs is None:
                 return None
             ls, lo, lt = lhs
@@ -1179,27 +1184,27 @@ def _collect_time_tfun_step_knots(
                 if not rt and ro != 0.0:
                     return (ls / ro, lo / ro, lt)
                 return None
-            if not lt and not rt:
-                try:
-                    val = _eval_snapshot_expr_f64(node, param_vals, functions)
-                    if math.isfinite(val):
-                        return (0.0, float(val), False)
-                except Exception:
-                    return None
-            return None
-        if kind == "builtin_call":
+            if lt or rt:
+                return None
+        elif kind == "builtin_call":
             for arg in node.get("arguments") or []:
-                sub = _extract_affine_time(arg, seen_fns, seen_params)
+                sub = _extract_affine_time(arg, seen_fns, seen_params, bindings)
                 if sub is None or sub[2]:
                     return None
-            try:
-                val = _eval_snapshot_expr_f64(node, param_vals, functions)
-                if math.isfinite(val):
-                    return (0.0, float(val), False)
-            except Exception:
-                return None
+        else:
             return None
-        return None
+
+        # Remaining operators have only time-independent operands.
+        constants = {
+            name: offset
+            for name, (_, offset, timed) in (bindings or {}).items()
+            if not timed
+        }
+        try:
+            val = _eval_snapshot_expr_f64(node, param_vals, functions, constants)
+        except Exception:
+            return None
+        return (0.0, val, False) if math.isfinite(val) else None
 
     def _visit(node: Dict[str, Any]) -> None:
         if node.get("kind") != "table_function":
@@ -1217,6 +1222,10 @@ def _collect_time_tfun_step_knots(
             slope, offset, _ = affine
             if not (math.isfinite(slope) and math.isfinite(offset)):
                 return
+        # The private simulation snapshot is also used by the traced RHS.
+        # For an affine clock the table value is constant between knots.
+        # State-indexed tables must still use each stage.
+        node["_affine_step_clock"] = True
         xs_raw = list(node.get("x") or [])
         ys_raw = list(node.get("y") or [])
         if not xs_raw and node.get("file"):
@@ -1578,6 +1587,11 @@ def _eval_mm_tight_binding(kcat: Any, Km: Any, St: Any, Et: Any, dtype: Any) -> 
     )
 
 
+class _StageTime(NamedTuple):
+    stage: Any
+    midpoint: Any
+
+
 def _eval_expr(
     node: Dict[str, Any],
     time: Any,
@@ -1600,7 +1614,7 @@ def _eval_expr(
     if kind == "number":
         return jnp.asarray(node["value"], dtype=dtype)
     elif kind == "time_ref":
-        return time
+        return time.stage if isinstance(time, _StageTime) else time
     elif kind == "builtin_call":
         builtin = node.get("builtin")
         arg_nodes = node.get("arguments", [])
@@ -1634,7 +1648,7 @@ def _eval_expr(
             )
         args = [evaluate_arg(arg) for arg in arg_nodes]
         if builtin == "time":
-            return time
+            return time.stage if isinstance(time, _StageTime) else time
         elif builtin == "abs":
             return jnp.abs(args[0])
         elif builtin == "acos":
@@ -2142,6 +2156,10 @@ def _eval_expr(
                 "JAX ODE TFUN table must have non-empty equal-length x and y arrays"
             )
         args = node.get("arguments") or []
+        # Nudging an endpoint by one ULP can still round back onto the
+        # jump after scaling or translation. Sample the open segment instead.
+        if isinstance(time, _StageTime) and node.get("_affine_step_clock"):
+            time = time.midpoint
         if args:
             counter = _eval_expr(
                 args[0],
@@ -2158,7 +2176,9 @@ def _eval_expr(
                 obs_id_to_name=obs_id_to_name,
             )
         else:
-            counter = jnp.asarray(time, dtype=dtype)
+            counter = jnp.asarray(
+                time.stage if isinstance(time, _StageTime) else time, dtype=dtype
+            )
         xs = jnp.asarray(xs_raw, dtype=dtype)
         ys = jnp.asarray(ys_raw, dtype=dtype)
         method = str(node.get("method") or "linear").strip().lower()
@@ -3717,6 +3737,11 @@ def simulate_jax_ode(
 
     with _execution_device_context():
         data = _extract_ode_data(model)
+        step_knots = [
+            k
+            for k in _collect_time_tfun_step_knots(data, custom_parameters=parameters)
+            if start_time <= k <= final_time
+        ]
         rhs = _compile_rhs_from_data(
             data,
             custom_rate_constants=rate_constants,
@@ -3739,11 +3764,6 @@ def simulate_jax_ode(
             _validate_rk4_clock_precision(
                 time_points, start_time, final_time, n_steps, init_state.dtype
             )
-        step_knots = [
-            k
-            for k in _collect_time_tfun_step_knots(data, custom_parameters=parameters)
-            if start_time < k <= final_time
-        ]
         if step_knots:
             knot_tol = 1e-12 * max(1.0, abs(final_time - start_time))
             merged = sorted(
@@ -3770,6 +3790,8 @@ def simulate_jax_ode(
             seg_t_a = grid_arr[:-1].astype(np_dtype)
             seg_t_b = grid_arr[1:].astype(np_dtype)
             seg_dt = (grid_arr[1:] - grid_arr[:-1]).astype(np_dtype)
+            # Other rate terms (e.g. a coincident conditional) still need
+            # one-sided stage times at a discontinuity.
             seg_t_k1 = seg_t_a.copy()
             seg_t_k4 = seg_t_b.copy()
             for i_seg in range(len(seg_t_b)):
@@ -3788,10 +3810,10 @@ def simulate_jax_ode(
             def rk4_knot_step(state, seg):
                 t_k1, dt_i, t_mid, t_k4 = seg
                 half_dt = dt_i * 0.5
-                k1 = rhs(t_k1, state)
+                k1 = rhs(_StageTime(t_k1, t_mid), state)
                 k2 = rhs(t_mid, state + half_dt * k1)
                 k3 = rhs(t_mid, state + half_dt * k2)
-                k4 = rhs(t_k4, state + dt_i * k3)
+                k4 = rhs(_StageTime(t_k4, t_mid), state + dt_i * k3)
                 next_state = state + (dt_i / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
                 return next_state, next_state
 
