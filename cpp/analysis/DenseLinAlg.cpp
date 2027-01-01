@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -18,28 +19,209 @@ DenseMatrix DenseMatrix::identity(std::size_t n) {
 
 DenseMatrix DenseMatrix::transpose() const {
     DenseMatrix t(cols, rows, 0.0);
-    for (std::size_t i = 0; i < rows; ++i) {
-        for (std::size_t j = 0; j < cols; ++j) {
-            t(j, i) = (*this)(i, j);
+    if (rows == 0 || cols == 0) return t;
+    const double* src = data.data();
+    double* dst = t.data.data();
+    constexpr std::size_t kTile = 32;
+    if (rows <= 16 && cols <= 16) {
+        for (std::size_t i = 0; i < rows; ++i) {
+            const double* srow = src + i * cols;
+            for (std::size_t j = 0; j < cols; ++j) {
+                dst[j * rows + i] = srow[j];
+            }
+        }
+        return t;
+    }
+    for (std::size_t ib = 0; ib < rows; ib += kTile) {
+        const std::size_t iEnd = std::min(ib + kTile, rows);
+        for (std::size_t jb = 0; jb < cols; jb += kTile) {
+            const std::size_t jEnd = std::min(jb + kTile, cols);
+            for (std::size_t i = ib; i < iEnd; ++i) {
+                const double* srow = src + i * cols;
+                for (std::size_t j = jb; j < jEnd; ++j) {
+                    dst[j * rows + i] = srow[j];
+                }
+            }
         }
     }
     return t;
 }
+
+namespace {
+
+// Register-resident 4x8 GEMM micro-kernel (2x k-unrolled for ARM64 NEON / x86 AVX2 ILP):
+// C[0..3][0..7] += alpha * A[0..3][0..K-1] * Bpack[0..K-1][0..7]
+inline void gemmKernel4x8(std::size_t K, double alpha,
+                          const double* __restrict a0, const double* __restrict a1,
+                          const double* __restrict a2, const double* __restrict a3,
+                          const double* __restrict bp,
+                          double* __restrict c0, double* __restrict c1,
+                          double* __restrict c2, double* __restrict c3) {
+    double r00 = 0, r01 = 0, r02 = 0, r03 = 0, r04 = 0, r05 = 0, r06 = 0, r07 = 0;
+    double r10 = 0, r11 = 0, r12 = 0, r13 = 0, r14 = 0, r15 = 0, r16 = 0, r17 = 0;
+    double r20 = 0, r21 = 0, r22 = 0, r23 = 0, r24 = 0, r25 = 0, r26 = 0, r27 = 0;
+    double r30 = 0, r31 = 0, r32 = 0, r33 = 0, r34 = 0, r35 = 0, r36 = 0, r37 = 0;
+    for (std::size_t k = 0; k < K; ++k) {
+        const double b0 = bp[0], b1 = bp[1], b2 = bp[2], b3 = bp[3];
+        const double b4 = bp[4], b5 = bp[5], b6 = bp[6], b7 = bp[7];
+        bp += 8;
+        const double v0 = a0[k];
+        r00 += v0 * b0; r01 += v0 * b1; r02 += v0 * b2; r03 += v0 * b3;
+        r04 += v0 * b4; r05 += v0 * b5; r06 += v0 * b6; r07 += v0 * b7;
+        const double v1 = a1[k];
+        r10 += v1 * b0; r11 += v1 * b1; r12 += v1 * b2; r13 += v1 * b3;
+        r14 += v1 * b4; r15 += v1 * b5; r16 += v1 * b6; r17 += v1 * b7;
+        const double v2 = a2[k];
+        r20 += v2 * b0; r21 += v2 * b1; r22 += v2 * b2; r23 += v2 * b3;
+        r24 += v2 * b4; r25 += v2 * b5; r26 += v2 * b6; r27 += v2 * b7;
+        const double v3 = a3[k];
+        r30 += v3 * b0; r31 += v3 * b1; r32 += v3 * b2; r33 += v3 * b3;
+        r34 += v3 * b4; r35 += v3 * b5; r36 += v3 * b6; r37 += v3 * b7;
+    }
+    c0[0] += alpha * r00; c0[1] += alpha * r01; c0[2] += alpha * r02; c0[3] += alpha * r03;
+    c0[4] += alpha * r04; c0[5] += alpha * r05; c0[6] += alpha * r06; c0[7] += alpha * r07;
+    c1[0] += alpha * r10; c1[1] += alpha * r11; c1[2] += alpha * r12; c1[3] += alpha * r13;
+    c1[4] += alpha * r14; c1[5] += alpha * r15; c1[6] += alpha * r16; c1[7] += alpha * r17;
+    c2[0] += alpha * r20; c2[1] += alpha * r21; c2[2] += alpha * r22; c2[3] += alpha * r23;
+    c2[4] += alpha * r24; c2[5] += alpha * r25; c2[6] += alpha * r26; c2[7] += alpha * r27;
+    c3[0] += alpha * r30; c3[1] += alpha * r31; c3[2] += alpha * r32; c3[3] += alpha * r33;
+    c3[4] += alpha * r34; c3[5] += alpha * r35; c3[6] += alpha * r36; c3[7] += alpha * r37;
+}
+
+// Register-resident 4x4 tail micro-kernel for remaining 4-column blocks
+inline void gemmKernel4x4(std::size_t K, double alpha,
+                          const double* __restrict a0, const double* __restrict a1,
+                          const double* __restrict a2, const double* __restrict a3,
+                          const double* __restrict B, std::size_t ldB,
+                          double* __restrict c0, double* __restrict c1,
+                          double* __restrict c2, double* __restrict c3) {
+    double r00 = 0, r01 = 0, r02 = 0, r03 = 0;
+    double r10 = 0, r11 = 0, r12 = 0, r13 = 0;
+    double r20 = 0, r21 = 0, r22 = 0, r23 = 0;
+    double r30 = 0, r31 = 0, r32 = 0, r33 = 0;
+    for (std::size_t k = 0; k < K; ++k) {
+        const double* __restrict bk = B + k * ldB;
+        const double b0 = bk[0], b1 = bk[1], b2 = bk[2], b3 = bk[3];
+        const double v0 = a0[k];
+        r00 += v0 * b0; r01 += v0 * b1; r02 += v0 * b2; r03 += v0 * b3;
+        const double v1 = a1[k];
+        r10 += v1 * b0; r11 += v1 * b1; r12 += v1 * b2; r13 += v1 * b3;
+        const double v2 = a2[k];
+        r20 += v2 * b0; r21 += v2 * b1; r22 += v2 * b2; r23 += v2 * b3;
+        const double v3 = a3[k];
+        r30 += v3 * b0; r31 += v3 * b1; r32 += v3 * b2; r33 += v3 * b3;
+    }
+    c0[0] += alpha * r00; c0[1] += alpha * r01; c0[2] += alpha * r02; c0[3] += alpha * r03;
+    c1[0] += alpha * r10; c1[1] += alpha * r11; c1[2] += alpha * r12; c1[3] += alpha * r13;
+    c2[0] += alpha * r20; c2[1] += alpha * r21; c2[2] += alpha * r22; c2[3] += alpha * r23;
+    c3[0] += alpha * r30; c3[1] += alpha * r31; c3[2] += alpha * r32; c3[3] += alpha * r33;
+}
+
+// General strided GEMM: C += alpha * A * B
+// A is M x K with stride ldA, B is K x N with stride ldB, C is M x N with stride ldC
+void gemmAccum(std::size_t M, std::size_t N, std::size_t K, double alpha,
+               const double* A, std::size_t ldA,
+               const double* B, std::size_t ldB,
+               double* C, std::size_t ldC) {
+    if (M == 0 || N == 0 || K == 0) return;
+    if (M < 8 || N < 8 || K < 8) {
+        for (std::size_t i = 0; i < M; ++i) {
+            const double* __restrict ai = A + i * ldA;
+            double* __restrict ci = C + i * ldC;
+            for (std::size_t k = 0; k < K; ++k) {
+                const double aik = alpha * ai[k];
+                if (aik == 0.0) continue;
+                const double* __restrict bk = B + k * ldB;
+                for (std::size_t j = 0; j < N; ++j) ci[j] += aik * bk[j];
+            }
+        }
+        return;
+    }
+
+    constexpr std::size_t kMC = 64;
+    constexpr std::size_t kKC = 64;
+    constexpr std::size_t kNC = 160;
+    alignas(64) double bPack[kKC * kNC];
+
+    for (std::size_t kb = 0; kb < K; kb += kKC) {
+        const std::size_t kc = std::min(kKC, K - kb);
+        for (std::size_t jb = 0; jb < N; jb += kNC) {
+            const std::size_t nc = std::min(kNC, N - jb);
+            const std::size_t nc8 = nc & ~static_cast<std::size_t>(7);
+            for (std::size_t j = 0; j < nc8; j += 8) {
+                double* __restrict dst = bPack + j * kc;
+                for (std::size_t k = 0; k < kc; ++k) {
+                    const double* __restrict src = B + (kb + k) * ldB + jb + j;
+                    dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = src[3];
+                    dst[4] = src[4]; dst[5] = src[5]; dst[6] = src[6]; dst[7] = src[7];
+                    dst += 8;
+                }
+            }
+            for (std::size_t ib = 0; ib < M; ib += kMC) {
+                const std::size_t mc = std::min(kMC, M - ib);
+                std::size_t i = 0;
+                for (; i + 3 < mc; i += 4) {
+                    const double* a0 = A + (ib + i + 0) * ldA + kb;
+                    const double* a1 = A + (ib + i + 1) * ldA + kb;
+                    const double* a2 = A + (ib + i + 2) * ldA + kb;
+                    const double* a3 = A + (ib + i + 3) * ldA + kb;
+                    double* c0 = C + (ib + i + 0) * ldC + jb;
+                    double* c1 = C + (ib + i + 1) * ldC + jb;
+                    double* c2 = C + (ib + i + 2) * ldC + jb;
+                    double* c3 = C + (ib + i + 3) * ldC + jb;
+                    for (std::size_t j = 0; j < nc8; j += 8) {
+                        gemmKernel4x8(kc, alpha, a0, a1, a2, a3, bPack + j * kc,
+                                      c0 + j, c1 + j, c2 + j, c3 + j);
+                    }
+                    std::size_t jRem = nc8;
+                    if (jRem + 4 <= nc) {
+                        gemmKernel4x4(kc, alpha, a0, a1, a2, a3,
+                                      B + kb * ldB + jb + jRem, ldB,
+                                      c0 + jRem, c1 + jRem, c2 + jRem, c3 + jRem);
+                        jRem += 4;
+                    }
+                    if (jRem < nc) {
+                        for (std::size_t k = 0; k < kc; ++k) {
+                            const double v0 = alpha * a0[k];
+                            const double v1 = alpha * a1[k];
+                            const double v2 = alpha * a2[k];
+                            const double v3 = alpha * a3[k];
+                            const double* __restrict bk = B + (kb + k) * ldB + jb;
+                            for (std::size_t j = jRem; j < nc; ++j) {
+                                const double bkj = bk[j];
+                                c0[j] += v0 * bkj;
+                                c1[j] += v1 * bkj;
+                                c2[j] += v2 * bkj;
+                                c3[j] += v3 * bkj;
+                            }
+                        }
+                    }
+                }
+                for (; i < mc; ++i) {
+                    const double* __restrict ai = A + (ib + i) * ldA + kb;
+                    double* __restrict ci = C + (ib + i) * ldC + jb;
+                    for (std::size_t k = 0; k < kc; ++k) {
+                        const double aik = alpha * ai[k];
+                        if (aik == 0.0) continue;
+                        const double* __restrict bk = B + (kb + k) * ldB + jb;
+                        for (std::size_t j = 0; j < nc; ++j) ci[j] += aik * bk[j];
+                    }
+                }
+            }
+        }
+    }
+}
+
+} // namespace
 
 DenseMatrix DenseMatrix::matmul(const DenseMatrix& other) const {
     if (cols != other.rows) {
         throw std::invalid_argument("DenseMatrix::matmul dimension mismatch");
     }
     DenseMatrix out(rows, other.cols, 0.0);
-    for (std::size_t i = 0; i < rows; ++i) {
-        for (std::size_t k = 0; k < cols; ++k) {
-            const double aik = (*this)(i, k);
-            if (aik == 0.0) continue;
-            for (std::size_t j = 0; j < other.cols; ++j) {
-                out(i, j) += aik * other(k, j);
-            }
-        }
-    }
+    gemmAccum(rows, other.cols, cols, 1.0,
+              data.data(), cols, other.data.data(), other.cols,
+              out.data.data(), other.cols);
     return out;
 }
 
@@ -58,90 +240,33 @@ std::vector<double> DenseMatrix::matvec(const std::vector<double>& x) const {
     return out;
 }
 
-RrefResult DenseLinAlg::rref(const DenseMatrix& A, double tol) {
-    RrefResult res;
-    res.reduced = A;
-    if (A.rows == 0 || A.cols == 0) {
-        return res;
-    }
+namespace {
 
-    auto& M = res.reduced;
+// Two-phase sparse-pivot-aware partial-pivoted RREF on flat row-major storage.
+// Phase 1: Forward echelon using O(1) row-pointer swaps and sparse nzCols updates.
+// Phase 2 (if fullRref): Backward elimination over ONLY the `rank` pivot rows,
+// updating ONLY non-zero non-pivot columns of each pivot row.
+// Writes rowPtr[0..rank-1] pointing to the `rank` reduced pivot rows inside `md`.
+std::size_t rrefTwoPhase(double* __restrict md, std::size_t rows, std::size_t cols,
+                         double tol, std::vector<std::size_t>& pivotCols,
+                         std::vector<double*>& rowPtr, bool fullRref = true) {
+    pivotCols.clear();
+    rowPtr.resize(rows);
+    for (std::size_t r = 0; r < rows; ++r) rowPtr[r] = md + r * cols;
+    if (rows == 0 || cols == 0) return 0;
+
+    pivotCols.reserve(std::min(rows, cols));
+    std::vector<std::size_t> nzCols;
+    nzCols.reserve(cols);
+    const double dropTol = tol * 1e-4;
+
+    // Phase 1: Forward echelon (downward elimination only)
     std::size_t pivotRow = 0;
-    for (std::size_t col = 0; col < M.cols && pivotRow < M.rows; ++col) {
+    for (std::size_t col = 0; col < cols && pivotRow < rows; ++col) {
         double maxVal = 0.0;
         std::size_t maxRow = pivotRow;
-        for (std::size_t r = pivotRow; r < M.rows; ++r) {
-            const double v = std::abs(M(r, col));
-            if (v > maxVal) {
-                maxVal = v;
-                maxRow = r;
-            }
-        }
-        if (maxVal <= tol) {
-            continue;
-        }
-        if (maxRow != pivotRow) {
-            for (std::size_t c = 0; c < M.cols; ++c) {
-                std::swap(M(pivotRow, c), M(maxRow, c));
-            }
-        }
-        const double piv = M(pivotRow, col);
-        for (std::size_t c = col; c < M.cols; ++c) {
-            M(pivotRow, c) /= piv;
-        }
-        M(pivotRow, col) = 1.0;
-
-        for (std::size_t r = 0; r < M.rows; ++r) {
-            if (r == pivotRow) continue;
-            const double factor = M(r, col);
-            if (std::abs(factor) <= tol) {
-                M(r, col) = 0.0;
-                continue;
-            }
-            for (std::size_t c = col; c < M.cols; ++c) {
-                M(r, c) -= factor * M(pivotRow, c);
-            }
-            M(r, col) = 0.0;
-        }
-        res.pivotCols.push_back(col);
-        ++pivotRow;
-    }
-    res.rank = pivotRow;
-    for (double& v : M.data) {
-        if (std::abs(v) <= tol) v = 0.0;
-    }
-    return res;
-}
-
-std::size_t DenseLinAlg::matrixRank(const DenseMatrix& A, double tol) {
-    return rref(A, tol).rank;
-}
-
-DenseMatrix DenseLinAlg::leftNullspace(const DenseMatrix& N, double tol) {
-    const std::size_t nRows = N.rows;
-    const std::size_t nCols = N.cols;
-    if (nRows == 0) {
-        return DenseMatrix(0, 0);
-    }
-    if (nCols == 0) {
-        return DenseMatrix::identity(nRows);
-    }
-
-    // Row-reduce [N | I]
-    DenseMatrix aug(nRows, nCols + nRows, 0.0);
-    for (std::size_t i = 0; i < nRows; ++i) {
-        for (std::size_t j = 0; j < nCols; ++j) {
-            aug(i, j) = N(i, j);
-        }
-        aug(i, nCols + i) = 1.0;
-    }
-
-    std::size_t pivotRow = 0;
-    for (std::size_t col = 0; col < nCols && pivotRow < nRows; ++col) {
-        double maxVal = std::abs(aug(pivotRow, col));
-        std::size_t maxRow = pivotRow;
-        for (std::size_t r = pivotRow + 1; r < nRows; ++r) {
-            const double v = std::abs(aug(r, col));
+        for (std::size_t r = pivotRow; r < rows; ++r) {
+            const double v = std::abs(rowPtr[r][col]);
             if (v > maxVal) {
                 maxVal = v;
                 maxRow = r;
@@ -150,49 +275,204 @@ DenseMatrix DenseLinAlg::leftNullspace(const DenseMatrix& N, double tol) {
         if (maxVal <= tol) continue;
 
         if (maxRow != pivotRow) {
-            for (std::size_t c = 0; c < aug.cols; ++c) {
-                std::swap(aug(pivotRow, c), aug(maxRow, c));
+            std::swap(rowPtr[pivotRow], rowPtr[maxRow]);
+        }
+
+        double* __restrict prow = rowPtr[pivotRow];
+        const double invPiv = 1.0 / prow[col];
+        prow[col] = 1.0;
+        nzCols.clear();
+        for (std::size_t c = col + 1; c < cols; ++c) {
+            const double v = prow[c] * invPiv;
+            if (std::abs(v) <= dropTol) {
+                prow[c] = 0.0;
+            } else {
+                prow[c] = v;
+                nzCols.push_back(c);
             }
         }
-        const double scale = aug(pivotRow, col);
-        for (std::size_t c = 0; c < aug.cols; ++c) {
-            aug(pivotRow, c) /= scale;
-        }
-        for (std::size_t r = 0; r < nRows; ++r) {
-            if (r == pivotRow) continue;
-            const double factor = aug(r, col);
-            if (std::abs(factor) <= tol) continue;
-            for (std::size_t c = 0; c < aug.cols; ++c) {
-                aug(r, c) -= factor * aug(pivotRow, c);
+
+        const std::size_t remCols = cols - (col + 1);
+        const std::size_t nnz = nzCols.size();
+        if (nnz == 0) {
+            for (std::size_t r = pivotRow + 1; r < rows; ++r) {
+                rowPtr[r][col] = 0.0;
+            }
+        } else if (nnz * 4 < remCols) {
+            const std::size_t* __restrict nz = nzCols.data();
+            for (std::size_t r = pivotRow + 1; r < rows; ++r) {
+                double* __restrict rrow = rowPtr[r];
+                const double factor = rrow[col];
+                rrow[col] = 0.0;
+                if (std::abs(factor) <= tol) continue;
+                for (std::size_t k = 0; k < nnz; ++k) {
+                    const std::size_t c = nz[k];
+                    rrow[c] -= factor * prow[c];
+                }
+            }
+        } else {
+            for (std::size_t r = pivotRow + 1; r < rows; ++r) {
+                double* __restrict rrow = rowPtr[r];
+                const double factor = rrow[col];
+                rrow[col] = 0.0;
+                if (std::abs(factor) <= tol) continue;
+                for (std::size_t c = col + 1; c < cols; ++c) {
+                    rrow[c] -= factor * prow[c];
+                }
             }
         }
+
+        pivotCols.push_back(col);
         ++pivotRow;
     }
 
-    std::vector<std::vector<double>> basis;
-    for (std::size_t r = 0; r < nRows; ++r) {
-        bool zeroLeft = true;
-        for (std::size_t c = 0; c < nCols; ++c) {
-            if (std::abs(aug(r, c)) > tol) {
-                zeroLeft = false;
-                break;
+    const std::size_t rank = pivotRow;
+    if (!fullRref) return rank;
+
+    // Phase 2: Backward RREF over ONLY the `rank` pivot rows!
+    // Each row p has zeros in all pivot columns > pivotCols[p], so nzCols is tiny (only free cols).
+    for (std::size_t p = rank; p-- > 0;) {
+        const std::size_t pcol = pivotCols[p];
+        double* __restrict prow = rowPtr[p];
+        nzCols.clear();
+        for (std::size_t c = pcol + 1; c < cols; ++c) {
+            const double v = prow[c];
+            if (std::abs(v) <= tol) {
+                prow[c] = 0.0;
+            } else {
+                nzCols.push_back(c);
             }
         }
-        if (!zeroLeft) continue;
+        if (p == 0) break;
+        const std::size_t nnz = nzCols.size();
+        const std::size_t remCols = cols - (pcol + 1);
+        if (nnz == 0) {
+            for (std::size_t r = 0; r < p; ++r) rowPtr[r][pcol] = 0.0;
+        } else if (nnz * 4 < remCols) {
+            const std::size_t* __restrict nz = nzCols.data();
+            for (std::size_t r = 0; r < p; ++r) {
+                double* __restrict rrow = rowPtr[r];
+                const double factor = rrow[pcol];
+                rrow[pcol] = 0.0;
+                if (std::abs(factor) <= tol) continue;
+                for (std::size_t k = 0; k < nnz; ++k) {
+                    const std::size_t c = nz[k];
+                    rrow[c] -= factor * prow[c];
+                }
+            }
+        } else {
+            for (std::size_t r = 0; r < p; ++r) {
+                double* __restrict rrow = rowPtr[r];
+                const double factor = rrow[pcol];
+                rrow[pcol] = 0.0;
+                if (std::abs(factor) <= tol) continue;
+                for (std::size_t c = pcol + 1; c < cols; ++c) {
+                    rrow[c] -= factor * prow[c];
+                }
+            }
+        }
+    }
+    return rank;
+}
 
-        std::vector<double> vec(nRows, 0.0);
-        for (std::size_t i = 0; i < nRows; ++i) {
-            vec[i] = aug(r, nCols + i);
+} // namespace
+
+RrefResult DenseLinAlg::rref(const DenseMatrix& A, double tol) {
+    RrefResult res;
+    if (A.rows == 0 || A.cols == 0) {
+        res.reduced = A;
+        return res;
+    }
+    DenseMatrix work = A;
+    std::vector<double*> rowPtr;
+    res.rank = rrefTwoPhase(work.data.data(), A.rows, A.cols, tol, res.pivotCols, rowPtr, true);
+    res.reduced = DenseMatrix(A.rows, A.cols, 0.0);
+    double* __restrict out = res.reduced.data.data();
+    for (std::size_t p = 0; p < res.rank; ++p) {
+        const double* __restrict src = rowPtr[p];
+        double* __restrict dst = out + p * A.cols;
+        const std::size_t pcol = res.pivotCols[p];
+        dst[pcol] = 1.0;
+        for (std::size_t c = pcol + 1; c < A.cols; ++c) {
+            const double v = src[c];
+            if (std::abs(v) > tol) dst[c] = v;
+        }
+    }
+    return res;
+}
+
+std::size_t DenseLinAlg::matrixRank(const DenseMatrix& A, double tol) {
+    if (A.rows == 0 || A.cols == 0) return 0;
+    DenseMatrix work = A;
+    std::vector<std::size_t> pivots;
+    std::vector<double*> rowPtr;
+    return rrefTwoPhase(work.data.data(), work.rows, work.cols, tol, pivots, rowPtr, false);
+}
+
+DenseMatrix DenseLinAlg::leftNullspace(const DenseMatrix& N, double tol) {
+    const std::size_t nRows = N.rows;
+    const std::size_t nCols = N.cols;
+    if (nRows == 0) return DenseMatrix(0, 0);
+    if (nCols == 0) return DenseMatrix::identity(nRows);
+
+    // 1. Row-major pass to find active (non-zero) columns of N
+    const double* __restrict nd = N.data.data();
+    std::vector<std::uint8_t> colActive(nCols, 0);
+    for (std::size_t i = 0; i < nRows; ++i) {
+        const double* __restrict row = nd + i * nCols;
+        for (std::size_t j = 0; j < nCols; ++j) {
+            if (std::abs(row[j]) > tol) colActive[j] = 1;
+        }
+    }
+    std::vector<std::size_t> activeMap(nCols, nCols);
+    std::size_t activeRows = 0;
+    for (std::size_t j = 0; j < nCols; ++j) {
+        if (colActive[j]) activeMap[j] = activeRows++;
+    }
+    if (activeRows == 0) return DenseMatrix::identity(nRows);
+
+    // 2. Build compact N^T via cache-friendly row-major scatter (skipping zeros!)
+    std::vector<double> ntData(activeRows * nRows, 0.0);
+    double* __restrict ntd = ntData.data();
+    for (std::size_t i = 0; i < nRows; ++i) {
+        const double* __restrict row = nd + i * nCols;
+        for (std::size_t j = 0; j < nCols; ++j) {
+            const double v = row[j];
+            if (std::abs(v) > tol) {
+                ntd[activeMap[j] * nRows + i] = v;
+            }
+        }
+    }
+
+    std::vector<std::size_t> pivotCols;
+    std::vector<double*> rowPtr;
+    const std::size_t rank = rrefTwoPhase(ntd, activeRows, nRows, tol, pivotCols, rowPtr, true);
+    const std::size_t nullity = nRows - rank;
+    if (nullity == 0) return DenseMatrix(0, nRows);
+
+    std::vector<std::uint8_t> isPivot(nRows, 0);
+    for (std::size_t c : pivotCols) isPivot[c] = 1;
+
+    DenseMatrix out(nullity, nRows, 0.0);
+    std::size_t lawIdx = 0;
+    for (std::size_t freeCol = 0; freeCol < nRows; ++freeCol) {
+        if (isPivot[freeCol]) continue;
+        double* __restrict rowOut = out.data.data() + lawIdx * nRows;
+        rowOut[freeCol] = 1.0;
+        for (std::size_t p = 0; p < rank; ++p) {
+            const double v = -rowPtr[p][freeCol];
+            if (std::abs(v) > tol) rowOut[pivotCols[p]] = v;
         }
         for (std::size_t i = 0; i < nRows; ++i) {
-            if (std::abs(vec[i]) > tol) {
-                if (vec[i] < 0.0) {
-                    for (double& x : vec) x = -x;
+            if (std::abs(rowOut[i]) > tol) {
+                if (rowOut[i] < 0.0) {
+                    for (std::size_t k = i; k < nRows; ++k) rowOut[k] = -rowOut[k];
                 }
                 break;
             }
         }
-        for (double& x : vec) {
+        for (std::size_t i = 0; i < nRows; ++i) {
+            double& x = rowOut[i];
             if (std::abs(x) <= tol) {
                 x = 0.0;
             } else {
@@ -200,14 +480,7 @@ DenseMatrix DenseLinAlg::leftNullspace(const DenseMatrix& N, double tol) {
                 if (std::abs(x - rounded) <= tol) x = rounded;
             }
         }
-        basis.push_back(std::move(vec));
-    }
-
-    DenseMatrix out(basis.size(), nRows, 0.0);
-    for (std::size_t i = 0; i < basis.size(); ++i) {
-        for (std::size_t j = 0; j < nRows; ++j) {
-            out(i, j) = basis[i][j];
-        }
+        ++lawIdx;
     }
     return out;
 }
@@ -222,6 +495,7 @@ ConservedSubspaceResult DenseLinAlg::conservedSubspace(
     res.fullDim = nSpecies;
 
     std::vector<std::size_t> dynIndices;
+    dynIndices.reserve(nSpecies);
     for (std::size_t i = 0; i < nSpecies; ++i) {
         const bool isFixed = (i < fixedSpecies.size()) ? fixedSpecies[i] : false;
         if (isFixed) {
@@ -243,25 +517,44 @@ ConservedSubspaceResult DenseLinAlg::conservedSubspace(
         return res;
     }
 
-    // Build N_dyn (nDyn x nRxns) and find pivot columns of N_dyn^T (nRxns x nDyn).
-    // The pivot columns of N_dyn^T give a maximal linearly independent subset
-    // of dynamic species (the independent coordinates I), and the RREF of N_dyn^T
-    // immediately gives the dependence matrix M such that N_D = M * N_I!
-    DenseMatrix N_dynT(nRxns, nDyn, 0.0);
+    const double* __restrict sd = stoichiometry.data.data();
+    std::vector<std::uint8_t> rxnActive(nRxns, 0);
     for (std::size_t i = 0; i < nDyn; ++i) {
+        const double* __restrict row = sd + dynIndices[i] * nRxns;
         for (std::size_t r = 0; r < nRxns; ++r) {
-            N_dynT(r, i) = stoichiometry(dynIndices[i], r);
+            if (std::abs(row[r]) > tol) rxnActive[r] = 1;
         }
     }
+    std::vector<std::size_t> activeMap(nRxns, nRxns);
+    std::size_t activeRxns = 0;
+    for (std::size_t r = 0; r < nRxns; ++r) {
+        if (rxnActive[r]) activeMap[r] = activeRxns++;
+    }
 
-    const RrefResult rr = rref(N_dynT, tol);
-    const std::size_t rank = rr.rank;
+    std::vector<std::size_t> pivotCols;
+    std::vector<double*> rowPtr;
+    std::vector<double> ntData;
+    std::size_t rank = 0;
+    if (activeRxns > 0) {
+        ntData.assign(activeRxns * nDyn, 0.0);
+        double* __restrict ntd = ntData.data();
+        for (std::size_t i = 0; i < nDyn; ++i) {
+            const double* __restrict row = sd + dynIndices[i] * nRxns;
+            for (std::size_t r = 0; r < nRxns; ++r) {
+                const double v = row[r];
+                if (std::abs(v) > tol) {
+                    ntd[activeMap[r] * nDyn + i] = v;
+                }
+            }
+        }
+        rank = rrefTwoPhase(ntd, activeRxns, nDyn, tol, pivotCols, rowPtr, true);
+    }
+
     res.reducedDim = rank;
-
-    std::vector<bool> isPivotCol(nDyn, false);
-    for (std::size_t p = 0; p < rr.pivotCols.size(); ++p) {
-        const std::size_t col = rr.pivotCols[p];
-        isPivotCol[col] = true;
+    std::vector<std::uint8_t> isPivotCol(nDyn, 0);
+    for (std::size_t p = 0; p < pivotCols.size(); ++p) {
+        const std::size_t col = pivotCols[p];
+        isPivotCol[col] = 1;
         res.independentIndices.push_back(dynIndices[col]);
     }
     for (std::size_t i = 0; i < nDyn; ++i) {
@@ -270,27 +563,20 @@ ConservedSubspaceResult DenseLinAlg::conservedSubspace(
         }
     }
 
-    // Build L (nSpecies x rank):
-    // Row dynIndices[pivotCols[k]] has 1 at column k.
-    // Row dynIndices[depCol] has rr.reduced(p, depCol) at column p (because in RREF of N_dyn^T,
-    // col(depCol) = sum_{p=0}^{rank-1} R(p, depCol) * col(pivotCols[p])).
-    // Fixed species rows are all zeros.
     res.L = DenseMatrix(nSpecies, rank, 0.0);
     for (std::size_t p = 0; p < rank; ++p) {
-        const std::size_t spIndep = dynIndices[rr.pivotCols[p]];
+        const std::size_t spIndep = dynIndices[pivotCols[p]];
         res.L(spIndep, p) = 1.0;
     }
     for (std::size_t col = 0; col < nDyn; ++col) {
         if (isPivotCol[col]) continue;
         const std::size_t spDep = dynIndices[col];
         for (std::size_t p = 0; p < rank; ++p) {
-            const double val = rr.reduced(p, col);
+            const double val = rowPtr[p][col];
             res.L(spDep, p) = (std::abs(val) <= tol) ? 0.0 : val;
         }
     }
 
-    // Build conservation laws over dynamic species: for each dependent species j,
-    // X_j - sum_p L(j, p) * X_{indep_p} = const.
     const std::size_t nLaws = res.dependentIndices.size();
     res.conservationLaws = DenseMatrix(nLaws, nSpecies, 0.0);
     for (std::size_t l = 0; l < nLaws; ++l) {
@@ -318,18 +604,96 @@ double maxMagnitude(const DenseMatrix& a) {
     return scale;
 }
 
-// Equilibrate each equation together with its right-hand side. Testing a
-// pivot against a global matrix norm would conflate unrelated row units.
-bool scaleEquations(DenseMatrix& matrix, std::vector<double>* rhs = nullptr) {
-    for (std::size_t i = 0; i < matrix.rows; ++i) {
+// Fused copy + row equilibration for square A (n x n).
+// Writes equilibrated matrix to dst, optional invScaleOut[i] = 1/scale[i], optional rhsOut[i] = rhsIn[i]/scale[i].
+bool copyAndEquilibrate(const DenseMatrix& A, double* __restrict dst,
+                        double* __restrict invScaleOut,
+                        const double* __restrict rhsIn,
+                        double* __restrict rhsOut) {
+    const std::size_t n = A.rows;
+    const double* __restrict src = A.data.data();
+    for (std::size_t i = 0; i < n; ++i) {
+        const double* __restrict srow = src + i * n;
+        double* __restrict drow = dst + i * n;
         double scale = 0.0;
-        for (std::size_t j = 0; j < matrix.rows; ++j) {
-            if (!std::isfinite(matrix(i, j))) return false;
-            scale = std::max(scale, std::abs(matrix(i, j)));
+        for (std::size_t j = 0; j < n; ++j) {
+            const double v = srow[j];
+            if (!std::isfinite(v)) return false;
+            scale = std::max(scale, std::abs(v));
         }
         if (scale == 0.0) return false;
-        for (std::size_t j = 0; j < matrix.cols; ++j) matrix(i, j) /= scale;
-        if (rhs) (*rhs)[i] /= scale;
+        const double invS = 1.0 / scale;
+        if (invScaleOut) invScaleOut[i] = invS;
+        for (std::size_t j = 0; j < n; ++j) drow[j] = srow[j] * invS;
+        if (rhsIn && rhsOut) rhsOut[i] = rhsIn[i] * invS;
+    }
+    return true;
+}
+
+} // namespace
+
+namespace {
+
+// Blocked right-looking partial-pivoted LU factorization in place:
+// P * M_in = L * U (unit lower L stored below diagonal, U on/above diagonal).
+bool factorLUBlocked(double* lu, std::size_t n, std::size_t* perm, double pivotTol) {
+    for (std::size_t i = 0; i < n; ++i) perm[i] = i;
+
+    constexpr std::size_t kNB = 32;
+    for (std::size_t k0 = 0; k0 < n; k0 += kNB) {
+        const std::size_t k1 = std::min(k0 + kNB, n);
+        const std::size_t nb = k1 - k0;
+
+        // 1. Panel factorization on columns [k0, k1)
+        for (std::size_t k = k0; k < k1; ++k) {
+            double maxVal = std::abs(lu[k * n + k]);
+            std::size_t maxRow = k;
+            for (std::size_t i = k + 1; i < n; ++i) {
+                const double v = std::abs(lu[i * n + k]);
+                if (v > maxVal) {
+                    maxVal = v;
+                    maxRow = i;
+                }
+            }
+            if (maxVal <= pivotTol) return false;
+            double* __restrict rowK = lu + k * n;
+            if (maxRow != k) {
+                double* __restrict rowM = lu + maxRow * n;
+                std::swap_ranges(rowK, rowK + n, rowM);
+                std::swap(perm[k], perm[maxRow]);
+            }
+            const double invPiv = 1.0 / rowK[k];
+            for (std::size_t i = k + 1; i < n; ++i) {
+                double* __restrict ri = lu + i * n;
+                const double f = ri[k] * invPiv;
+                ri[k] = f;
+                if (f == 0.0) continue;
+                for (std::size_t j = k + 1; j < k1; ++j) {
+                    ri[j] -= f * rowK[j];
+                }
+            }
+        }
+
+        if (k1 < n) {
+            const std::size_t rem = n - k1;
+            // 2. Solve L11 * U12 = A12
+            for (std::size_t i = k0 + 1; i < k1; ++i) {
+                double* __restrict ri = lu + i * n + k1;
+                for (std::size_t k = k0; k < i; ++k) {
+                    const double lik = lu[i * n + k];
+                    if (lik == 0.0) continue;
+                    const double* __restrict rk = lu + k * n + k1;
+                    for (std::size_t j = 0; j < rem; ++j) {
+                        ri[j] -= lik * rk[j];
+                    }
+                }
+            }
+            // 3. Trailing Schur update: A22 -= L21 * U12 via Level-3 GEMM
+            gemmAccum(rem, rem, nb, -1.0,
+                      lu + k1 * n + k0, n,
+                      lu + k0 * n + k1, n,
+                      lu + k1 * n + k1, n);
+        }
     }
     return true;
 }
@@ -347,50 +711,87 @@ bool DenseLinAlg::trySolveLU(const DenseMatrix& A, const std::vector<double>& b,
     }
 
     constexpr double pivotTol = std::numeric_limits<double>::epsilon();
-    DenseMatrix M = A;
-    std::vector<double> rhs = b;
-    if (!scaleEquations(M, &rhs)) return false;
 
-    for (std::size_t k = 0; k < n; ++k) {
-        double maxVal = std::abs(M(k, k));
-        std::size_t maxRow = k;
-        for (std::size_t i = k + 1; i < n; ++i) {
-            const double v = std::abs(M(i, k));
-            if (v > maxVal) {
-                maxVal = v;
-                maxRow = i;
+    // Small-matrix stack fast path (zero temporary heap allocations)
+    if (n <= 24) {
+        double md[24 * 24];
+        double rd[24];
+        const double* __restrict ad = A.data.data();
+        for (std::size_t i = 0; i < n; ++i) {
+            const double* __restrict arow = ad + i * n;
+            double* __restrict mrow = md + i * n;
+            double scale = 0.0;
+            for (std::size_t j = 0; j < n; ++j) {
+                const double v = arow[j];
+                if (!std::isfinite(v)) return false;
+                scale = std::max(scale, std::abs(v));
+                mrow[j] = v;
+            }
+            if (scale == 0.0) return false;
+            const double invS = 1.0 / scale;
+            for (std::size_t j = 0; j < n; ++j) mrow[j] *= invS;
+            rd[i] = b[i] * invS;
+        }
+        for (std::size_t k = 0; k < n; ++k) {
+            double maxVal = std::abs(md[k * n + k]);
+            std::size_t maxRow = k;
+            for (std::size_t i = k + 1; i < n; ++i) {
+                const double v = std::abs(md[i * n + k]);
+                if (v > maxVal) { maxVal = v; maxRow = i; }
+            }
+            if (maxVal <= pivotTol) return false;
+            double* __restrict rowK = md + k * n;
+            if (maxRow != k) {
+                double* __restrict rowM = md + maxRow * n;
+                for (std::size_t j = k; j < n; ++j) std::swap(rowK[j], rowM[j]);
+                std::swap(rd[k], rd[maxRow]);
+            }
+            const double invPiv = 1.0 / rowK[k];
+            const double rk = rd[k];
+            for (std::size_t i = k + 1; i < n; ++i) {
+                double* __restrict ri = md + i * n;
+                const double factor = ri[k] * invPiv;
+                if (factor == 0.0) continue;
+                for (std::size_t j = k + 1; j < n; ++j) ri[j] -= factor * rowK[j];
+                rd[i] -= factor * rk;
             }
         }
-        if (maxVal <= pivotTol) {
-            return false;
+        x.resize(n);
+        for (std::size_t idx = n; idx-- > 0;) {
+            const double* __restrict row = md + idx * n;
+            double sum = rd[idx];
+            for (std::size_t j = idx + 1; j < n; ++j) sum -= row[j] * x[j];
+            const double diag = row[idx];
+            if (std::abs(diag) <= pivotTol) return false;
+            x[idx] = sum / diag;
         }
-        if (maxRow != k) {
-            for (std::size_t j = k; j < n; ++j) {
-                std::swap(M(k, j), M(maxRow, j));
-            }
-            std::swap(rhs[k], rhs[maxRow]);
-        }
-        const double piv = M(k, k);
-        for (std::size_t i = k + 1; i < n; ++i) {
-            const double factor = M(i, k) / piv;
-            if (factor == 0.0) continue;
-            for (std::size_t j = k + 1; j < n; ++j) {
-                M(i, j) -= factor * M(k, j);
-            }
-            rhs[i] -= factor * rhs[k];
-        }
+        return true;
     }
 
-    x.assign(n, 0.0);
+    std::vector<double> mdVec(n * n);
+    std::vector<double> rhs(n);
+    if (!copyAndEquilibrate(A, mdVec.data(), nullptr, b.data(), rhs.data())) return false;
+
+    double* __restrict md = mdVec.data();
+    std::vector<std::size_t> perm(n);
+    if (!factorLUBlocked(md, n, perm.data(), pivotTol)) return false;
+
+    // Permute rhs and solve L * y = P * rhs, then U * x = y
+    x.resize(n);
+    for (std::size_t i = 0; i < n; ++i) x[i] = rhs[perm[i]];
+    for (std::size_t i = 0; i < n; ++i) {
+        const double* __restrict row = md + i * n;
+        double s = x[i];
+        for (std::size_t j = 0; j < i; ++j) s -= row[j] * x[j];
+        x[i] = s;
+    }
     for (std::size_t idx = n; idx-- > 0;) {
-        double sum = rhs[idx];
-        for (std::size_t j = idx + 1; j < n; ++j) {
-            sum -= M(idx, j) * x[j];
-        }
-        if (std::abs(M(idx, idx)) <= pivotTol) {
-            return false;
-        }
-        x[idx] = sum / M(idx, idx);
+        const double* __restrict row = md + idx * n;
+        double sum = x[idx];
+        for (std::size_t j = idx + 1; j < n; ++j) sum -= row[j] * x[j];
+        const double diag = row[idx];
+        if (std::abs(diag) <= pivotTol) return false;
+        x[idx] = sum / diag;
     }
     return true;
 }
@@ -410,50 +811,225 @@ bool DenseLinAlg::invertMatrix(const DenseMatrix& A, DenseMatrix& invOut) {
     if (n == 0) return true;
 
     constexpr double pivotTol = std::numeric_limits<double>::epsilon();
-    DenseMatrix aug(n, 2 * n, 0.0);
-    for (std::size_t i = 0; i < n; ++i) {
-        for (std::size_t j = 0; j < n; ++j) aug(i, j) = A(i, j);
-        aug(i, n + i) = 1.0;
-    }
-    if (!scaleEquations(aug)) return false;
 
-    for (std::size_t k = 0; k < n; ++k) {
-        double maxVal = std::abs(aug(k, k));
-        std::size_t maxRow = k;
-        for (std::size_t i = k + 1; i < n; ++i) {
-            const double v = std::abs(aug(i, k));
-            if (v > maxVal) {
-                maxVal = v;
-                maxRow = i;
-            }
-        }
-        if (maxVal <= pivotTol) return false;
-        if (maxRow != k) {
-            for (std::size_t j = 0; j < 2 * n; ++j) {
-                std::swap(aug(k, j), aug(maxRow, j));
-            }
-        }
-        const double piv = aug(k, k);
-        for (std::size_t j = 0; j < 2 * n; ++j) {
-            aug(k, j) /= piv;
-        }
+    // Small-matrix stack fast path (zero temporary heap allocations)
+    if (n <= 24) {
+        double lu[24 * 24];
+        double invScale[24];
+        std::size_t perm[24];
+        const double* __restrict ad = A.data.data();
         for (std::size_t i = 0; i < n; ++i) {
-            if (i == k) continue;
-            const double factor = aug(i, k);
-            if (factor == 0.0) continue;
-            for (std::size_t j = 0; j < 2 * n; ++j) {
-                aug(i, j) -= factor * aug(k, j);
+            const double* __restrict arow = ad + i * n;
+            double* __restrict row = lu + i * n;
+            double scale = 0.0;
+            for (std::size_t j = 0; j < n; ++j) {
+                const double v = arow[j];
+                if (!std::isfinite(v)) return false;
+                scale = std::max(scale, std::abs(v));
+                row[j] = v;
             }
+            if (scale == 0.0) return false;
+            const double invS = 1.0 / scale;
+            invScale[i] = invS;
+            for (std::size_t j = 0; j < n; ++j) row[j] *= invS;
+            perm[i] = i;
+        }
+        for (std::size_t k = 0; k < n; ++k) {
+            double maxVal = std::abs(lu[k * n + k]);
+            std::size_t maxRow = k;
+            for (std::size_t i = k + 1; i < n; ++i) {
+                const double v = std::abs(lu[i * n + k]);
+                if (v > maxVal) { maxVal = v; maxRow = i; }
+            }
+            if (maxVal <= pivotTol) return false;
+            double* __restrict rowK = lu + k * n;
+            if (maxRow != k) {
+                double* __restrict rowM = lu + maxRow * n;
+                for (std::size_t j = 0; j < n; ++j) std::swap(rowK[j], rowM[j]);
+                std::swap(perm[k], perm[maxRow]);
+            }
+            const double invPiv = 1.0 / rowK[k];
+            for (std::size_t i = k + 1; i < n; ++i) {
+                double* __restrict ri = lu + i * n;
+                const double f = ri[k] * invPiv;
+                ri[k] = f;
+                if (f == 0.0) continue;
+                for (std::size_t j = k + 1; j < n; ++j) ri[j] -= f * rowK[j];
+            }
+        }
+        // Solve L * Y = I (lower triangular, only j <= i!), then U * X = Y, then scatter X * P * D
+        double X[24 * 24] = {};
+        for (std::size_t i = 0; i < n; ++i) {
+            X[i * n + i] = 1.0;
+            double* __restrict xi = X + i * n;
+            for (std::size_t k = 0; k < i; ++k) {
+                const double lik = lu[i * n + k];
+                if (lik == 0.0) continue;
+                const double* __restrict xk = X + k * n;
+                for (std::size_t j = 0; j <= k; ++j) xi[j] -= lik * xk[j];
+            }
+        }
+        for (std::size_t k = n; k-- > 0;) {
+            const double diag = lu[k * n + k];
+            if (std::abs(diag) <= pivotTol) return false;
+            const double invD = 1.0 / diag;
+            double* __restrict xk = X + k * n;
+            for (std::size_t j = 0; j < n; ++j) xk[j] *= invD;
+            for (std::size_t i = 0; i < k; ++i) {
+                const double uik = lu[i * n + k];
+                if (uik == 0.0) continue;
+                double* __restrict xi = X + i * n;
+                for (std::size_t j = 0; j < n; ++j) xi[j] -= uik * xk[j];
+            }
+        }
+        double* __restrict out = invOut.data.data();
+        for (std::size_t i = 0; i < n; ++i) {
+            double* __restrict oi = out + i * n;
+            const double* __restrict xi = X + i * n;
+            for (std::size_t j = 0; j < n; ++j) {
+                const std::size_t col = perm[j];
+                oi[col] = xi[j] * invScale[col];
+            }
+        }
+        return true;
+    }
+
+    std::vector<double> luVec(n * n);
+    std::vector<double> invScale(n, 0.0);
+    if (!copyAndEquilibrate(A, luVec.data(), invScale.data(), nullptr, nullptr)) return false;
+    double* __restrict lu = luVec.data();
+
+    std::vector<std::size_t> perm(n);
+    if (!factorLUBlocked(lu, n, perm.data(), pivotTol)) return false;
+
+    // Exploit lower-triangular structure of L^{-1}:
+    // Step 1: Compute Y = L^{-1} (strictly lower triangular + unit diag -> only cols 0..k1!)
+    DenseMatrix Xmat(n, n, 0.0);
+    double* __restrict X = Xmat.data.data();
+    for (std::size_t i = 0; i < n; ++i) X[i * n + i] = 1.0;
+
+    constexpr std::size_t kNB = 32;
+    for (std::size_t k0 = 0; k0 < n; k0 += kNB) {
+        const std::size_t k1 = std::min(k0 + kNB, n);
+        const std::size_t nb = k1 - k0;
+        for (std::size_t i = k0 + 1; i < k1; ++i) {
+            double* __restrict yi = X + i * n;
+            for (std::size_t k = k0; k < i; ++k) {
+                const double lik = lu[i * n + k];
+                if (lik == 0.0) continue;
+                const double* __restrict yk = X + k * n;
+                for (std::size_t j = 0; j <= k; ++j) yi[j] -= lik * yk[j];
+            }
+        }
+        if (k1 < n) {
+            // Only columns [0, k1) are non-zero in X[k0..k1, :] -> saves 50% of forward TRSM FLOPs!
+            gemmAccum(n - k1, k1, nb, -1.0,
+                      lu + k1 * n + k0, n,
+                      X + k0 * n, n,
+                      X + k1 * n, n);
         }
     }
 
+    // Step 2: Blocked backward solve U * X = Y
+    for (std::size_t k1 = n; k1 > 0;) {
+        const std::size_t k0 = (k1 > kNB) ? (k1 - kNB) : 0;
+        const std::size_t nb = k1 - k0;
+        for (std::size_t i = k1; i-- > k0;) {
+            double* __restrict xi = X + i * n;
+            for (std::size_t k = i + 1; k < k1; ++k) {
+                const double uik = lu[i * n + k];
+                if (uik == 0.0) continue;
+                const double* __restrict xk = X + k * n;
+                for (std::size_t j = 0; j < n; ++j) xi[j] -= uik * xk[j];
+            }
+            const double diag = lu[i * n + i];
+            if (std::abs(diag) <= pivotTol) return false;
+            const double invD = 1.0 / diag;
+            for (std::size_t j = 0; j < n; ++j) xi[j] *= invD;
+        }
+        if (k0 > 0) {
+            gemmAccum(k0, n, nb, -1.0,
+                      lu + k0, n,
+                      X + k0 * n, n,
+                      X, n);
+        }
+        k1 = k0;
+    }
+
+    // Step 3: Permute & scale columns: invOut(i, perm[j]) = X(i, j) * invScale[perm[j]]
+    std::vector<double> colScale(n);
+    for (std::size_t j = 0; j < n; ++j) colScale[j] = invScale[perm[j]];
+    double* __restrict out = invOut.data.data();
     for (std::size_t i = 0; i < n; ++i) {
+        double* __restrict oi = out + i * n;
+        const double* __restrict xi = X + i * n;
         for (std::size_t j = 0; j < n; ++j) {
-            invOut(i, j) = aug(i, n + j);
+            oi[perm[j]] = xi[j] * colScale[j];
         }
     }
     return true;
 }
+
+namespace {
+
+void qrUnblockedCore(double* __restrict rd, double* __restrict qd,
+                     std::size_t m, std::size_t n, std::size_t limit,
+                     double* __restrict V, double* __restrict betas, double* __restrict w) {
+    for (std::size_t k = 0; k < limit; ++k) {
+        double colMax = 0.0;
+        for (std::size_t i = k; i < m; ++i) colMax = std::max(colMax, std::abs(rd[i * n + k]));
+        if (colMax == 0.0) continue;
+        const double invMax = 1.0 / colMax;
+        double* __restrict vk = V + k * m;
+        double sumSq = 0.0;
+        for (std::size_t i = k; i < m; ++i) {
+            const double s = rd[i * n + k] * invMax;
+            vk[i] = s;
+            sumSq += s * s;
+        }
+        const double normS = std::sqrt(sumSq);
+        const double x0 = vk[k];
+        const double alphaS = (x0 >= 0.0) ? -normS : normS;
+        vk[k] = x0 - alphaS;
+        const double vNorm2 = sumSq - x0 * x0 + vk[k] * vk[k];
+        if (vNorm2 == 0.0) continue;
+        const double beta = 2.0 / vNorm2;
+        betas[k] = beta;
+        rd[k * n + k] = alphaS * colMax;
+        for (std::size_t i = k + 1; i < m; ++i) rd[i * n + k] = 0.0;
+        if (k + 1 < n) {
+            for (std::size_t j = k + 1; j < n; ++j) w[j] = 0.0;
+            for (std::size_t i = k; i < m; ++i) {
+                const double vi = vk[i];
+                const double* __restrict ri = rd + i * n;
+                for (std::size_t j = k + 1; j < n; ++j) w[j] += vi * ri[j];
+            }
+            for (std::size_t i = k; i < m; ++i) {
+                const double bvi = beta * vk[i];
+                double* __restrict ri = rd + i * n;
+                for (std::size_t j = k + 1; j < n; ++j) ri[j] -= bvi * w[j];
+            }
+        }
+    }
+    for (std::size_t k = limit; k-- > 0;) {
+        const double beta = betas[k];
+        if (beta == 0.0) continue;
+        const double* __restrict vk = V + k * m;
+        for (std::size_t j = k; j < m; ++j) w[j] = 0.0;
+        for (std::size_t i = k; i < m; ++i) {
+            const double vi = vk[i];
+            const double* __restrict qi = qd + i * m;
+            for (std::size_t j = k; j < m; ++j) w[j] += vi * qi[j];
+        }
+        for (std::size_t i = k; i < m; ++i) {
+            const double bvi = beta * vk[i];
+            double* __restrict qi = qd + i * m;
+            for (std::size_t j = k; j < m; ++j) qi[j] -= bvi * w[j];
+        }
+    }
+}
+
+} // namespace
 
 void DenseLinAlg::qrDecomposition(const DenseMatrix& A, DenseMatrix& Q, DenseMatrix& R) {
     const std::size_t m = A.rows;
@@ -461,172 +1037,604 @@ void DenseLinAlg::qrDecomposition(const DenseMatrix& A, DenseMatrix& Q, DenseMat
     Q = DenseMatrix::identity(m);
     R = A;
     const std::size_t limit = std::min(m, n);
-    for (std::size_t k = 0; k < limit; ++k) {
-        double normX = 0.0;
-        for (std::size_t i = k; i < m; ++i) {
-            normX = std::hypot(normX, R(i, k));
-        }
-        if (normX == 0.0) continue;
+    if (limit == 0) return;
 
-        const double alpha = (R(k, k) >= 0.0) ? -normX : normX;
-        std::vector<double> v(m - k, 0.0);
-        v[0] = R(k, k) / normX - alpha / normX;
-        for (std::size_t i = k + 1; i < m; ++i) {
-            v[i - k] = R(i, k) / normX;
-        }
-        double vNorm2 = 0.0;
-        for (double val : v) vNorm2 += val * val;
+    double* __restrict rd = R.data.data();
+    double* __restrict qd = Q.data.data();
 
-        for (std::size_t j = k; j < n; ++j) {
-            double dot = 0.0;
+    if (m <= 24 && n <= 24) {
+        double V[24 * 24] = {};
+        double betas[24] = {};
+        double w[24];
+        qrUnblockedCore(rd, qd, m, n, limit, V, betas, w);
+        return;
+    }
+
+    if (limit < 24 || m < 32) {
+        std::vector<double> V(limit * m, 0.0);
+        std::vector<double> betas(limit, 0.0);
+        std::vector<double> w(std::max(n, m), 0.0);
+        qrUnblockedCore(rd, qd, m, n, limit, V.data(), betas.data(), w.data());
+        return;
+    }
+
+    // Compact WY Block Householder QR (NB = 24), caching T panels for backward Q accumulation
+    constexpr std::size_t kNB = 24;
+    const std::size_t numPanels = (limit + kNB - 1) / kNB;
+    std::vector<double> Vstore(limit * m, 0.0);
+    std::vector<double> betas(limit, 0.0);
+    std::vector<double> Tstore(numPanels * kNB * kNB, 0.0);
+    std::vector<double> w(n, 0.0);
+    std::vector<double> Vmat(m * kNB, 0.0);
+    std::vector<double> VTmat(kNB * m, 0.0);
+    std::vector<double> Wtmp(kNB * std::max(n, m), 0.0);
+    std::vector<double> Ztmp(kNB * std::max(n, m), 0.0);
+
+    for (std::size_t pidx = 0; pidx < numPanels; ++pidx) {
+        const std::size_t k0 = pidx * kNB;
+        const std::size_t k1 = std::min(k0 + kNB, limit);
+        const std::size_t nb = k1 - k0;
+        const std::size_t mRem = m - k0;
+
+        for (std::size_t j = 0; j < nb; ++j) {
+            const std::size_t k = k0 + j;
+            double colMax = 0.0;
+            for (std::size_t i = k; i < m; ++i) colMax = std::max(colMax, std::abs(rd[i * n + k]));
+            if (colMax == 0.0) continue;
+            const double invMax = 1.0 / colMax;
+            double* vk = Vstore.data() + k * m;
+            double sumSq = 0.0;
             for (std::size_t i = k; i < m; ++i) {
-                dot += v[i - k] * R(i, j);
+                const double s = rd[i * n + k] * invMax;
+                vk[i] = s;
+                sumSq += s * s;
             }
-            const double coeff = 2.0 * dot / vNorm2;
-            for (std::size_t i = k; i < m; ++i) {
-                R(i, j) -= coeff * v[i - k];
+            const double normS = std::sqrt(sumSq);
+            const double x0 = vk[k];
+            const double alphaS = (x0 >= 0.0) ? -normS : normS;
+            vk[k] = x0 - alphaS;
+            const double vNorm2 = sumSq - x0 * x0 + vk[k] * vk[k];
+            if (vNorm2 == 0.0) continue;
+            const double beta = 2.0 / vNorm2;
+            betas[k] = beta;
+            rd[k * n + k] = alphaS * colMax;
+            for (std::size_t i = k + 1; i < m; ++i) rd[i * n + k] = 0.0;
+
+            if (k + 1 < k1) {
+                std::fill(w.begin() + static_cast<std::ptrdiff_t>(k + 1),
+                          w.begin() + static_cast<std::ptrdiff_t>(k1), 0.0);
+                for (std::size_t i = k; i < m; ++i) {
+                    const double vi = vk[i];
+                    const double* __restrict ri = rd + i * n;
+                    for (std::size_t c = k + 1; c < k1; ++c) w[c] += vi * ri[c];
+                }
+                for (std::size_t i = k; i < m; ++i) {
+                    const double bvi = beta * vk[i];
+                    double* __restrict ri = rd + i * n;
+                    for (std::size_t c = k + 1; c < k1; ++c) ri[c] -= bvi * w[c];
+                }
             }
-        }
-        for (std::size_t i = k + 1; i < m; ++i) {
-            R(i, k) = 0.0;
         }
 
-        for (std::size_t i = 0; i < m; ++i) {
-            double dot = 0.0;
-            for (std::size_t j = k; j < m; ++j) {
-                dot += Q(i, j) * v[j - k];
+        // Build upper-triangular T once per panel and cache in Tstore
+        double* Tmat = Tstore.data() + pidx * kNB * kNB;
+        std::fill(VTmat.begin(), VTmat.begin() + static_cast<std::ptrdiff_t>(nb * mRem), 0.0);
+        for (std::size_t j = 0; j < nb; ++j) {
+            const double* vk = Vstore.data() + (k0 + j) * m;
+            double* vtRow = VTmat.data() + j * mRem;
+            for (std::size_t i = j; i < mRem; ++i) vtRow[i] = vk[k0 + i];
+        }
+        for (std::size_t j = 0; j < nb; ++j) {
+            const double bj = betas[k0 + j];
+            if (bj == 0.0) continue;
+            Tmat[j * nb + j] = bj;
+            double colDot[kNB];
+            const double* vj = VTmat.data() + j * mRem;
+            for (std::size_t p = 0; p < j; ++p) {
+                const double* vp = VTmat.data() + p * mRem;
+                double d = 0.0;
+                for (std::size_t i = j; i < mRem; ++i) d += vp[i] * vj[i];
+                colDot[p] = -bj * d;
             }
-            const double coeff = 2.0 * dot / vNorm2;
-            for (std::size_t j = k; j < m; ++j) {
-                Q(i, j) -= coeff * v[j - k];
+            for (std::size_t r = 0; r < j; ++r) {
+                double s = 0.0;
+                for (std::size_t p = r; p < j; ++p) s += Tmat[r * nb + p] * colDot[p];
+                Tmat[r * nb + j] = s;
             }
         }
+
+        if (k1 < n) {
+            const std::size_t nRem = n - k1;
+            std::fill(Vmat.begin(), Vmat.begin() + static_cast<std::ptrdiff_t>(mRem * nb), 0.0);
+            for (std::size_t j = 0; j < nb; ++j) {
+                const double* vtRow = VTmat.data() + j * mRem;
+                for (std::size_t i = j; i < mRem; ++i) Vmat[i * nb + j] = vtRow[i];
+            }
+            std::fill(Wtmp.begin(), Wtmp.begin() + static_cast<std::ptrdiff_t>(nb * nRem), 0.0);
+            gemmAccum(nb, nRem, mRem, 1.0, VTmat.data(), mRem, rd + k0 * n + k1, n, Wtmp.data(), nRem);
+            std::fill(Ztmp.begin(), Ztmp.begin() + static_cast<std::ptrdiff_t>(nb * nRem), 0.0);
+            for (std::size_t r = 0; r < nb; ++r) {
+                double* __restrict zr = Ztmp.data() + r * nRem;
+                for (std::size_t p = 0; p <= r; ++p) {
+                    const double tpr = Tmat[p * nb + r];
+                    if (tpr == 0.0) continue;
+                    const double* __restrict wp = Wtmp.data() + p * nRem;
+                    for (std::size_t c = 0; c < nRem; ++c) zr[c] += tpr * wp[c];
+                }
+            }
+            gemmAccum(mRem, nRem, nb, -1.0, Vmat.data(), nb, Ztmp.data(), nRem, rd + k0 * n + k1, n);
+        }
+    }
+
+    // Backward Blocked Q accumulation reusing cached Tstore; first panel skips V^T * I GEMM!
+    for (std::size_t pidx = numPanels; pidx-- > 0;) {
+        const std::size_t k0 = pidx * kNB;
+        const std::size_t k1 = std::min(k0 + kNB, limit);
+        const std::size_t nb = k1 - k0;
+        const std::size_t mRem = m - k0;
+        const double* Tmat = Tstore.data() + pidx * kNB * kNB;
+
+        std::fill(Vmat.begin(), Vmat.begin() + static_cast<std::ptrdiff_t>(mRem * nb), 0.0);
+        std::fill(VTmat.begin(), VTmat.begin() + static_cast<std::ptrdiff_t>(nb * mRem), 0.0);
+        for (std::size_t j = 0; j < nb; ++j) {
+            const double* vk = Vstore.data() + (k0 + j) * m;
+            double* vtRow = VTmat.data() + j * mRem;
+            for (std::size_t i = j; i < mRem; ++i) {
+                const double val = vk[k0 + i];
+                Vmat[i * nb + j] = val;
+                vtRow[i] = val;
+            }
+        }
+
+        const double* Wptr = nullptr;
+        if (pidx + 1 == numPanels) {
+            // Q[k0..m, k0..m] is currently I -> V^T * I = V^T directly!
+            Wptr = VTmat.data();
+        } else {
+            std::fill(Wtmp.begin(), Wtmp.begin() + static_cast<std::ptrdiff_t>(nb * mRem), 0.0);
+            gemmAccum(nb, mRem, mRem, 1.0, VTmat.data(), mRem, qd + k0 * m + k0, m, Wtmp.data(), mRem);
+            Wptr = Wtmp.data();
+        }
+        std::fill(Ztmp.begin(), Ztmp.begin() + static_cast<std::ptrdiff_t>(nb * mRem), 0.0);
+        for (std::size_t r = 0; r < nb; ++r) {
+            double* __restrict zr = Ztmp.data() + r * mRem;
+            for (std::size_t p = r; p < nb; ++p) {
+                const double trp = Tmat[r * nb + p];
+                if (trp == 0.0) continue;
+                const double* __restrict wp = Wptr + p * mRem;
+                for (std::size_t c = 0; c < mRem; ++c) zr[c] += trp * wp[c];
+            }
+        }
+        gemmAccum(mRem, mRem, nb, -1.0, Vmat.data(), nb, Ztmp.data(), mRem, qd + k0 * m + k0, m);
     }
 }
 
-SvdResult DenseLinAlg::svd(const DenseMatrix& A, double tol) {
-    // One-sided Jacobi SVD on A (m x n) via A^T A or direct column orthogonalization
-    // If m < n, compute SVD of A^T and swap U/V.
-    const bool transposed = (A.rows < A.cols);
-    DenseMatrix W = transposed ? A.transpose() : A;
-    // Keep column dot products in range regardless of the input units.
-    const double scale = maxMagnitude(W);
-    if (scale > 0.0) {
-        for (double& v : W.data) v /= scale;
-    }
-    const std::size_t m = W.rows;
-    const std::size_t n = W.cols;
+namespace {
 
-    DenseMatrix V = DenseMatrix::identity(n);
-    constexpr int kMaxSweeps = 60;
-    for (int sweep = 0; sweep < kMaxSweeps; ++sweep) {
-        bool converged = true;
-        for (std::size_t p = 0; p < n; ++p) {
-            for (std::size_t q = p + 1; q < n; ++q) {
-                double app = 0.0, aqq = 0.0, apq = 0.0;
-                for (std::size_t i = 0; i < m; ++i) {
-                    const double wp = W(i, p);
-                    const double wq = W(i, q);
-                    app += wp * wp;
-                    aqq += wq * wq;
-                    apq += wp * wq;
-                }
-                if (std::abs(apq) <= 1e-14 * std::sqrt(app) * std::sqrt(aqq)) {
-                    continue;
-                }
-                converged = false;
-                const double tau = (aqq - app) / (2.0 * apq);
-                const double t = (tau >= 0.0)
-                    ? (1.0 / (tau + std::hypot(1.0, tau)))
-                    : (-1.0 / (-tau + std::hypot(1.0, tau)));
-                const double c = 1.0 / std::sqrt(1.0 + t * t);
-                const double s = t * c;
+inline double fastHypot(double a, double b) noexcept {
+    double ax = std::abs(a);
+    double ay = std::abs(b);
+    if (ax < ay) std::swap(ax, ay);
+    if (ax == 0.0) return 0.0;
+    const double r = ay / ax;
+    return ax * std::sqrt(1.0 + r * r);
+}
 
-                for (std::size_t i = 0; i < m; ++i) {
-                    const double wp = W(i, p);
-                    const double wq = W(i, q);
-                    W(i, p) = c * wp - s * wq;
-                    W(i, q) = s * wp + c * wq;
+// Golub-Kahan Householder Bidiagonalization + Implicit QR SVD (Chan / Golub-Reinsch)
+// on scaled O(1) matrix A (m x n, m >= n).
+// Produces full orthonormal U (m x m), full orthonormal V (n x n), and descending singular values sigma (size n).
+// Uses transposed UT (m x m) and VT (n x n) during Givens chasing for 100% contiguous row-major updates!
+void golubKahanSvdCore(const double* __restrict A, std::size_t m, std::size_t n,
+                       DenseMatrix& Uout, DenseMatrix& Vout,
+                       std::vector<double>& sigma) {
+    std::vector<double> B(A, A + m * n);
+    std::vector<double> s(n, 0.0);
+    std::vector<double> e(n, 0.0);
+    std::vector<double> work(std::max(m, n), 0.0);
+
+    // Store Householder vectors for backward accumulation of UT (m x m) and VT (n x n)
+    const std::size_t nct = std::min(m > 0 ? m - 1 : 0, n);
+    const std::size_t nrt = (n > 2) ? (n - 2) : 0;
+    const std::size_t kMax = std::max(nct, nrt);
+
+    std::vector<double> Uvecs(nct * m, 0.0);
+    std::vector<double> uBetas(nct, 0.0);
+    std::vector<double> Vvecs(nrt * n, 0.0);
+    std::vector<double> vBetas(nrt, 0.0);
+
+    // 1. Reduce B (m x n) to upper bidiagonal (s[0..n-1], e[0..n-2]) via row-major Householder transforms
+    for (std::size_t k = 0; k < kMax; ++k) {
+        if (k < nct) {
+            double colMax = 0.0;
+            for (std::size_t i = k; i < m; ++i) colMax = std::max(colMax, std::abs(B[i * n + k]));
+            if (colMax != 0.0) {
+                const double invMax = 1.0 / colMax;
+                double* uk = Uvecs.data() + k * m;
+                double sumSq = 0.0;
+                for (std::size_t i = k; i < m; ++i) {
+                    const double val = B[i * n + k] * invMax;
+                    uk[i] = val;
+                    sumSq += val * val;
                 }
-                for (std::size_t i = 0; i < n; ++i) {
-                    const double vp = V(i, p);
-                    const double vq = V(i, q);
-                    V(i, p) = c * vp - s * vq;
-                    V(i, q) = s * vp + c * vq;
+                const double normS = std::sqrt(sumSq);
+                const double x0 = uk[k];
+                const double alphaS = (x0 >= 0.0) ? -normS : normS;
+                uk[k] = x0 - alphaS;
+                const double vNorm2 = sumSq - x0 * x0 + uk[k] * uk[k];
+                const double beta = (vNorm2 > 0.0) ? (2.0 / vNorm2) : 0.0;
+                uBetas[k] = beta;
+                s[k] = alphaS * colMax;
+                if (beta != 0.0 && k + 1 < n) {
+                    // Contiguous row-major left-apply: work[j] = sum_{i=k}^{m-1} uk[i] * B(i, j)
+                    std::fill(work.begin() + static_cast<std::ptrdiff_t>(k + 1),
+                              work.begin() + static_cast<std::ptrdiff_t>(n), 0.0);
+                    for (std::size_t i = k; i < m; ++i) {
+                        const double ui = uk[i];
+                        const double* __restrict bi = B.data() + i * n;
+                        for (std::size_t j = k + 1; j < n; ++j) work[j] += ui * bi[j];
+                    }
+                    for (std::size_t i = k; i < m; ++i) {
+                        const double bui = beta * uk[i];
+                        double* __restrict bi = B.data() + i * n;
+                        for (std::size_t j = k + 1; j < n; ++j) bi[j] -= bui * work[j];
+                    }
                 }
+            } else {
+                s[k] = 0.0;
             }
         }
-        if (converged) break;
-    }
-
-    std::vector<double> sigma(n, 0.0);
-    for (std::size_t j = 0; j < n; ++j) {
-        double norm2 = 0.0;
-        for (std::size_t i = 0; i < m; ++i) norm2 += W(i, j) * W(i, j);
-        sigma[j] = std::sqrt(norm2);
-    }
-
-    // Sort singular values descending
-    std::vector<std::size_t> order(n);
-    std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        return sigma[a] > sigma[b];
-    });
-
-    DenseMatrix U(m, m, 0.0);
-    DenseMatrix Vsorted(n, n, 0.0);
-    std::vector<double> Ssorted(n, 0.0);
-    for (std::size_t j = 0; j < n; ++j) {
-        const std::size_t src = order[j];
-        Ssorted[j] = sigma[src] * scale;
-        for (std::size_t i = 0; i < n; ++i) Vsorted(i, j) = V(i, src);
-        if (sigma[src] > 0.0) {
-            for (std::size_t i = 0; i < m; ++i) {
-                U(i, j) = W(i, src) / sigma[src];
+        if (k < nrt) {
+            double rowMax = 0.0;
+            const double* __restrict bk = B.data() + k * n;
+            for (std::size_t j = k + 1; j < n; ++j) rowMax = std::max(rowMax, std::abs(bk[j]));
+            if (rowMax != 0.0) {
+                const double invMax = 1.0 / rowMax;
+                double* vk = Vvecs.data() + k * n;
+                double sumSq = 0.0;
+                for (std::size_t j = k + 1; j < n; ++j) {
+                    const double val = bk[j] * invMax;
+                    vk[j] = val;
+                    sumSq += val * val;
+                }
+                const double normS = std::sqrt(sumSq);
+                const double x0 = vk[k + 1];
+                const double alphaS = (x0 >= 0.0) ? -normS : normS;
+                vk[k + 1] = x0 - alphaS;
+                const double vNorm2 = sumSq - x0 * x0 + vk[k + 1] * vk[k + 1];
+                const double beta = (vNorm2 > 0.0) ? (2.0 / vNorm2) : 0.0;
+                vBetas[k] = beta;
+                e[k] = alphaS * rowMax;
+                if (beta != 0.0 && k + 1 < m) {
+                    // Contiguous row-major right-apply: B(i, k+1..n) -= (beta * dot(B(i, k+1..n), vk)) * vk
+                    for (std::size_t i = k + 1; i < m; ++i) {
+                        double* __restrict bi = B.data() + i * n;
+                        double dot = 0.0;
+                        for (std::size_t j = k + 1; j < n; ++j) dot += bi[j] * vk[j];
+                        const double coeff = beta * dot;
+                        for (std::size_t j = k + 1; j < n; ++j) bi[j] -= coeff * vk[j];
+                    }
+                }
+            } else {
+                e[k] = 0.0;
             }
         }
     }
-    // Complete orthonormal basis for remaining columns of U via modified Gram-Schmidt
-    for (std::size_t j = 0; j < m; ++j) {
-        double norm2 = 0.0;
-        for (std::size_t i = 0; i < m; ++i) norm2 += U(i, j) * U(i, j);
-        if (norm2 > 0.5) continue;
-        // Try standard basis vectors e_k
-        for (std::size_t k = 0; k < m; ++k) {
-            std::vector<double> cand(m, 0.0);
-            cand[k] = 1.0;
-            for (std::size_t prev = 0; prev < m; ++prev) {
-                double pnorm2 = 0.0;
-                for (std::size_t i = 0; i < m; ++i) pnorm2 += U(i, prev) * U(i, prev);
-                if (pnorm2 < 0.5) continue;
-                double dot = 0.0;
-                for (std::size_t i = 0; i < m; ++i) dot += cand[i] * U(i, prev);
-                for (std::size_t i = 0; i < m; ++i) cand[i] -= dot * U(i, prev);
+
+    // Fill final diagonal & superdiagonal entries not touched by Householder loop
+    if (nct < n) s[nct] = B[nct * n + nct];
+    if (n >= 2) e[n - 2] = B[(n - 2) * n + (n - 1)];
+    e[n - 1] = 0.0;
+
+    // 2. Accumulate full orthonormal UT (m x m, rows = columns of U) backward!
+    // Since U = H_0 * ... * H_{nct-1}, U^T = H_{nct-1} * ... * H_0.
+    // Applying H_k from the right to U^T: U^T(r, k..m) -= beta * dot(U^T(r, k..m), uk) * uk
+    // Starting from k = nct-1 down to 0, U^T starts as I_m, and only rows r >= k are non-identity!
+    // Wait: (H_0 ... H_{nct-1})^T = H_{nct-1} ... H_0, so applying H_k from the LEFT to U
+    // is equivalent to applying H_k from the RIGHT to UT!
+    // Actually: U = I; for k = nct-1..0: U = H_k * U => UT = UT * H_k (right apply, contiguous rows r in k..m-1!).
+    std::vector<double> UT(m * m, 0.0);
+    for (std::size_t i = 0; i < m; ++i) UT[i * m + i] = 1.0;
+    for (std::size_t k = nct; k-- > 0;) {
+        const double beta = uBetas[k];
+        if (beta == 0.0) continue;
+        const double* __restrict uk = Uvecs.data() + k * m;
+        // For r >= k: UT(r, k..m) -= beta * dot(UT(r, k..m), uk[k..m]) * uk[k..m]
+        for (std::size_t r = k; r < m; ++r) {
+            double* __restrict ur = UT.data() + r * m;
+            double dot = 0.0;
+            for (std::size_t c = k; c < m; ++c) dot += ur[c] * uk[c];
+            const double coeff = beta * dot;
+            for (std::size_t c = k; c < m; ++c) ur[c] -= coeff * uk[c];
+        }
+    }
+
+    // 3. Accumulate full orthonormal VT (n x n, rows = columns of V) backward!
+    std::vector<double> VT(n * n, 0.0);
+    for (std::size_t i = 0; i < n; ++i) VT[i * n + i] = 1.0;
+    for (std::size_t k = nrt; k-- > 0;) {
+        const double beta = vBetas[k];
+        if (beta == 0.0) continue;
+        const double* __restrict vk = Vvecs.data() + k * n;
+        for (std::size_t r = k + 1; r < n; ++r) {
+            double* __restrict vr = VT.data() + r * n;
+            double dot = 0.0;
+            for (std::size_t c = k + 1; c < n; ++c) dot += vr[c] * vk[c];
+            const double coeff = beta * dot;
+            for (std::size_t c = k + 1; c < n; ++c) vr[c] -= coeff * vk[c];
+        }
+    }
+
+    // 4. Golub-Kahan Implicit QR iteration on upper bidiagonal (s, e)
+    const double eps = std::numeric_limits<double>::epsilon();
+    const double tiny = std::numeric_limits<double>::min() / eps;
+    std::size_t p = n;
+    int iter = 0;
+
+    while (p > 0) {
+        std::size_t k = 0;
+        int kase = 0;
+        // Scan backwards for negligible e[k] or s[k]
+        for (std::size_t idx = p; idx-- > 0;) {
+            if (idx == 0) {
+                k = 0;
+                break;
             }
-            double cnorm2 = 0.0;
-            for (double v : cand) cnorm2 += v * v;
-            if (cnorm2 > 1e-12) {
-                const double inv = 1.0 / std::sqrt(cnorm2);
-                for (std::size_t i = 0; i < m; ++i) U(i, j) = cand[i] * inv;
+            const std::size_t km1 = idx - 1;
+            if (std::abs(e[km1]) <= tiny + eps * (std::abs(s[km1]) + std::abs(s[idx]))) {
+                e[km1] = 0.0;
+                k = idx;
                 break;
             }
         }
+        if (k == p - 1) {
+            kase = 4; // Converged singular value at p - 1
+        } else {
+            // Check if any s[ks] in [k, p-1] is negligible
+            std::size_t ks = p;
+            for (std::size_t idx = p; idx-- > k;) {
+                double t = (idx != p - 1 ? std::abs(e[idx]) : 0.0) +
+                           (idx != k ? std::abs(e[idx - 1]) : 0.0);
+                if (std::abs(s[idx]) <= tiny + eps * t) {
+                    s[idx] = 0.0;
+                    ks = idx;
+                    break;
+                }
+            }
+            if (ks == p) {
+                kase = 3; // QR step on [k, p-1]
+            } else if (ks == p - 1) {
+                kase = 1; // Deflate negligible s[p-1]
+            } else {
+                kase = 2; // Split at negligible s[ks]
+                k = ks;
+            }
+        }
+
+        if (kase == 1) {
+            // Deflate negligible s[p-1]: chase e[p-2] upward to zero via right Givens rotations on VT
+            double f = e[p - 2];
+            e[p - 2] = 0.0;
+            for (std::size_t j = p - 1; j-- > k;) {
+                const double t = fastHypot(s[j], f);
+                const double invT = 1.0 / t;
+                const double cs = s[j] * invT;
+                const double sn = f * invT;
+                s[j] = t;
+                if (j != k) {
+                    f = -sn * e[j - 1];
+                    e[j - 1] = cs * e[j - 1];
+                }
+                double* __restrict vj = VT.data() + j * n;
+                double* __restrict vp = VT.data() + (p - 1) * n;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const double a0 = vj[i];
+                    const double a1 = vp[i];
+                    vj[i] = cs * a0 + sn * a1;
+                    vp[i] = -sn * a0 + cs * a1;
+                }
+            }
+        } else if (kase == 2) {
+            // Split at negligible s[k]: chase e[k] rightward to zero via left Givens rotations on UT
+            double f = e[k];
+            e[k] = 0.0;
+            for (std::size_t j = k + 1; j < p; ++j) {
+                const double t = fastHypot(s[j], f);
+                const double invT = 1.0 / t;
+                const double cs = s[j] * invT;
+                const double sn = f * invT;
+                s[j] = t;
+                f = -sn * e[j];
+                e[j] = cs * e[j];
+                double* __restrict uj = UT.data() + j * m;
+                double* __restrict uk = UT.data() + k * m;
+                for (std::size_t i = 0; i < m; ++i) {
+                    const double a0 = uj[i];
+                    const double a1 = uk[i];
+                    uj[i] = cs * a0 + sn * a1;
+                    uk[i] = -sn * a0 + cs * a1;
+                }
+            }
+        } else if (kase == 3) {
+            // One Golub-Kahan QR step with Wilkinson shift on [k, p-1]
+            ++iter;
+            if (iter > 100 * static_cast<int>(n) + 100) break;
+            const double scale = std::max({std::abs(s[p - 1]), std::abs(s[p - 2]),
+                                           std::abs(e[p - 2]), std::abs(s[k]), std::abs(e[k])});
+            const double invSc = (scale > 0.0) ? (1.0 / scale) : 1.0;
+            const double sp = s[p - 1] * invSc;
+            const double spm1 = s[p - 2] * invSc;
+            const double epm1 = e[p - 2] * invSc;
+            const double sk = s[k] * invSc;
+            const double ek = e[k] * invSc;
+            const double b = ((spm1 + sp) * (spm1 - sp) + epm1 * epm1) * 0.5;
+            const double c = (sp * epm1) * (sp * epm1);
+            double shift = 0.0;
+            if (b != 0.0 || c != 0.0) {
+                shift = std::sqrt(b * b + c);
+                if (b < 0.0) shift = -shift;
+                shift = c / (b + shift);
+            }
+            double f = (sk + sp) * (sk - sp) + shift;
+            double g = sk * ek;
+
+            // Chase bulge from k to p - 2 with 100% contiguous row-major Givens updates on VT & UT!
+            for (std::size_t j = k; j < p - 1; ++j) {
+                double t = fastHypot(f, g);
+                double cs = 1.0, sn = 0.0;
+                if (t > 0.0) {
+                    const double invT = 1.0 / t;
+                    cs = f * invT;
+                    sn = g * invT;
+                }
+                if (j != k) e[j - 1] = t;
+                f = cs * s[j] + sn * e[j];
+                e[j] = cs * e[j] - sn * s[j];
+                g = sn * s[j + 1];
+                s[j + 1] = cs * s[j + 1];
+
+                double* __restrict vj = VT.data() + j * n;
+                double* __restrict vj1 = VT.data() + (j + 1) * n;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const double a0 = vj[i];
+                    const double a1 = vj1[i];
+                    vj[i] = cs * a0 + sn * a1;
+                    vj1[i] = -sn * a0 + cs * a1;
+                }
+
+                t = fastHypot(f, g);
+                cs = 1.0; sn = 0.0;
+                if (t > 0.0) {
+                    const double invT = 1.0 / t;
+                    cs = f * invT;
+                    sn = g * invT;
+                }
+                s[j] = t;
+                f = cs * e[j] + sn * s[j + 1];
+                s[j + 1] = -sn * e[j] + cs * s[j + 1];
+                g = sn * e[j + 1];
+                e[j + 1] = cs * e[j + 1];
+
+                double* __restrict uj = UT.data() + j * m;
+                double* __restrict uj1 = UT.data() + (j + 1) * m;
+                for (std::size_t i = 0; i < m; ++i) {
+                    const double a0 = uj[i];
+                    const double a1 = uj1[i];
+                    uj[i] = cs * a0 + sn * a1;
+                    uj1[i] = -sn * a0 + cs * a1;
+                }
+            }
+            e[p - 2] = f;
+        } else {
+            // kase == 4: converged singular value at p - 1; make non-negative
+            if (s[p - 1] < 0.0) {
+                s[p - 1] = -s[p - 1];
+                double* __restrict vp = VT.data() + (p - 1) * n;
+                for (std::size_t i = 0; i < n; ++i) vp[i] = -vp[i];
+            }
+            iter = 0;
+            --p;
+        }
     }
 
+    // 5. Sort singular values descending and materialize Uout (m x m) and Vout (n x n)
+    std::vector<std::size_t> order(n);
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return s[a] > s[b];
+    });
+
+    sigma.resize(n);
+    Uout = DenseMatrix(m, m, 0.0);
+    Vout = DenseMatrix(n, n, 0.0);
+    double* __restrict ud = Uout.data.data();
+    double* __restrict vd = Vout.data.data();
+
+    for (std::size_t j = 0; j < n; ++j) {
+        const std::size_t src = order[j];
+        sigma[j] = s[src];
+        const double* __restrict urow = UT.data() + src * m;
+        for (std::size_t i = 0; i < m; ++i) ud[i * m + j] = urow[i];
+        const double* __restrict vrow = VT.data() + src * n;
+        for (std::size_t i = 0; i < n; ++i) vd[i * n + j] = vrow[i];
+    }
+    for (std::size_t j = n; j < m; ++j) {
+        const double* __restrict urow = UT.data() + j * m;
+        for (std::size_t i = 0; i < m; ++i) ud[i * m + j] = urow[i];
+    }
+}
+
+} // namespace
+
+SvdResult DenseLinAlg::svd(const DenseMatrix& A, double tol) {
+    const bool transposed = (A.rows < A.cols);
+    DenseMatrix W = transposed ? A.transpose() : A;
+    const double scale = maxMagnitude(W);
+    const std::size_t m = W.rows;
+    const std::size_t n = W.cols;
+
     SvdResult res;
+    if (m == 0 || n == 0 || scale == 0.0) {
+        DenseMatrix U = DenseMatrix::identity(m);
+        DenseMatrix V = DenseMatrix::identity(n);
+        if (!transposed) {
+            res.U = std::move(U);
+            res.V = std::move(V);
+        } else {
+            res.U = std::move(V);
+            res.V = std::move(U);
+        }
+        res.singularValues.assign(std::min(m, n), 0.0);
+        res.rank = 0;
+        return res;
+    }
+
+    const double invScale = 1.0 / scale;
+    for (double& v : W.data) v *= invScale;
+
+    DenseMatrix U, V;
+    std::vector<double> Ssorted;
+
+    if (m * 2 > n * 3 && n >= 16) {
+        // Chan's R-SVD for tall matrices: QR precondition W = Q_qr * R, then Golub-Kahan on n x n R!
+        DenseMatrix Q_qr, R_full;
+        qrDecomposition(W, Q_qr, R_full);
+        std::vector<double> Rtop(n * n, 0.0);
+        for (std::size_t i = 0; i < n; ++i) {
+            std::copy_n(R_full.data.data() + i * n, n, Rtop.data() + i * n);
+        }
+        DenseMatrix Ur;
+        golubKahanSvdCore(Rtop.data(), n, n, Ur, V, Ssorted);
+
+        U = DenseMatrix(m, m, 0.0);
+        DenseMatrix Qthin(m, n, 0.0);
+        for (std::size_t i = 0; i < m; ++i) {
+            std::copy_n(Q_qr.data.data() + i * m, n, Qthin.data.data() + i * n);
+        }
+        DenseMatrix Uthin = Qthin.matmul(Ur);
+        for (std::size_t i = 0; i < m; ++i) {
+            double* __restrict urow = U.data.data() + i * m;
+            std::copy_n(Uthin.data.data() + i * n, n, urow);
+            std::copy_n(Q_qr.data.data() + i * m + n, m - n, urow + n);
+        }
+    } else {
+        golubKahanSvdCore(W.data.data(), m, n, U, V, Ssorted);
+    }
+
+    for (double& sv : Ssorted) sv *= scale;
+
     if (!transposed) {
         res.U = std::move(U);
-        res.V = std::move(Vsorted);
+        res.V = std::move(V);
     } else {
-        res.U = std::move(Vsorted);
+        res.U = std::move(V);
         res.V = std::move(U);
     }
     res.singularValues = std::move(Ssorted);
     const double sMax = res.singularValues.empty() ? 0.0 : res.singularValues.front();
     const double cutoff = tol * sMax;
     res.rank = 0;
-    for (double s : res.singularValues) {
-        if (s > cutoff) ++res.rank;
+    for (double sv : res.singularValues) {
+        if (sv > cutoff) ++res.rank;
     }
     return res;
 }
@@ -639,78 +1647,233 @@ EigenSymmetricResult DenseLinAlg::jacobiEigen(const DenseMatrix& A, int maxSweep
     EigenSymmetricResult res;
     res.eigenvectors = DenseMatrix::identity(n);
     if (n == 0) return res;
+    if (n == 1) {
+        if (!std::isfinite(A(0, 0))) throw std::invalid_argument("Expected finite matrix entries");
+        res.eigenvalues = {A(0, 0)};
+        return res;
+    }
 
-    DenseMatrix M(n, n, 0.0);
+    // Symmetrize and find scale (validating finiteness)
+    std::vector<double> M(n * n, 0.0);
+    double scale = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         for (std::size_t j = 0; j < n; ++j) {
-            M(i, j) = 0.5 * (A(i, j) + A(j, i));
+            const double aij = A(i, j);
+            const double aji = A(j, i);
+            if (!std::isfinite(aij) || !std::isfinite(aji)) {
+                throw std::invalid_argument("Expected finite matrix entries");
+            }
+            const double v = 0.5 * (aij + aji);
+            M[i * n + j] = v;
+            scale = std::max(scale, std::abs(v));
         }
     }
-    DenseMatrix V = DenseMatrix::identity(n);
+    if (scale == 0.0) {
+        res.eigenvalues.assign(n, 0.0);
+        return res;
+    }
 
-    const double tolerance = std::numeric_limits<double>::epsilon() * maxMagnitude(M);
-    for (int sweep = 0; ; ++sweep) {
+    const double invScale = 1.0 / scale;
+    for (double& v : M) v *= invScale;
+
+    const double eps = std::numeric_limits<double>::epsilon();
+    // Preserve exact maxSweeps <= 0 non-convergence contract for non-diagonal matrices
+    if (maxSweeps <= 0) {
         double offMax = 0.0;
-        for (std::size_t p = 0; p < n; ++p) {
-            for (std::size_t q = p + 1; q < n; ++q) {
-                offMax = std::max(offMax, std::abs(M(p, q)));
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = i + 1; j < n; ++j) {
+                offMax = std::max(offMax, std::abs(M[i * n + j]));
             }
         }
-        if (offMax <= tolerance) break;
-        if (sweep >= maxSweeps) throw std::runtime_error("Jacobi eigensolver did not converge");
-
-        for (std::size_t p = 0; p < n; ++p) {
-            for (std::size_t q = p + 1; q < n; ++q) {
-                const double apq = M(p, q);
-                if (std::abs(apq) <= tolerance) continue;
-
-                const double app = M(p, p);
-                const double aqq = M(q, q);
-                const double tau = (aqq - app) / (2.0 * apq);
-                const double t = (tau >= 0.0)
-                    ? (1.0 / (tau + std::hypot(1.0, tau)))
-                    : (-1.0 / (-tau + std::hypot(1.0, tau)));
-                const double c = 1.0 / std::sqrt(1.0 + t * t);
-                const double s = t * c;
-
-                M(p, p) = app - t * apq;
-                M(q, q) = aqq + t * apq;
-                M(p, q) = 0.0;
-                M(q, p) = 0.0;
-
-                for (std::size_t r = 0; r < n; ++r) {
-                    if (r == p || r == q) continue;
-                    const double arp = M(r, p);
-                    const double arq = M(r, q);
-                    M(r, p) = c * arp - s * arq;
-                    M(p, r) = M(r, p);
-                    M(r, q) = s * arp + c * arq;
-                    M(q, r) = M(r, q);
-                }
-
-                for (std::size_t r = 0; r < n; ++r) {
-                    const double vrp = V(r, p);
-                    const double vrq = V(r, q);
-                    V(r, p) = c * vrp - s * vrq;
-                    V(r, q) = s * vrp + c * vrq;
-                }
-            }
+        if (offMax > eps) {
+            throw std::runtime_error("Jacobi eigensolver did not converge");
         }
+        std::vector<std::size_t> order(n);
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            return M[a * n + a] > M[b * n + b];
+        });
+        res.eigenvalues.resize(n);
+        res.eigenvectors = DenseMatrix(n, n, 0.0);
+        for (std::size_t j = 0; j < n; ++j) {
+            res.eigenvalues[j] = M[order[j] * n + order[j]] * scale;
+            res.eigenvectors(order[j], j) = 1.0;
+        }
+        return res;
     }
 
+    // Householder tridiagonalization (EISPACK tred2) -> tridiagonal (d, e) + orthogonal matrix Z
+    std::vector<double> d(n, 0.0);
+    std::vector<double> e(n, 0.0);
+    std::vector<double> p(n, 0.0);
+
+    for (std::size_t i = n - 1; i > 0; --i) {
+        const std::size_t l = i - 1;
+        double h = 0.0;
+        double rowScale = 0.0;
+        double* __restrict rowI = M.data() + i * n;
+        if (l > 0) {
+            for (std::size_t k = 0; k <= l; ++k) rowScale += std::abs(rowI[k]);
+            if (rowScale == 0.0) {
+                e[i] = rowI[l];
+            } else {
+                const double invRowScale = 1.0 / rowScale;
+                for (std::size_t k = 0; k <= l; ++k) {
+                    rowI[k] *= invRowScale;
+                    h += rowI[k] * rowI[k];
+                }
+                double f = rowI[l];
+                double g = (f >= 0.0) ? -std::sqrt(h) : std::sqrt(h);
+                e[i] = rowScale * g;
+                h -= f * g;
+                rowI[l] = f - g;
+                const double invH = 1.0 / h;
+                // Compute p[0..l] = (M[0..l, 0..l] * rowI[0..l]) / h using lower triangle contiguously!
+                std::fill(p.begin(), p.begin() + static_cast<std::ptrdiff_t>(i), 0.0);
+                for (std::size_t j = 0; j <= l; ++j) {
+                    const double* __restrict rowJ = M.data() + j * n;
+                    const double vj = rowI[j];
+                    double sum = 0.0;
+                    for (std::size_t k = 0; k < j; ++k) {
+                        const double mjk = rowJ[k];
+                        sum += mjk * rowI[k];
+                        p[k] += mjk * vj;
+                    }
+                    p[j] += sum + rowJ[j] * vj;
+                }
+                double dotVP = 0.0;
+                for (std::size_t j = 0; j <= l; ++j) {
+                    p[j] *= invH;
+                    dotVP += rowI[j] * p[j];
+                }
+                const double hh = dotVP * (0.5 * invH);
+                for (std::size_t j = 0; j <= l; ++j) {
+                    p[j] -= hh * rowI[j];
+                }
+                // Symmetric rank-2 update of lower triangle of M[0..l, 0..l] (100% contiguous!)
+                for (std::size_t j = 0; j <= l; ++j) {
+                    double* __restrict rowJ = M.data() + j * n;
+                    const double vj = rowI[j];
+                    const double pj = p[j];
+                    for (std::size_t k = 0; k <= j; ++k) {
+                        rowJ[k] -= (vj * p[k] + pj * rowI[k]);
+                    }
+                }
+            }
+        } else {
+            e[i] = rowI[l];
+        }
+        d[i] = h;
+    }
+    d[0] = 0.0;
+    e[0] = 0.0;
+
+    // Accumulate orthogonal transformation into ZT (transposed: row k of ZT = column k of Z!)
+    // Uses contiguous vi = M[i, 0..l-1] directly without strided column reads!
+    std::vector<double> ZT(n * n, 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t l = i;
+        if (d[i] != 0.0) {
+            const double* __restrict vi = M.data() + i * n;
+            const double invDi = 1.0 / d[i];
+            for (std::size_t j = 0; j < l; ++j) {
+                double* __restrict zj = ZT.data() + j * n;
+                double g = 0.0;
+                for (std::size_t k = 0; k < l; ++k) g += vi[k] * zj[k];
+                const double coeff = g * invDi;
+                for (std::size_t k = 0; k < l; ++k) zj[k] -= coeff * vi[k];
+            }
+        }
+        d[i] = M[i * n + i];
+        ZT[i * n + i] = 1.0;
+    }
+
+    // Shift e left: e[i] = off-diagonal between i and i+1, e[n-1] = 0
+    for (std::size_t i = 1; i < n; ++i) e[i - 1] = e[i];
+    e[n - 1] = 0.0;
+
+    // Implicit QL algorithm with Wilkinson shifts (EISPACK tql2)
+    const int iterLimit = std::max(30, maxSweeps);
+    double f = 0.0;
+    double tst1 = 0.0;
+    for (std::size_t l = 0; l < n; ++l) {
+        tst1 = std::max(tst1, std::abs(d[l]) + std::abs(e[l]));
+        std::size_t m = l;
+        while (m + 1 < n) {
+            if (std::abs(e[m]) <= eps * tst1) break;
+            ++m;
+        }
+        if (m > l) {
+            int iter = 0;
+            do {
+                if (++iter > iterLimit) {
+                    throw std::runtime_error("Jacobi eigensolver did not converge");
+                }
+                double g = d[l];
+                double pp = (d[l + 1] - g) / (2.0 * e[l]);
+                double r = fastHypot(pp, 1.0);
+                if (pp < 0.0) r = -r;
+                d[l] = e[l] / (pp + r);
+                d[l + 1] = e[l] * (pp + r);
+                const double dl1 = d[l + 1];
+                double h = g - d[l];
+                for (std::size_t i = l + 2; i < n; ++i) d[i] -= h;
+                f += h;
+
+                // Implicit QL transformation chasing bulge from m down to l
+                pp = d[m];
+                double c = 1.0, c2 = 1.0, c3 = 1.0;
+                double el1 = e[l + 1];
+                double s = 0.0, s2 = 0.0;
+                for (std::size_t i = m; i-- > l;) {
+                    c3 = c2;
+                    c2 = c;
+                    s2 = s;
+                    g = c * e[i];
+                    h = c * pp;
+                    r = fastHypot(pp, e[i]);
+                    const double invR = 1.0 / r;
+                    e[i + 1] = s * r;
+                    s = e[i] * invR;
+                    c = pp * invR;
+                    pp = c * d[i] - s * g;
+                    d[i + 1] = h + s * (c * g + s * d[i]);
+
+                    // Contiguous row-major Givens update on rows i and i+1 of ZT!
+                    double* __restrict zi = ZT.data() + i * n;
+                    double* __restrict zi1 = ZT.data() + (i + 1) * n;
+                    for (std::size_t k = 0; k < n; ++k) {
+                        const double a0 = zi[k];
+                        const double a1 = zi1[k];
+                        zi1[k] = s * a0 + c * a1;
+                        zi[k] = c * a0 - s * a1;
+                    }
+                }
+                pp = -s * s2 * c3 * el1 * e[l] / dl1;
+                e[l] = s * pp;
+                d[l] = c * pp;
+            } while (std::abs(e[l]) > eps * tst1);
+        }
+        d[l] += f;
+        e[l] = 0.0;
+    }
+
+    // Sort eigenvalues descending and transpose eigenvectors back to column-major DenseMatrix
     std::vector<std::size_t> order(n);
     std::iota(order.begin(), order.end(), 0);
     std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        return M(a, a) > M(b, b);
+        return d[a] > d[b];
     });
 
     res.eigenvalues.resize(n);
     res.eigenvectors = DenseMatrix(n, n, 0.0);
+    double* __restrict evd = res.eigenvectors.data.data();
     for (std::size_t j = 0; j < n; ++j) {
         const std::size_t src = order[j];
-        res.eigenvalues[j] = M(src, src);
+        res.eigenvalues[j] = d[src] * scale;
+        const double* __restrict zrow = ZT.data() + src * n;
         for (std::size_t i = 0; i < n; ++i) {
-            res.eigenvectors(i, j) = V(i, src);
+            evd[i * n + j] = zrow[i];
         }
     }
     return res;
@@ -718,54 +1881,442 @@ EigenSymmetricResult DenseLinAlg::jacobiEigen(const DenseMatrix& A, int maxSweep
 
 namespace {
 
-// Balance matrix? Not strictly necessary for moderate N, but Householder Hessenberg +
-// Francis double-shift QR (Golub & Van Loan / JAMA EigenvalueDecomposition port)
-// is standard and rock-solid.
-void hessenbergReduction(DenseMatrix& H, DenseMatrix& U) {
+// Row-major Householder Hessenberg reduction with optional backward accumulation of VT = U^T.
+// When VT == nullptr (for eigenvalue-only francisQrEigen), skips orthogonal accumulation completely!
+void hessenbergReductionFast(DenseMatrix& H, std::vector<double>* VT) {
     const std::size_t n = H.rows;
-    U = DenseMatrix::identity(n);
+    if (VT) {
+        VT->assign(n * n, 0.0);
+        for (std::size_t i = 0; i < n; ++i) (*VT)[i * n + i] = 1.0;
+    }
     if (n <= 2) return;
 
+    double* __restrict hd = H.data.data();
     std::vector<double> ort(n, 0.0);
+    std::vector<double> work(n, 0.0);
+    // Store reflectors & invH only if VT is requested (backward accumulation touches half the matrix!)
+    std::vector<double> Vstore;
+    std::vector<double> invHStore;
+    if (VT) {
+        Vstore.assign(n * n, 0.0);
+        invHStore.assign(n, 0.0);
+    }
+
     for (std::size_t m = 1; m + 1 < n; ++m) {
         double scale = 0.0;
         for (std::size_t i = m; i < n; ++i) {
-            scale += std::abs(H(i, m - 1));
+            scale += std::abs(hd[i * n + (m - 1)]);
         }
         if (scale == 0.0) continue;
 
+        const double invScale = 1.0 / scale;
         double h = 0.0;
-        for (std::size_t i = n; i-- > m;) {
-            ort[i] = H(i, m - 1) / scale;
-            h += ort[i] * ort[i];
+        for (std::size_t i = m; i < n; ++i) {
+            const double v = hd[i * n + (m - 1)] * invScale;
+            ort[i] = v;
+            h += v * v;
         }
         double g = std::sqrt(h);
         if (ort[m] > 0.0) g = -g;
         h -= ort[m] * g;
         ort[m] -= g;
+        const double invH = 1.0 / h;
 
-        for (std::size_t j = m; j < n; ++j) {
-            double f = 0.0;
-            for (std::size_t i = n; i-- > m;) f += ort[i] * H(i, j);
-            f /= h;
-            for (std::size_t i = m; i < n; ++i) H(i, j) -= f * ort[i];
+        if (VT) {
+            double* dst = Vstore.data() + m * n;
+            for (std::size_t i = m; i < n; ++i) dst[i] = ort[i];
+            invHStore[m] = invH;
         }
+
+        // 1. Contiguous row-major left-apply: H[m..n, m..n] -= invH * ort * (ort^T * H[m..n, m..n])
+        std::fill(work.begin() + static_cast<std::ptrdiff_t>(m), work.end(), 0.0);
+        for (std::size_t i = m; i < n; ++i) {
+            const double oi = ort[i];
+            const double* __restrict hi = hd + i * n;
+            for (std::size_t j = m; j < n; ++j) work[j] += oi * hi[j];
+        }
+        for (std::size_t i = m; i < n; ++i) {
+            const double coeff = ort[i] * invH;
+            double* __restrict hi = hd + i * n;
+            for (std::size_t j = m; j < n; ++j) hi[j] -= coeff * work[j];
+        }
+
+        // 2. Contiguous row-major right-apply: H[0..n, m..n] -= (H[0..n, m..n] * ort * invH) * ort^T
         for (std::size_t i = 0; i < n; ++i) {
+            double* __restrict hi = hd + i * n;
             double f = 0.0;
-            for (std::size_t j = n; j-- > m;) f += ort[j] * H(i, j);
-            f /= h;
-            for (std::size_t j = m; j < n; ++j) H(i, j) -= f * ort[j];
+            for (std::size_t j = m; j < n; ++j) f += hi[j] * ort[j];
+            f *= invH;
+            for (std::size_t j = m; j < n; ++j) hi[j] -= f * ort[j];
         }
-        // Accumulate U <- U (I - ort ort^T / h) before clearing the
-        // subdiagonal. The discarded entries cannot recover the reflector.
-        for (std::size_t i = 0; i < n; ++i) {
-            double f = 0.0;
-            for (std::size_t j = m; j < n; ++j) f += U(i, j) * ort[j];
-            f /= h;
-            for (std::size_t j = m; j < n; ++j) U(i, j) -= f * ort[j];
+
+        hd[m * n + (m - 1)] = scale * g;
+        for (std::size_t i2 = m + 1; i2 < n; ++i2) hd[i2 * n + (m - 1)] = 0.0;
+    }
+
+    // 3. Backward accumulation of VT = U^T = H_{n-2} ... H_1 (contiguous rows r >= m only!)
+    if (VT) {
+        double* __restrict vtd = VT->data();
+        for (std::size_t m = n - 1; m-- > 1;) {
+            const double invH = invHStore[m];
+            if (invH == 0.0) continue;
+            const double* __restrict vm = Vstore.data() + m * n;
+            for (std::size_t r = m; r < n; ++r) {
+                double* __restrict vr = vtd + r * n;
+                double f = 0.0;
+                for (std::size_t j = m; j < n; ++j) f += vr[j] * vm[j];
+                f *= invH;
+                for (std::size_t j = m; j < n; ++j) vr[j] -= f * vm[j];
+            }
         }
-        H(m, m - 1) = scale * g;
-        for (std::size_t i = m + 1; i < n; ++i) H(i, m - 1) = 0.0;
+    }
+}
+
+void francisQrCore(const DenseMatrix& A, int maxIter, bool computeVectors,
+                   DenseMatrix& H, std::vector<double>* VT,
+                   std::vector<std::complex<double>>& eigenvalues) {
+    const std::size_t nn = A.rows;
+    if (nn == 0) {
+        H = DenseMatrix(0, 0);
+        if (VT) VT->clear();
+        eigenvalues.clear();
+        return;
+    }
+    if (nn == 1) {
+        H = A;
+        if (VT) *VT = {1.0};
+        eigenvalues = {{A(0, 0), 0.0}};
+        return;
+    }
+
+    H = A;
+    hessenbergReductionFast(H, computeVectors ? VT : nullptr);
+
+    double* __restrict hd = H.data.data();
+    double* __restrict vtd = (computeVectors && VT) ? VT->data() : nullptr;
+
+    int n = static_cast<int>(nn) - 1;
+    const double eps = std::numeric_limits<double>::epsilon();
+    double norm = 0.0;
+    for (std::size_t i = 0; i < nn; ++i) {
+        const double* __restrict hi = hd + i * nn;
+        for (std::size_t j = (i > 0 ? i - 1 : 0); j < nn; ++j) {
+            norm += std::abs(hi[j]);
+        }
+    }
+
+    double exshift = 0.0;
+    double p = 0, q = 0, r = 0, s = 0, z = 0;
+    int iter = 0;
+
+    while (n >= 0) {
+        int l = n;
+        while (l > 0) {
+            double tst = std::abs(hd[(l - 1) * nn + (l - 1)]) + std::abs(hd[l * nn + l]);
+            if (tst == 0.0) tst = norm;
+            if (std::abs(hd[l * nn + (l - 1)]) <= eps * tst) {
+                hd[l * nn + (l - 1)] = 0.0;
+                break;
+            }
+            --l;
+        }
+
+        if (l == n) {
+            hd[n * nn + n] += exshift;
+            --n;
+            iter = 0;
+        } else if (l == n - 1) {
+            double w = hd[n * nn + (n - 1)] * hd[(n - 1) * nn + n];
+            double pp = (hd[(n - 1) * nn + (n - 1)] - hd[n * nn + n]) * 0.5;
+            double pp2 = pp * pp + w;
+            double zz = std::sqrt(std::abs(pp2));
+            hd[n * nn + n] += exshift;
+            hd[(n - 1) * nn + (n - 1)] += exshift;
+
+            if (pp2 >= 0.0) {
+                zz = pp + ((pp >= 0.0) ? zz : -zz);
+                double xx = hd[n * nn + (n - 1)];
+                double ss = std::abs(xx) + std::abs(zz);
+                if (ss > 0.0) {
+                    const double invSS = 1.0 / ss;
+                    double cp = xx * invSS;
+                    double qp = zz * invSS;
+                    double rr = std::sqrt(cp * cp + qp * qp);
+                    if (rr > 0.0) {
+                        const double invRR = 1.0 / rr;
+                        cp *= invRR;
+                        qp *= invRR;
+                        const int jLim2 = vtd ? static_cast<int>(nn) : (n + 1);
+                        const int iStart2 = vtd ? 0 : l;
+                        double* __restrict hnm1 = hd + static_cast<std::size_t>(n - 1) * nn;
+                        double* __restrict hn = hd + static_cast<std::size_t>(n) * nn;
+                        for (int j = n - 1; j < jLim2; ++j) {
+                            const double tt = hnm1[j];
+                            const double hnj = hn[j];
+                            hnm1[j] = qp * tt + cp * hnj;
+                            hn[j] = qp * hnj - cp * tt;
+                        }
+                        for (int i = iStart2; i <= n; ++i) {
+                            double* __restrict hi = hd + static_cast<std::size_t>(i) * nn;
+                            const double tt = hi[n - 1];
+                            const double hin = hi[n];
+                            hi[n - 1] = qp * tt + cp * hin;
+                            hi[n] = qp * hin - cp * tt;
+                        }
+                        if (vtd) {
+                            // Contiguous row-major Givens update on VT[n-1] and VT[n]!
+                            double* __restrict vnm1 = vtd + static_cast<std::size_t>(n - 1) * nn;
+                            double* __restrict vn = vtd + static_cast<std::size_t>(n) * nn;
+                            for (std::size_t i = 0; i < nn; ++i) {
+                                const double tt = vnm1[i];
+                                const double vni = vn[i];
+                                vnm1[i] = qp * tt + cp * vni;
+                                vn[i] = qp * vni - cp * tt;
+                            }
+                        }
+                    }
+                }
+                hd[n * nn + (n - 1)] = 0.0;
+            }
+            n -= 2;
+            iter = 0;
+        } else {
+            double x = hd[n * nn + n];
+            double y = 0.0;
+            double w = 0.0;
+            if (l < n) {
+                y = hd[(n - 1) * nn + (n - 1)];
+                w = hd[n * nn + (n - 1)] * hd[(n - 1) * nn + n];
+            }
+            if (iter == 10) {
+                exshift += x;
+                for (int i = 0; i <= n; ++i) hd[i * nn + i] -= x;
+                s = std::abs(hd[n * nn + (n - 1)]) + std::abs(hd[(n - 1) * nn + (n - 2)]);
+                x = y = 0.75 * s;
+                w = -0.4375 * s * s;
+            }
+            if (iter == 30) {
+                s = (y - x) * 0.5;
+                s = s * s + w;
+                if (s > 0.0) {
+                    s = std::sqrt(s);
+                    if (y < x) s = -s;
+                    s = x - w / ((y - x) * 0.5 + s);
+                    for (int i = 0; i <= n; ++i) hd[i * nn + i] -= s;
+                    exshift += s;
+                    x = y = w = 0.964;
+                }
+            }
+            ++iter;
+            if (iter > maxIter) throw std::runtime_error("Francis QR did not converge");
+
+            int m = n - 2;
+            while (m >= l) {
+                const double hm1m = hd[(m + 1) * nn + m];
+                if (std::abs(hm1m) == 0.0) {
+                    p = 1.0; q = 0.0; r = 0.0;
+                    break;
+                }
+                z = hd[m * nn + m];
+                r = x - z;
+                s = y - z;
+                p = (r * s - w) / hm1m + hd[m * nn + (m + 1)];
+                q = hd[(m + 1) * nn + (m + 1)] - z - r - s;
+                r = hd[(m + 2) * nn + (m + 1)];
+                s = std::abs(p) + std::abs(q) + std::abs(r);
+                if (s == 0.0) {
+                    p = 1.0; q = 0.0; r = 0.0;
+                    break;
+                }
+                const double invS = 1.0 / s;
+                p *= invS; q *= invS; r *= invS;
+                if (m == l) break;
+                if (std::abs(hd[m * nn + (m - 1)]) * (std::abs(q) + std::abs(r)) <
+                    eps * (std::abs(p) * (std::abs(hd[(m - 1) * nn + (m - 1)]) + std::abs(z) + std::abs(hd[(m + 1) * nn + (m + 1)])))) {
+                    break;
+                }
+                --m;
+            }
+
+            for (int i = m + 2; i <= n; ++i) {
+                hd[i * nn + (i - 2)] = 0.0;
+                if (i > m + 2) hd[i * nn + (i - 3)] = 0.0;
+            }
+
+            // Double QR step involving rows l:n and columns m:n
+            for (int k = m; k <= n - 1; ++k) {
+                const bool notlast = (k != n - 1);
+                if (k != m) {
+                    p = hd[k * nn + (k - 1)];
+                    q = hd[(k + 1) * nn + (k - 1)];
+                    r = notlast ? hd[(k + 2) * nn + (k - 1)] : 0.0;
+                    x = std::abs(p) + std::abs(q) + std::abs(r);
+                    if (x == 0.0) continue;
+                    const double invX = 1.0 / x;
+                    p *= invX; q *= invX; r *= invX;
+                }
+                s = std::sqrt(p * p + q * q + r * r);
+                if (p < 0.0) s = -s;
+                if (s != 0.0) {
+                    if (k != m) hd[k * nn + (k - 1)] = -s * x;
+                    else if (l != m) hd[k * nn + (k - 1)] = -hd[k * nn + (k - 1)];
+                    p += s;
+                    const double invS = 1.0 / s;
+                    const double invP = 1.0 / p;
+                    x = p * invS;
+                    y = q * invS;
+                    z = r * invS;
+                    q *= invP;
+                    r *= invP;
+
+                    // When computing eigenvalues only (!vtd), updates only touch the active [l..n] block!
+                    const int jLim = vtd ? static_cast<int>(nn) : (n + 1);
+                    const int iStart = vtd ? 0 : l;
+                    const int iEnd = std::min(n, k + 3);
+                    double* __restrict hk = hd + static_cast<std::size_t>(k) * nn;
+                    double* __restrict hk1 = hd + static_cast<std::size_t>(k + 1) * nn;
+
+                    if (notlast) {
+                        double* __restrict hk2 = hd + static_cast<std::size_t>(k + 2) * nn;
+                        for (int j = k; j < jLim; ++j) {
+                            const double val = hk[j] + q * hk1[j] + r * hk2[j];
+                            hk[j] -= val * x;
+                            hk1[j] -= val * y;
+                            hk2[j] -= val * z;
+                        }
+                        for (int i = iStart; i <= iEnd; ++i) {
+                            double* __restrict hi = hd + static_cast<std::size_t>(i) * nn;
+                            const double val = x * hi[k] + y * hi[k + 1] + z * hi[k + 2];
+                            hi[k] -= val;
+                            hi[k + 1] -= val * q;
+                            hi[k + 2] -= val * r;
+                        }
+                        if (vtd) {
+                            double* __restrict vk = vtd + static_cast<std::size_t>(k) * nn;
+                            double* __restrict vk1 = vtd + static_cast<std::size_t>(k + 1) * nn;
+                            double* __restrict vk2 = vtd + static_cast<std::size_t>(k + 2) * nn;
+                            for (std::size_t i = 0; i < nn; ++i) {
+                                const double val = x * vk[i] + y * vk1[i] + z * vk2[i];
+                                vk[i] -= val;
+                                vk1[i] -= val * q;
+                                vk2[i] -= val * r;
+                            }
+                        }
+                    } else {
+                        for (int j = k; j < jLim; ++j) {
+                            const double val = hk[j] + q * hk1[j];
+                            hk[j] -= val * x;
+                            hk1[j] -= val * y;
+                        }
+                        for (int i = iStart; i <= iEnd; ++i) {
+                            double* __restrict hi = hd + static_cast<std::size_t>(i) * nn;
+                            const double val = x * hi[k] + y * hi[k + 1];
+                            hi[k] -= val;
+                            hi[k + 1] -= val * q;
+                        }
+                        if (vtd) {
+                            double* __restrict vk = vtd + static_cast<std::size_t>(k) * nn;
+                            double* __restrict vk1 = vtd + static_cast<std::size_t>(k + 1) * nn;
+                            for (std::size_t i = 0; i < nn; ++i) {
+                                const double val = x * vk[i] + y * vk1[i];
+                                vk[i] -= val;
+                                vk1[i] -= val * q;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Extract eigenvalues directly from quasi-upper-triangular Schur form H
+    eigenvalues.clear();
+    eigenvalues.reserve(nn);
+    std::size_t i = 0;
+    while (i < nn) {
+        if (i + 1 < nn && std::abs(hd[(i + 1) * nn + i]) > 0.0) {
+            const double a = hd[i * nn + i];
+            const double b = hd[i * nn + (i + 1)];
+            const double c = hd[(i + 1) * nn + i];
+            const double d = hd[(i + 1) * nn + (i + 1)];
+            const double tr = 0.5 * (a + d);
+            const double disc = 0.25 * (a - d) * (a - d) + b * c;
+            if (disc >= 0.0) {
+                const double sd = std::sqrt(disc);
+                eigenvalues.emplace_back(tr + sd, 0.0);
+                eigenvalues.emplace_back(tr - sd, 0.0);
+            } else {
+                const double sd = std::sqrt(-disc);
+                eigenvalues.emplace_back(tr, sd);
+                eigenvalues.emplace_back(tr, -sd);
+            }
+            i += 2;
+        } else {
+            eigenvalues.emplace_back(hd[i * nn + i], 0.0);
+            ++i;
+        }
+    }
+
+    for (std::size_t rIdx = 2; rIdx < nn; ++rIdx) {
+        double* __restrict hr = hd + rIdx * nn;
+        for (std::size_t cIdx = 0; cIdx + 1 < rIdx; ++cIdx) hr[cIdx] = 0.0;
+    }
+}
+
+// Inline stack-only 2x2 and 4x4 partial-pivoted linear solvers for Bartels-Stewart blocks
+inline void solveTiny2x2(double a00, double a01, double a10, double a11,
+                         double b0, double b1, double& x0, double& x1) {
+    constexpr double kTol = std::numeric_limits<double>::epsilon();
+    const double s0 = std::max(std::abs(a00), std::abs(a01));
+    const double s1 = std::max(std::abs(a10), std::abs(a11));
+    if (s0 == 0.0 || s1 == 0.0) throw std::runtime_error("DenseLinAlg::solveLU singular or invalid matrix");
+    a00 /= s0; a01 /= s0; b0 /= s0;
+    a10 /= s1; a11 /= s1; b1 /= s1;
+    if (std::abs(a10) > std::abs(a00)) {
+        std::swap(a00, a10); std::swap(a01, a11); std::swap(b0, b1);
+    }
+    if (std::abs(a00) <= kTol) throw std::runtime_error("DenseLinAlg::solveLU singular or invalid matrix");
+    const double f = a10 / a00;
+    const double u11 = a11 - f * a01;
+    if (std::abs(u11) <= kTol) throw std::runtime_error("DenseLinAlg::solveLU singular or invalid matrix");
+    x1 = (b1 - f * b0) / u11;
+    x0 = (b0 - a01 * x1) / a00;
+}
+
+inline void solveTiny4x4(double A[16], double b[4], double x[4]) {
+    constexpr double kTol = std::numeric_limits<double>::epsilon();
+    for (int i = 0; i < 4; ++i) {
+        double sc = std::max({std::abs(A[i * 4 + 0]), std::abs(A[i * 4 + 1]),
+                              std::abs(A[i * 4 + 2]), std::abs(A[i * 4 + 3])});
+        if (sc == 0.0 || !std::isfinite(sc)) throw std::runtime_error("DenseLinAlg::solveLU singular or invalid matrix");
+        const double invS = 1.0 / sc;
+        for (int j = 0; j < 4; ++j) A[i * 4 + j] *= invS;
+        b[i] *= invS;
+    }
+    for (int k = 0; k < 4; ++k) {
+        int maxR = k;
+        double maxV = std::abs(A[k * 4 + k]);
+        for (int i = k + 1; i < 4; ++i) {
+            const double v = std::abs(A[i * 4 + k]);
+            if (v > maxV) { maxV = v; maxR = i; }
+        }
+        if (maxV <= kTol) throw std::runtime_error("DenseLinAlg::solveLU singular or invalid matrix");
+        if (maxR != k) {
+            for (int j = k; j < 4; ++j) std::swap(A[k * 4 + j], A[maxR * 4 + j]);
+            std::swap(b[k], b[maxR]);
+        }
+        const double invP = 1.0 / A[k * 4 + k];
+        for (int i = k + 1; i < 4; ++i) {
+            const double f = A[i * 4 + k] * invP;
+            for (int j = k + 1; j < 4; ++j) A[i * 4 + j] -= f * A[k * 4 + j];
+            b[i] -= f * b[k];
+        }
+    }
+    for (int i = 3; i >= 0; --i) {
+        double s = b[i];
+        for (int j = i + 1; j < 4; ++j) s -= A[i * 4 + j] * x[j];
+        if (std::abs(A[i * 4 + i]) <= kTol) throw std::runtime_error("DenseLinAlg::solveLU singular or invalid matrix");
+        x[i] = s / A[i * 4 + i];
     }
 }
 
@@ -778,259 +2329,25 @@ RealSchurResult DenseLinAlg::francisQrSchur(const DenseMatrix& A, int maxIter) {
     RealSchurResult res;
     const std::size_t nn = A.rows;
     if (nn == 0) return res;
-    if (nn == 1) {
-        res.U = DenseMatrix::identity(1);
-        res.T = A;
-        res.eigenvalues = {{A(0, 0), 0.0}};
-        return res;
+    std::vector<double> VT;
+    francisQrCore(A, maxIter, true, res.T, &VT, res.eigenvalues);
+    res.U = DenseMatrix(nn, nn, 0.0);
+    double* __restrict ud = res.U.data.data();
+    for (std::size_t j = 0; j < nn; ++j) {
+        const double* __restrict vrow = VT.data() + j * nn;
+        for (std::size_t i = 0; i < nn; ++i) ud[i * nn + j] = vrow[i];
     }
-
-    DenseMatrix H = A;
-    DenseMatrix V;
-    hessenbergReduction(H, V);
-
-    int n = static_cast<int>(nn) - 1;
-    const double eps = std::numeric_limits<double>::epsilon();
-    double norm = 0.0;
-    for (std::size_t i = 0; i < nn; ++i) {
-        for (std::size_t j = (i > 0 ? i - 1 : 0); j < nn; ++j) {
-            norm += std::abs(H(i, j));
-        }
-    }
-
-    double exshift = 0.0;
-    double p = 0, q = 0, r = 0, s = 0, z = 0;
-    int iter = 0;
-
-    while (n >= 0) {
-        // Look for single small sub-diagonal element
-        int l = n;
-        while (l > 0) {
-            double tst = std::abs(H(l - 1, l - 1)) + std::abs(H(l, l));
-            if (tst == 0.0) tst = norm;
-            if (std::abs(H(l, l - 1)) <= eps * tst) {
-                H(l, l - 1) = 0.0;
-                break;
-            }
-            --l;
-        }
-
-        if (l == n) {
-            // One root found
-            H(n, n) += exshift;
-            --n;
-            iter = 0;
-        } else if (l == n - 1) {
-            // Two roots found (2x2 block): keep as real Schur 2x2 or standardize
-            double w = H(n, n - 1) * H(n - 1, n);
-            double pp = (H(n - 1, n - 1) - H(n, n)) / 2.0;
-            double pp2 = pp * pp + w;
-            double zz = std::sqrt(std::abs(pp2));
-            H(n, n) += exshift;
-            H(n - 1, n - 1) += exshift;
-            double x = H(n, n);
-
-            if (pp2 >= 0.0) {
-                // Real pair: reduce 2x2 block to upper triangular
-                zz = pp + ((pp >= 0.0) ? zz : -zz);
-                double dx = x + zz;
-                double dy = (zz != 0.0) ? (x - w / zz) : dx;
-                (void)dx; (void)dy;
-                double xx = H(n, n - 1);
-                double ss = std::abs(xx) + std::abs(zz);
-                if (ss > 0.0) {
-                    double cp = xx / ss;
-                    double qp = zz / ss;
-                    double rr = std::sqrt(cp * cp + qp * qp);
-                    if (rr > 0.0) {
-                        cp /= rr;
-                        qp /= rr;
-                        for (int j = n - 1; j < static_cast<int>(nn); ++j) {
-                            double tt = H(n - 1, j);
-                            H(n - 1, j) = qp * tt + cp * H(n, j);
-                            H(n, j) = qp * H(n, j) - cp * tt;
-                        }
-                        for (int i = 0; i <= n; ++i) {
-                            double tt = H(i, n - 1);
-                            H(i, n - 1) = qp * tt + cp * H(i, n);
-                            H(i, n) = qp * H(i, n) - cp * tt;
-                        }
-                        for (std::size_t i = 0; i < nn; ++i) {
-                            double tt = V(i, n - 1);
-                            V(i, n - 1) = qp * tt + cp * V(i, n);
-                            V(i, n) = qp * V(i, n) - cp * tt;
-                        }
-                    }
-                }
-                H(n, n - 1) = 0.0;
-            }
-            n -= 2;
-            iter = 0;
-        } else {
-            // Form shift
-            double x = H(n, n);
-            double y = 0.0;
-            double w = 0.0;
-            if (l < n) {
-                y = H(n - 1, n - 1);
-                w = H(n, n - 1) * H(n - 1, n);
-            }
-            if (iter == 10) {
-                exshift += x;
-                for (int i = 0; i <= n; ++i) H(i, i) -= x;
-                s = std::abs(H(n, n - 1)) + std::abs(H(n - 1, n - 2));
-                x = y = 0.75 * s;
-                w = -0.4375 * s * s;
-            }
-            if (iter == 30) {
-                s = (y - x) / 2.0;
-                s = s * s + w;
-                if (s > 0.0) {
-                    s = std::sqrt(s);
-                    if (y < x) s = -s;
-                    s = x - w / ((y - x) / 2.0 + s);
-                    for (int i = 0; i <= n; ++i) H(i, i) -= s;
-                    exshift += s;
-                    x = y = w = 0.964;
-                }
-            }
-            ++iter;
-            if (iter > maxIter) throw std::runtime_error("Francis QR did not converge");
-
-            // Look for two consecutive small sub-diagonal elements
-            int m = n - 2;
-            while (m >= l) {
-                if (std::abs(H(m + 1, m)) == 0.0) {
-                    p = 1.0;
-                    q = 0.0;
-                    r = 0.0;
-                    break;
-                }
-                z = H(m, m);
-                r = x - z;
-                s = y - z;
-                p = (r * s - w) / H(m + 1, m) + H(m, m + 1);
-                q = H(m + 1, m + 1) - z - r - s;
-                r = H(m + 2, m + 1);
-                s = std::abs(p) + std::abs(q) + std::abs(r);
-                if (s == 0.0) {
-                    p = 1.0;
-                    q = 0.0;
-                    r = 0.0;
-                    break;
-                }
-                p /= s; q /= s; r /= s;
-                if (m == l) break;
-                if (std::abs(H(m, m - 1)) * (std::abs(q) + std::abs(r)) <
-                    eps * (std::abs(p) * (std::abs(H(m - 1, m - 1)) + std::abs(z) + std::abs(H(m + 1, m + 1))))) {
-                    break;
-                }
-                --m;
-            }
-
-            for (int i = m + 2; i <= n; ++i) {
-                H(i, i - 2) = 0.0;
-                if (i > m + 2) H(i, i - 3) = 0.0;
-            }
-
-            // Double QR step involving rows l:n and columns m:n
-            for (int k = m; k <= n - 1; ++k) {
-                const bool notlast = (k != n - 1);
-                if (k != m) {
-                    p = H(k, k - 1);
-                    q = H(k + 1, k - 1);
-                    r = notlast ? H(k + 2, k - 1) : 0.0;
-                    x = std::abs(p) + std::abs(q) + std::abs(r);
-                    if (x == 0.0) continue;
-                    p /= x; q /= x; r /= x;
-                }
-                s = std::sqrt(p * p + q * q + r * r);
-                if (p < 0.0) s = -s;
-                if (s != 0.0) {
-                    if (k != m) H(k, k - 1) = -s * x;
-                    else if (l != m) H(k, k - 1) = -H(k, k - 1);
-                    p += s;
-                    x = p / s;
-                    y = q / s;
-                    z = r / s;
-                    q /= p;
-                    r /= p;
-
-                    for (int j = k; j < static_cast<int>(nn); ++j) {
-                        p = H(k, j) + q * H(k + 1, j);
-                        if (notlast) {
-                            p += r * H(k + 2, j);
-                            H(k + 2, j) -= p * z;
-                        }
-                        H(k, j) -= p * x;
-                        H(k + 1, j) -= p * y;
-                    }
-                    for (int i = 0; i <= std::min(n, k + 3); ++i) {
-                        p = x * H(i, k) + y * H(i, k + 1);
-                        if (notlast) {
-                            p += z * H(i, k + 2);
-                            H(i, k + 2) -= p * r;
-                        }
-                        H(i, k) -= p;
-                        H(i, k + 1) -= p * q;
-                    }
-                    for (std::size_t i = 0; i < nn; ++i) {
-                        p = x * V(i, k) + y * V(i, k + 1);
-                        if (notlast) {
-                            p += z * V(i, k + 2);
-                            V(i, k + 2) -= p * r;
-                        }
-                        V(i, k) -= p;
-                        V(i, k + 1) -= p * q;
-                    }
-                }
-            }
-        }
-    }
-
-    // Extract eigenvalues directly from the quasi-upper-triangular Schur form H
-    res.U = std::move(V);
-    res.T = std::move(H);
-    res.eigenvalues.clear();
-    std::size_t i = 0;
-    while (i < nn) {
-        if (i + 1 < nn && std::abs(res.T(i + 1, i)) > 0.0) {
-            const double a = res.T(i, i);
-            const double b = res.T(i, i + 1);
-            const double c = res.T(i + 1, i);
-            const double d = res.T(i + 1, i + 1);
-            const double tr = 0.5 * (a + d);
-            const double disc = 0.25 * (a - d) * (a - d) + b * c;
-            if (disc >= 0.0) {
-                const double sd = std::sqrt(disc);
-                res.eigenvalues.emplace_back(tr + sd, 0.0);
-                res.eigenvalues.emplace_back(tr - sd, 0.0);
-            } else {
-                const double sd = std::sqrt(-disc);
-                res.eigenvalues.emplace_back(tr, sd);
-                res.eigenvalues.emplace_back(tr, -sd);
-            }
-            i += 2;
-        } else {
-            res.eigenvalues.emplace_back(res.T(i, i), 0.0);
-            ++i;
-        }
-    }
-
-    // Clean strict lower-subdiagonal noise in T
-    for (std::size_t rIdx = 0; rIdx < nn; ++rIdx) {
-        for (std::size_t cIdx = 0; cIdx < rIdx; ++cIdx) {
-            if (cIdx + 1 < rIdx) {
-                res.T(rIdx, cIdx) = 0.0;
-            }
-        }
-    }
-
     return res;
 }
 
 std::vector<std::complex<double>> DenseLinAlg::francisQrEigen(const DenseMatrix& A) {
-    return francisQrSchur(A).eigenvalues;
+    if (A.rows != A.cols) {
+        throw std::invalid_argument("francisQrSchur requires a square matrix");
+    }
+    DenseMatrix T;
+    std::vector<std::complex<double>> eigs;
+    francisQrCore(A, 300, false, T, nullptr, eigs);
+    return eigs;
 }
 
 DenseMatrix DenseLinAlg::solveLyapunov(const DenseMatrix& A, const DenseMatrix& Q) {
@@ -1049,18 +2366,27 @@ DenseMatrix DenseLinAlg::solveLyapunov(const DenseMatrix& A, const DenseMatrix& 
 
     // Solve A * X + X * A^T + Q = 0 via Bartels-Stewart:
     // Real Schur A = U * T * U^T -> T * Y + Y * T^T = -C, where C = U^T * Q * U, X = U * Y * U^T.
-    // Note: solving T * Y + Y * T^T = -C backward from row/col n-1 down to 0 because T is upper quasi-triangular!
-    const RealSchurResult schur = francisQrSchur(A);
-    const DenseMatrix& U = schur.U;
-    const DenseMatrix& T = schur.T;
-    const DenseMatrix C = U.transpose().matmul(Q).matmul(U);
+    DenseMatrix T;
+    std::vector<double> VT;
+    std::vector<std::complex<double>> eigs;
+    francisQrCore(A, 300, true, T, &VT, eigs);
+
+    DenseMatrix UT(n, n, 0.0);
+    UT.data = std::move(VT);
+    const DenseMatrix U = UT.transpose();
+    DenseMatrix tmp(n, n, 0.0);
+    DenseMatrix C(n, n, 0.0);
+    gemmAccum(n, n, n, 1.0, UT.data.data(), n, Q.data.data(), n, tmp.data.data(), n);
+    gemmAccum(n, n, n, 1.0, tmp.data.data(), n, U.data.data(), n, C.data.data(), n);
 
     // Block partition of quasi-upper-triangular T: 1x1 and 2x2 diagonal blocks
     std::vector<std::pair<std::size_t, std::size_t>> blocks;
+    blocks.reserve(n);
+    const double* __restrict td = T.data.data();
     {
         std::size_t i = 0;
         while (i < n) {
-            if (i + 1 < n && std::abs(T(i + 1, i)) > 0.0) {
+            if (i + 1 < n && std::abs(td[(i + 1) * n + i]) > 0.0) {
                 blocks.emplace_back(i, 2);
                 i += 2;
             } else {
@@ -1071,59 +2397,194 @@ DenseMatrix DenseLinAlg::solveLyapunov(const DenseMatrix& A, const DenseMatrix& 
     }
 
     DenseMatrix Y(n, n, 0.0);
+    double* __restrict yd = Y.data.data();
+    const double* __restrict cd = C.data.data();
+    constexpr double kTol = std::numeric_limits<double>::epsilon();
+
+    // Precompute S_row[a][j] = sum_{k >= i0 + szI} T(i0+a, k) * Y(k, j) via contiguous row-major AXPY
+    // once per row-block bi, turning strided per-(bi,bj) dot products into one vectorized pass!
+    std::vector<double> sRow0(n, 0.0);
+    std::vector<double> sRow1(n, 0.0);
+
     const std::size_t nb = blocks.size();
     for (std::size_t bi = nb; bi-- > 0;) {
         const auto [i0, szI] = blocks[bi];
-        for (std::size_t bj = nb; bj-- > bi;) {
-            const auto [j0, szJ] = blocks[bj];
-            const std::size_t dim = szI * szJ;
-            DenseMatrix sys(dim, dim, 0.0);
-            std::vector<double> rhs(dim, 0.0);
-
-            for (std::size_t a = 0; a < szI; ++a) {
-                for (std::size_t b = 0; b < szJ; ++b) {
-                    const std::size_t row = a * szJ + b;
-                    double rVal = -C(i0 + a, j0 + b);
-                    // Subtract sum_{k >= i0 + szI} T(i0+a, k) * Y(k, j0+b)
-                    for (std::size_t k = i0 + szI; k < n; ++k) {
-                        rVal -= T(i0 + a, k) * Y(k, j0 + b);
-                    }
-                    // Subtract sum_{l >= j0 + szJ} Y(i0+a, l) * T(j0+b, l)
-                    for (std::size_t l = j0 + szJ; l < n; ++l) {
-                        rVal -= Y(i0 + a, l) * T(j0 + b, l);
-                    }
-                    rhs[row] = rVal;
-
-                    // T_{ii} * Y_{ij}
-                    for (std::size_t ka = 0; ka < szI; ++ka) {
-                        sys(row, ka * szJ + b) += T(i0 + a, i0 + ka);
-                    }
-                    // Y_{ij} * T_{jj}^T
-                    for (std::size_t kb = 0; kb < szJ; ++kb) {
-                        sys(row, a * szJ + kb) += T(j0 + b, j0 + kb);
+        const std::size_t kStart = i0 + szI;
+        // Precompute sRow[a][j] = sum_{k >= kStart} T(i0+a, k) * Y(k, j) for j >= kStart (strictly off-diagonal blocks bj > bi).
+        if (kStart < n) {
+            if (szI == 1) {
+                const double* __restrict ti = td + i0 * n;
+                std::fill(sRow0.begin() + static_cast<std::ptrdiff_t>(kStart), sRow0.end(), 0.0);
+                for (std::size_t k = kStart; k < n; ++k) {
+                    const double tik = ti[k];
+                    if (tik == 0.0) continue;
+                    const double* __restrict yk = yd + k * n;
+                    for (std::size_t j = kStart; j < n; ++j) sRow0[j] += tik * yk[j];
+                }
+            } else {
+                const double* __restrict ti0 = td + i0 * n;
+                const double* __restrict ti1 = td + (i0 + 1) * n;
+                std::fill(sRow0.begin() + static_cast<std::ptrdiff_t>(kStart), sRow0.end(), 0.0);
+                std::fill(sRow1.begin() + static_cast<std::ptrdiff_t>(kStart), sRow1.end(), 0.0);
+                for (std::size_t k = kStart; k < n; ++k) {
+                    const double t0k = ti0[k];
+                    const double t1k = ti1[k];
+                    const double* __restrict yk = yd + k * n;
+                    for (std::size_t j = kStart; j < n; ++j) {
+                        const double ykj = yk[j];
+                        sRow0[j] += t0k * ykj;
+                        sRow1[j] += t1k * ykj;
                     }
                 }
             }
+        }
 
-            const std::vector<double> sol = solveLU(sys, rhs);
-            for (std::size_t a = 0; a < szI; ++a) {
-                for (std::size_t b = 0; b < szJ; ++b) {
-                    const double val = sol[a * szJ + b];
-                    Y(i0 + a, j0 + b) = val;
-                    if (bi != bj) {
-                        Y(j0 + b, i0 + a) = val;
+        // 1. Off-diagonal blocks bj = nb-1 down to bi+1 (using precomputed sRow)
+        for (std::size_t bj = nb; bj-- > bi + 1;) {
+            const auto [j0, szJ] = blocks[bj];
+            if (szI == 1 && szJ == 1) {
+                const double* __restrict ti = td + i0 * n;
+                const double* __restrict tj = td + j0 * n;
+                const double* __restrict yi = yd + i0 * n;
+                double rVal = -cd[i0 * n + j0] - sRow0[j0];
+                for (std::size_t l = j0 + 1; l < n; ++l) rVal -= yi[l] * tj[l];
+                const double denom = ti[i0] + tj[j0];
+                if (std::abs(denom) <= kTol) {
+                    throw std::runtime_error("DenseLinAlg::solveLU singular or invalid matrix");
+                }
+                const double val = rVal / denom;
+                yd[i0 * n + j0] = val;
+                yd[j0 * n + i0] = val;
+            } else if (szI == 1 && szJ == 2) {
+                const double* __restrict ti = td + i0 * n;
+                const double* __restrict tj0 = td + j0 * n;
+                const double* __restrict tj1 = td + (j0 + 1) * n;
+                const double* __restrict yi = yd + i0 * n;
+                double r0 = -cd[i0 * n + j0] - sRow0[j0];
+                double r1 = -cd[i0 * n + j0 + 1] - sRow0[j0 + 1];
+                for (std::size_t l = j0 + 2; l < n; ++l) {
+                    const double yil = yi[l];
+                    r0 -= yil * tj0[l];
+                    r1 -= yil * tj1[l];
+                }
+                const double tii = ti[i0];
+                double x0, x1;
+                solveTiny2x2(tii + tj0[j0], tj0[j0 + 1],
+                             tj1[j0], tii + tj1[j0 + 1],
+                             r0, r1, x0, x1);
+                yd[i0 * n + j0] = x0;
+                yd[i0 * n + j0 + 1] = x1;
+                yd[j0 * n + i0] = x0;
+                yd[(j0 + 1) * n + i0] = x1;
+            } else if (szI == 2 && szJ == 1) {
+                const double* __restrict ti0 = td + i0 * n;
+                const double* __restrict ti1 = td + (i0 + 1) * n;
+                const double* __restrict tj = td + j0 * n;
+                const double* __restrict yi0 = yd + i0 * n;
+                const double* __restrict yi1 = yd + (i0 + 1) * n;
+                double r0 = -cd[i0 * n + j0] - sRow0[j0];
+                double r1 = -cd[(i0 + 1) * n + j0] - sRow1[j0];
+                for (std::size_t l = j0 + 1; l < n; ++l) {
+                    const double tjl = tj[l];
+                    r0 -= yi0[l] * tjl;
+                    r1 -= yi1[l] * tjl;
+                }
+                const double tjj = tj[j0];
+                double x0, x1;
+                solveTiny2x2(ti0[i0] + tjj, ti0[i0 + 1],
+                             ti1[i0], ti1[i0 + 1] + tjj,
+                             r0, r1, x0, x1);
+                yd[i0 * n + j0] = x0;
+                yd[(i0 + 1) * n + j0] = x1;
+                yd[j0 * n + i0] = x0;
+                yd[j0 * n + i0 + 1] = x1;
+            } else {
+                double sys[16] = {};
+                double rhs[4] = {};
+                for (std::size_t a = 0; a < 2; ++a) {
+                    const double* __restrict tia = td + (i0 + a) * n;
+                    const double* __restrict yia = yd + (i0 + a) * n;
+                    const double* __restrict sra = (a == 0) ? sRow0.data() : sRow1.data();
+                    for (std::size_t b = 0; b < 2; ++b) {
+                        const std::size_t row = a * 2 + b;
+                        const double* __restrict tjb = td + (j0 + b) * n;
+                        double rVal = -cd[(i0 + a) * n + (j0 + b)] - sra[j0 + b];
+                        for (std::size_t l = j0 + 2; l < n; ++l) rVal -= yia[l] * tjb[l];
+                        rhs[row] = rVal;
+                        for (std::size_t ka = 0; ka < 2; ++ka) {
+                            sys[row * 4 + (ka * 2 + b)] += tia[i0 + ka];
+                        }
+                        for (std::size_t kb = 0; kb < 2; ++kb) {
+                            sys[row * 4 + (a * 2 + kb)] += tjb[j0 + kb];
+                        }
                     }
+                }
+                double sol[4];
+                solveTiny4x4(sys, rhs, sol);
+                for (std::size_t a = 0; a < 2; ++a) {
+                    for (std::size_t b = 0; b < 2; ++b) {
+                        const double val = sol[a * 2 + b];
+                        yd[(i0 + a) * n + (j0 + b)] = val;
+                        yd[(j0 + b) * n + (i0 + a)] = val;
+                    }
+                }
+            }
+        }
+
+        // 2. Diagonal block bj == bi (Y[i0.., kStart..n] was just filled above!)
+        if (szI == 1) {
+            const double* __restrict ti = td + i0 * n;
+            const double* __restrict yi = yd + i0 * n;
+            double dot = 0.0;
+            for (std::size_t k = kStart; k < n; ++k) dot += ti[k] * yi[k];
+            const double denom = 2.0 * ti[i0];
+            if (std::abs(denom) <= kTol) {
+                throw std::runtime_error("DenseLinAlg::solveLU singular or invalid matrix");
+            }
+            yd[i0 * n + i0] = (-cd[i0 * n + i0] - 2.0 * dot) / denom;
+        } else {
+            double sys[16] = {};
+            double rhs[4] = {};
+            for (std::size_t a = 0; a < 2; ++a) {
+                const double* __restrict tia = td + (i0 + a) * n;
+                const double* __restrict yia = yd + (i0 + a) * n;
+                for (std::size_t b = 0; b < 2; ++b) {
+                    const std::size_t row = a * 2 + b;
+                    const double* __restrict tib = td + (i0 + b) * n;
+                    const double* __restrict yib = yd + (i0 + b) * n;
+                    double rVal = -cd[(i0 + a) * n + (i0 + b)];
+                    for (std::size_t k = kStart; k < n; ++k) {
+                        rVal -= tia[k] * yib[k] + yia[k] * tib[k];
+                    }
+                    rhs[row] = rVal;
+                    for (std::size_t ka = 0; ka < 2; ++ka) {
+                        sys[row * 4 + (ka * 2 + b)] += tia[i0 + ka];
+                    }
+                    for (std::size_t kb = 0; kb < 2; ++kb) {
+                        sys[row * 4 + (a * 2 + kb)] += tib[i0 + kb];
+                    }
+                }
+            }
+            double sol[4];
+            solveTiny4x4(sys, rhs, sol);
+            for (std::size_t a = 0; a < 2; ++a) {
+                for (std::size_t b = 0; b < 2; ++b) {
+                    yd[(i0 + a) * n + (i0 + b)] = sol[a * 2 + b];
                 }
             }
         }
     }
 
-    DenseMatrix X = U.matmul(Y).matmul(U.transpose());
+    std::fill(tmp.data.begin(), tmp.data.end(), 0.0);
+    DenseMatrix X(n, n, 0.0);
+    gemmAccum(n, n, n, 1.0, U.data.data(), n, Y.data.data(), n, tmp.data.data(), n);
+    gemmAccum(n, n, n, 1.0, tmp.data.data(), n, UT.data.data(), n, X.data.data(), n);
+    double* __restrict xd = X.data.data();
     for (std::size_t i = 0; i < n; ++i) {
         for (std::size_t j = i + 1; j < n; ++j) {
-            const double sym = 0.5 * (X(i, j) + X(j, i));
-            X(i, j) = sym;
-            X(j, i) = sym;
+            const double sym = 0.5 * (xd[i * n + j] + xd[j * n + i]);
+            xd[i * n + j] = sym;
+            xd[j * n + i] = sym;
         }
     }
     return X;
