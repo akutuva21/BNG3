@@ -1,6 +1,5 @@
 #include "io/OmexManifestWriter.hpp"
 
-#include <sstream>
 #include <stdexcept>
 
 #include "io/BnglWriter.hpp"
@@ -36,56 +35,71 @@ std::string localName(const char* raw) {
 } // namespace
 
 std::string OmexManifestWriter::generateManifest(const std::vector<OmexManifestEntry>& entries) {
-    std::ostringstream xml;
-    xml << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n";
-    xml << "<omexManifest xmlns=\"http://identifiers.org/combine.specifications/omex-manif" "est\">\n";
+    std::string xml;
+    xml.reserve(256 + entries.size() * 96);
+    xml += "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n";
+    xml += "<omexManifest xmlns=\"http://identifiers.org/combine.specifications/omex-manif" "est\">\n";
     for (const auto& entry : entries) {
-        xml << "  <content location=\"" << escapeXml(entry.location)
-            << "\" format=\"" << escapeXml(entry.format) << "\"";
+        xml += "  <content location=\"";
+        xml += escapeXml(entry.location);
+        xml += "\" format=\"";
+        xml += escapeXml(entry.format);
+        xml += "\"";
         if (entry.master) {
-            xml << " master=\"true\"";
+            xml += " master=\"true\"";
         }
-        xml << "/>\n";
+        xml += "/>\n";
     }
-    xml << "</omexManifest>\n";
-    return xml.str();
+    xml += "</omexManifest>\n";
+    return xml;
 }
 
 std::string OmexManifestWriter::generateMetadataRdf(const OmexMetadata& metadata) {
-    std::ostringstream rdf;
-    rdf << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-    rdf << "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"\n";
-    rdf << "         xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n";
-    rdf << "         xmlns:dcterms=\"http://purl.org/dc/terms/\"\n";
-    rdf << "         xmlns:vCard=\"http://www.w3.org/2006/vcard/ns#\">\n";
-    rdf << "  <rdf:Description rdf:about=\".\">\n";
+    std::string rdf;
+    rdf.reserve(512);
+    rdf += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    rdf += "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"\n";
+    rdf += "         xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n";
+    rdf += "         xmlns:dcterms=\"http://purl.org/dc/terms/\"\n";
+    rdf += "         xmlns:vCard=\"http://www.w3.org/2006/vcard/ns#\">\n";
+    rdf += "  <rdf:Description rdf:about=\".\">\n";
     if (!metadata.title.empty()) {
-        rdf << "    <dc:title>" << escapeXml(metadata.title) << "</dc:title>\n";
+        rdf += "    <dc:title>";
+        rdf += escapeXml(metadata.title);
+        rdf += "</dc:title>\n";
     }
     if (!metadata.description.empty()) {
-        rdf << "    <dc:description>" << escapeXml(metadata.description) << "</dc:description>\n";
+        rdf += "    <dc:description>";
+        rdf += escapeXml(metadata.description);
+        rdf += "</dc:description>\n";
     }
     if (!metadata.created.empty()) {
-        rdf << "    <dcterms:created rdf:parseType=\"Resource\">\n";
-        rdf << "      <dcterms:W3CDTF>" << escapeXml(metadata.created) << "</dcterms:W3CDTF>\n";
-        rdf << "    </dcterms:created>\n";
+        rdf += "    <dcterms:created rdf:parseType=\"Resource\">\n";
+        rdf += "      <dcterms:W3CDTF>";
+        rdf += escapeXml(metadata.created);
+        rdf += "</dcterms:W3CDTF>\n";
+        rdf += "    </dcterms:created>\n";
     }
     if (!metadata.modified.empty()) {
-        rdf << "    <dcterms:modified rdf:parseType=\"Resource\">\n";
-        rdf << "      <dcterms:W3CDTF>" << escapeXml(metadata.modified) << "</dcterms:W3CDTF>\n";
-        rdf << "    </dcterms:modified>\n";
+        rdf += "    <dcterms:modified rdf:parseType=\"Resource\">\n";
+        rdf += "      <dcterms:W3CDTF>";
+        rdf += escapeXml(metadata.modified);
+        rdf += "</dcterms:W3CDTF>\n";
+        rdf += "    </dcterms:modified>\n";
     }
     for (const auto& creator : metadata.creators) {
         if (creator.empty()) continue;
-        rdf << "    <dc:creator>\n";
-        rdf << "      <vCard:hasName rdf:parseType=\"Resource\">\n";
-        rdf << "        <vCard:family-name>" << escapeXml(creator) << "</vCard:family-name>\n";
-        rdf << "      </vCard:hasName>\n";
-        rdf << "    </dc:creator>\n";
+        rdf += "    <dc:creator>\n";
+        rdf += "      <vCard:hasName rdf:parseType=\"Resource\">\n";
+        rdf += "        <vCard:family-name>";
+        rdf += escapeXml(creator);
+        rdf += "</vCard:family-name>\n";
+        rdf += "      </vCard:hasName>\n";
+        rdf += "    </dc:creator>\n";
     }
-    rdf << "  </rdf:Description>\n";
-    rdf << "</rdf:RDF>\n";
-    return rdf.str();
+    rdf += "  </rdf:Description>\n";
+    rdf += "</rdf:RDF>\n";
+    return rdf;
 }
 
 OmexArchiveBundle OmexManifestWriter::buildArchiveBundle(

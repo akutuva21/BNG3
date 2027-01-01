@@ -2,15 +2,16 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
-#include <iomanip>
 #include <map>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "ast/Expression.hpp"
 #include "compile/CompiledModel.hpp"
 #include "compile/TotalRate.hpp"
+#include "compile/UnitAnalysis.hpp"
 #include "engine/NetworkGenerator.hpp"
 #include "engine/ObservableProjection.hpp"
 #include "io/EnergyExportGuard.hpp"
@@ -34,16 +36,25 @@ std::string fmtNum(double v) {
     if (!std::isfinite(v)) return "0";
     char buf[32];
     const int n = std::snprintf(buf, sizeof(buf), "%.15g", v);
-    if (n > 0 && static_cast<std::size_t>(n) < sizeof(buf)) {
-        return std::string(buf, static_cast<std::size_t>(n));
+    return (n > 0 && static_cast<std::size_t>(n) < sizeof(buf))
+        ? std::string(buf, static_cast<std::size_t>(n))
+        : std::string("0");
+}
+
+void appendSpeciesVar(std::string& out, std::size_t idx) {
+    out.push_back('S');
+    char tmp[32];
+    auto [ptr, ec] = std::to_chars(tmp, tmp + sizeof(tmp), idx + 1);
+    if (ec == std::errc{}) {
+        out.append(tmp, static_cast<std::size_t>(ptr - tmp));
     }
-    std::ostringstream oss;
-    oss << std::setprecision(15) << v;
-    return oss.str();
 }
 
 std::string speciesVar(std::size_t idx) {
-    return "S" + std::to_string(idx + 1);
+    std::string out;
+    out.reserve(16);
+    appendSpeciesVar(out, idx);
+    return out;
 }
 
 std::string renderTfunToXpp(
@@ -366,19 +377,39 @@ std::string XppOdeWriter::write(
     };
     std::vector<std::vector<RhsTerm>> rhsTerms(nSpecies);
 
+    bool anyModelAbsoluteFluxRule = false;
+    bool anyModelTotalRateRule = false;
+    for (const auto& rule : model.getReactionRules()) {
+        if (compile::isTotalRateRule(rule)) {
+            anyModelTotalRateRule = true;
+            if (rule.isAbsoluteFlux()) anyModelAbsoluteFluxRule = true;
+        }
+    }
+    const bool hasCompartments = !model.getCompartments().empty();
+    const bool hasUnits = compile::unitMode(model) != compile::UnitMode::Off;
+
+    std::vector<std::pair<std::size_t, double>> netStoich;
+    netStoich.reserve(8);
+
     for (const auto& rxn : network.reactions.all()) {
         if (rxn.getDelayExpression().has_value()) {
             throw std::runtime_error("XPP ODE export does not support delayed reactions");
         }
-        const bool absoluteFlux = compile::isAbsoluteFluxReaction(model, rxn);
+        const bool absoluteFlux = rxn.isAbsoluteFlux() ||
+            (anyModelAbsoluteFluxRule &&
+             compile::isAbsoluteFluxReaction(model, rxn.getOriginRuleName()));
         const bool totalRate =
             rxn.isTotalRate() ||
-            compile::isTotalRateReaction(model, rxn.getOriginRuleName()) ||
-            absoluteFlux;
+            absoluteFlux ||
+            (anyModelTotalRateRule &&
+             compile::isTotalRateReaction(model, rxn.getOriginRuleName()));
         double factor = totalRate ? 1.0 : rxn.getFactor();
         std::optional<ast::Expression> dynUnitExpr;
-        if (!totalRate && !network.ratesIncludeUnitConversion) {
-            dynUnitExpr = NetWriter::dynamicUnitConversionExpression(rxn, model, network);
+        if (!totalRate && !network.ratesIncludeUnitConversion &&
+            (hasCompartments || hasUnits)) {
+            if (hasCompartments) {
+                dynUnitExpr = NetWriter::dynamicUnitConversionExpression(rxn, model, network);
+            }
             if (!dynUnitExpr.has_value()) {
                 if (auto unitFactor = NetWriter::computeUnitConversionFactor(rxn, model, network);
                     unitFactor.has_value()) {
@@ -387,14 +418,40 @@ std::string XppOdeWriter::write(
             }
         }
 
-        // Net stoichiometry map
-        std::map<std::size_t, double> netStoich;
+        // Net stoichiometry (flat small vector instead of per-reaction std::map)
+        netStoich.clear();
+        const auto addStoich = [&](std::size_t idx, double delta) {
+            for (auto& entry : netStoich) {
+                if (entry.first == idx) {
+                    entry.second += delta;
+                    return;
+                }
+            }
+            netStoich.emplace_back(idx, delta);
+        };
         for (const auto idx : rxn.getReactants()) {
-            netStoich[idx] -= 1.0;
+            addStoich(idx, -1.0);
         }
         for (const auto idx : rxn.getProducts()) {
-            netStoich[idx] += 1.0;
+            addStoich(idx, 1.0);
         }
+        if (netStoich.size() > 1) {
+            std::sort(netStoich.begin(), netStoich.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+        }
+
+        const auto wrapVelocityWithReactants = [&](std::string& rate) {
+            std::string vel;
+            vel.reserve(rate.size() + rxn.getReactants().size() * 6 + 4);
+            vel.push_back('(');
+            vel.append(rate);
+            vel.push_back(')');
+            for (const auto rIdx : rxn.getReactants()) {
+                vel.push_back('*');
+                appendSpeciesVar(vel, rIdx);
+            }
+            rate = std::move(vel);
+        };
 
         std::string rateStr;
         if (rxn.getRateExpression().has_value()) {
@@ -406,12 +463,7 @@ std::string XppOdeWriter::write(
                 expanded, paramIndex, obsIndex, funcMap, {}, modelSourcePath,
                 usedObservables, usedFunctions, timeDependent);
             if (!consumedReactants && !absoluteFlux && !rxn.getReactants().empty()) {
-                std::ostringstream vel;
-                vel << "(" << rateStr << ")";
-                for (const auto rIdx : rxn.getReactants()) {
-                    vel << "*" << speciesVar(rIdx);
-                }
-                rateStr = vel.str();
+                wrapVelocityWithReactants(rateStr);
             }
         } else {
             std::string cleanRate = rxn.getRateLaw();
@@ -430,22 +482,12 @@ std::string XppOdeWriter::write(
                     usedObservables, usedFunctions, timeDependent);
                 factor *= leading;
                 if (!consumedReactants && !absoluteFlux && !rxn.getReactants().empty()) {
-                    std::ostringstream vel;
-                    vel << "(" << rateStr << ")";
-                    for (const auto rIdx : rxn.getReactants()) {
-                        vel << "*" << speciesVar(rIdx);
-                    }
-                    rateStr = vel.str();
+                    wrapVelocityWithReactants(rateStr);
                 }
             } else {
                 rateStr = cleanRate;
                 if (!absoluteFlux && !rxn.getReactants().empty()) {
-                    std::ostringstream vel;
-                    vel << "(" << rateStr << ")";
-                    for (const auto rIdx : rxn.getReactants()) {
-                        vel << "*" << speciesVar(rIdx);
-                    }
-                    rateStr = vel.str();
+                    wrapVelocityWithReactants(rateStr);
                 }
             }
         }
@@ -543,41 +585,53 @@ std::string XppOdeWriter::write(
             auto it = obsIndex.find(obsName);
             if (it == obsIndex.end()) continue;
             const auto& wmap = obsWeights[it->second];
-            std::ostringstream rhs;
+            std::string rhs;
+            rhs.reserve(obsName.size() + wmap.size() * 8 + 4);
+            rhs.append(obsName);
+            rhs.push_back('=');
             if (wmap.empty()) {
-                rhs << "0";
+                rhs.push_back('0');
             } else {
                 bool first = true;
                 for (const auto& [spIdx, w] : wmap) {
-                    if (!first) rhs << "+";
+                    if (!first) rhs.push_back('+');
                     first = false;
-                    if (w == 1) rhs << speciesVar(spIdx);
-                    else rhs << w << "*" << speciesVar(spIdx);
+                    if (w != 1) {
+                        char tmp[32];
+                        auto [ptr, ec] = std::to_chars(tmp, tmp + sizeof(tmp), w);
+                        if (ec == std::errc{}) rhs.append(tmp, static_cast<std::size_t>(ptr - tmp));
+                        rhs.push_back('*');
+                    }
+                    appendSpeciesVar(rhs, spIdx);
                 }
             }
-            obsDefs.push_back(obsName + "=" + rhs.str());
+            obsDefs.push_back(std::move(rhs));
         }
     }
 
-    std::ostringstream ode;
-    ode << "# " << modelName << ".ode\n";
-    ode << "# ODE system exported by BioNetGen 3 (XPPAUT format)\n";
+    std::string ode;
+    ode.reserve(nSpecies * 96 + staticParams.size() * 24 + network.reactions.size() * 48 + 512);
+    ode.append("# ", 2);
+    ode.append(modelName);
+    ode.append(".ode\n# ODE system exported by BioNetGen 3 (XPPAUT format)\n");
     if (timeDependent) {
-        ode << "# Note: time-dependent expressions reference XPP independent variable t.\n";
+        ode.append("# Note: time-dependent expressions reference XPP independent variable t.\n");
     }
-    ode << "#\n";
-    ode << "# ---- Species legend ----\n";
+    ode.append("#\n# ---- Species legend ----\n");
     for (std::size_t i = 0; i < nSpecies; ++i) {
         const auto& sp = network.species.get(i);
-        ode << "#   " << speciesVar(i) << " = " << sp.canonicalName();
-        if (sp.isConstant()) ode << " (fixed)";
-        ode << "\n";
+        ode.append("#   ", 4);
+        appendSpeciesVar(ode, i);
+        ode.append(" = ", 3);
+        ode.append(sp.canonicalName());
+        if (sp.isConstant()) ode.append(" (fixed)", 8);
+        ode.push_back('\n');
     }
-    ode << "\n";
+    ode.push_back('\n');
 
-    ode << "# ---- Parameters ----\n";
+    ode.append("# ---- Parameters ----\n");
     if (staticParams.empty()) {
-        ode << "# (no named parameters)\n";
+        ode.append("# (no named parameters)\n");
     } else {
         for (const auto* param : staticParams) {
             double val = 0.0;
@@ -586,74 +640,94 @@ std::string XppOdeWriter::write(
             } catch (...) {
                 val = param->getValue();
             }
-            ode << "par " << param->getName() << "=" << fmtNum(val) << "\n";
+            ode.append("par ", 4);
+            ode.append(param->getName());
+            ode.push_back('=');
+            ode.append(fmtNum(val));
+            ode.push_back('\n');
         }
     }
-    ode << "\n";
+    ode.push_back('\n');
 
     if (!obsDefs.empty()) {
-        ode << "# ---- Observables ----\n";
+        ode.append("# ---- Observables ----\n");
         for (const auto& def : obsDefs) {
-            ode << def << "\n";
+            ode.append(def);
+            ode.push_back('\n');
         }
-        ode << "\n";
+        ode.push_back('\n');
     }
 
     if (!emittedFunctions.empty()) {
-        ode << "# ---- Functions ----\n";
+        ode.append("# ---- Functions ----\n");
         for (const auto& fname : emittedFunctions) {
             const auto* fn = funcMap.at(fname);
-            ode << fname << "(";
+            ode.append(fname);
+            ode.push_back('(');
             for (std::size_t i = 0; i < fn->getArgs().size(); ++i) {
-                if (i > 0) ode << ",";
-                ode << fn->getArgs()[i];
+                if (i > 0) ode.push_back(',');
+                ode.append(fn->getArgs()[i]);
             }
-            ode << ")=" << renderedFunctionBodies.at(fname) << "\n";
+            ode.append(")=", 2);
+            ode.append(renderedFunctionBodies.at(fname));
+            ode.push_back('\n');
         }
-        ode << "\n";
+        ode.push_back('\n');
     }
 
     if (!dynamicParamDefs.empty()) {
-        ode << "# ---- Dynamic parameters ----\n";
+        ode.append("# ---- Dynamic parameters ----\n");
         for (const auto& [name, rhs] : dynamicParamDefs) {
-            ode << name << "=" << rhs << "\n";
+            ode.append(name);
+            ode.push_back('=');
+            ode.append(rhs);
+            ode.push_back('\n');
         }
-        ode << "\n";
+        ode.push_back('\n');
     }
 
-    ode << "# ---- Initial conditions ----\n";
+    ode.append("# ---- Initial conditions ----\n");
     for (std::size_t i = 0; i < nSpecies; ++i) {
-        ode << "init " << speciesVar(i) << "=" << fmtNum(network.species.get(i).getAmount()) << "\n";
+        ode.append("init ", 5);
+        appendSpeciesVar(ode, i);
+        ode.push_back('=');
+        ode.append(fmtNum(network.species.get(i).getAmount()));
+        ode.push_back('\n');
     }
-    ode << "\n";
+    ode.push_back('\n');
 
-    ode << "# ---- ODEs ----\n";
+    ode.append("# ---- ODEs ----\n");
     for (std::size_t i = 0; i < nSpecies; ++i) {
-        ode << "d" << speciesVar(i) << "/dt=";
+        ode.push_back('d');
+        appendSpeciesVar(ode, i);
+        ode.append("/dt=", 4);
         const auto& terms = rhsTerms[i];
         if (terms.empty()) {
-            ode << "0\n";
+            ode.append("0\n", 2);
             continue;
         }
-        std::string line;
+        bool firstTerm = true;
         for (const auto& term : terms) {
             const double mag = std::abs(term.coeff);
-            const char sign = term.coeff < 0.0 ? '-' : '+';
-            line.push_back(sign);
-            if (std::abs(mag - 1.0) > 1e-12) {
-                line += fmtNum(mag) + "*";
+            if (term.coeff < 0.0) {
+                ode.push_back('-');
+            } else if (!firstTerm) {
+                ode.push_back('+');
             }
-            line += "(" + term.velocity + ")";
+            firstTerm = false;
+            if (std::abs(mag - 1.0) > 1e-12) {
+                ode.append(fmtNum(mag));
+                ode.push_back('*');
+            }
+            ode.push_back('(');
+            ode.append(term.velocity);
+            ode.push_back(')');
         }
-        if (!line.empty() && line.front() == '+') {
-            line.erase(line.begin());
-        }
-        ode << line << "\n";
+        ode.push_back('\n');
     }
-    ode << "\n";
-    ode << "done\n";
+    ode.append("\ndone\n", 6);
 
-    return ode.str();
+    return ode;
 }
 
 } // namespace bng::io
