@@ -6,8 +6,8 @@ using namespace NFcore2;
 
 namespace {
 NativeMoleculeTypeSnapshot mol(const char* n,unsigned comps,bool pop=false){NativeMoleculeTypeSnapshot x;x.name=n;x.component_count=comps;x.population=pop;return x;}
-NativeDependencySnapshot dep(NativeDependencyKind k,unsigned reactant,unsigned comp,int state=-1){NativeDependencySnapshot d;d.kind=k;d.reactant=reactant;d.component=comp;d.state=state;return d;}
-NativeTransformSnapshot tr(NativeTransformKind k,unsigned reactant,unsigned comp=0){NativeTransformSnapshot t;t.kind=k;t.reactant=reactant;t.component=comp;return t;}
+NativeDependencySnapshot dep(NativeDependencyKind k,std::uint16_t reactant,unsigned comp,int state=-1){NativeDependencySnapshot d;d.kind=k;d.reactant=reactant;d.component=comp;d.state=state;return d;}
+NativeTransformSnapshot tr(NativeTransformKind k,std::uint16_t reactant,unsigned comp=0){NativeTransformSnapshot t;t.kind=k;t.reactant=reactant;t.component=comp;return t;}
 NativeReactionSnapshot rxn(){NativeReactionSnapshot r;r.name="r";r.base_rate=2.0;return r;}
 }
 

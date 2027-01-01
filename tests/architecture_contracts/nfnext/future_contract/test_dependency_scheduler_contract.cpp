@@ -44,7 +44,7 @@ CONTRACT_CASE("destroy particle invalidates every feature owned by that particle
 CONTRACT_CASE("coordinate move invalidates only local lattice neighborhood") {
     DependencyDagBuilder b;
     for (Position p = 0; p < 10000; ++p)
-        b.familyReads(p, Feature::neighborFree(0, p));
+        b.familyReads(static_cast<FamilyId>(p), Feature::neighborFree(0, p));
     auto dag = b.build();
     auto affected = dag.affectedBy(Mutation::movePosition(0, 5000, 5001, 10));
     REQUIRE(affected.size() <= 24u);

@@ -217,8 +217,8 @@ bool NFinput::createSystemDumper(string paramStr, System *s, bool verbose)
 	if(verbose) cout<<"Parsing system dump flag: "<<paramStr<<"\n";
 
 	//First, extract out the times the user wants to dump the observables
-	int b1 = paramStr.find_first_of('[');
-	int b2 = paramStr.find_first_of(']');
+	int b1 = static_cast<int>(paramStr.find_first_of('['));
+	int b2 = static_cast<int>(paramStr.find_first_of(']'));
 	if(b1>b2) { cout<<"Error in NFinput::createSystemDumper:, ']' was found before '['."<<endl; return false; }
 	if(b1<0 && b2<0) { cout<<"Error in NFinput::createSystemDumper:, enclosing brackets '[' and ']' were not found."<<endl; return false; }
 	if(b1<0) { cout<<"Error in NFinput::createSystemDumper:, '[' was not found."<<endl; return false; }

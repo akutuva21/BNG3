@@ -229,7 +229,7 @@ TEST(RandomizedState_StateWordsSurviveIndependentSlotReuse){
             MoleculeHandle h=st.create();
             live.push_back(h);
             std::vector<std::uint64_t> values(4);
-            for(unsigned w=0;w<4;++w){
+            for(std::uint16_t w=0;w<4;++w){
                 values[w]=lcg(rng);
                 st.setStateWord(h,w,values[w]);
             }
@@ -246,7 +246,7 @@ TEST(RandomizedState_StateWordsSurviveIndependentSlotReuse){
         if(step%73==0){
             for(std::size_t i=0;i<live.size();++i){
                 const std::vector<std::uint64_t>& values=expected[live[i].slot];
-                for(unsigned w=0;w<4;++w)EXPECT_EQ(st.stateWord(live[i],w),values[w]);
+                for(std::uint16_t w=0;w<4;++w)EXPECT_EQ(st.stateWord(live[i],w),values[w]);
             }
             EXPECT_EQ(st.liveCount(),live.size());
         }

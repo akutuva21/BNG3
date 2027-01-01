@@ -46,7 +46,7 @@ ComplexList::~ComplexList()
 int ComplexList::createComplex(Molecule * m)
 {
 	if (!useComplex) return -1;  //Only create complexes if we intend on using them...
-	int c_id = allComplexes.size();
+	int c_id = static_cast<int>(allComplexes.size());
 	Complex * c = new Complex(sys, c_id, m);
 	allComplexes.push_back(c);
 	return c_id;

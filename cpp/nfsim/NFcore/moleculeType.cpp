@@ -168,7 +168,7 @@ void MoleculeType::init(
 {
 	//Basics...
 	this->name=typeName;
-	this->numOfComponents=compNames.size();
+	this->numOfComponents=static_cast<int>(compNames.size());
 
 	//First, some quick error checks
 	if((int)defaultCompStates.size()!=numOfComponents || (int)possibleCompStateList.size()!=numOfComponents ||
@@ -282,7 +282,7 @@ MoleculeType::~MoleculeType()
 
 void MoleculeType::addEquivalentComponents(vector <vector <string> > &identicalComponents)
 {
-	this->n_eqComp = identicalComponents.size();
+	this->n_eqComp = static_cast<int>(identicalComponents.size());
 	eqCompOriginalName = new string [n_eqComp];
 	eqCompName=new string * [n_eqComp];
 	eqCompIndex=new int *[n_eqComp];
@@ -307,7 +307,7 @@ void MoleculeType::addEquivalentComponents(vector <vector <string> > &identicalC
 		// Some callers provide the generic BNGL spelling as a final alias
 		// (e.g. {r1,r2,r3,r}); it is not a runtime component and therefore
 		// must not be resolved through compNameMap.
-		eqCompSizes[i] = names.size();
+		eqCompSizes[i] = static_cast<int>(names.size());
 		if (names.back() == genericName) --eqCompSizes[i];
 		eqCompName[i] = new string [eqCompSizes[i]];
 		eqCompIndex[i] = new int [eqCompSizes[i]];
@@ -687,15 +687,15 @@ void MoleculeType::addReactionClass(ReactionClass * r, int rPosition)
 	//we remember it so we can updated it
 	if(r->getRxnType()==ReactionClass::DOR_RXN) {
 		if( r->getDORreactantPosition()==rPosition) {
-			indexOfDORrxns.push_back(reactions.size()-1);
+			indexOfDORrxns.push_back(static_cast<int>(reactions.size())-1);
 		}
 	}
 	else if(r->getRxnType()==ReactionClass::DOR2_RXN) {
 		if( r->getDORreactantPosition()==rPosition) {
-			indexOfDORrxns.push_back(reactions.size()-1);
+			indexOfDORrxns.push_back(static_cast<int>(reactions.size())-1);
 		}
 		else if( r->getDORreactantPosition2()==rPosition) {
-			indexOfDORrxns.push_back(reactions.size()-1);
+			indexOfDORrxns.push_back(static_cast<int>(reactions.size())-1);
 		}
 	}
 }
@@ -2266,7 +2266,7 @@ void MoleculeType::prepareForSimulation()
 {
 	connectedReactionIndices.clear();
 	connectedReactionIndicesBuilt.clear();
-	connectedReactionIndicesSize = reactions.size();
+	connectedReactionIndicesSize = static_cast<unsigned int>(reactions.size());
 	/* The dependency index is only consumed by the opt-in membership filter/diff
 	 * paths.  Historically it was built for every MoleculeType unconditionally,
 	 * including default NFsim runs and types below the filter's own activation
@@ -3192,7 +3192,7 @@ void MoleculeType::updateConnectedRxnMembership(
 		// reactions were added since the lists were built: start over
 		connectedReactionIndices.clear();
 		connectedReactionIndicesBuilt.clear();
-		connectedReactionIndicesSize = reactions.size();
+		connectedReactionIndicesSize = static_cast<unsigned int>(reactions.size());
 	}
 	if (firedId >= connectedReactionIndicesBuilt.size()) {
 		connectedReactionIndices.resize(firedId+1);
@@ -3369,7 +3369,7 @@ void MoleculeType::removeFromRxns(Molecule * m)
 //evaluated function
 int MoleculeType::addLocalFunc_TypeI(LocalFunction *lf) {
 	locFuncs_typeI.push_back(lf);
-	return locFuncs_typeI.size()-1;
+	return static_cast<int>(locFuncs_typeI.size())-1;
 
 }
 
@@ -3377,7 +3377,7 @@ int MoleculeType::addLocalFunc_TypeI(LocalFunction *lf) {
 //value of this function
 int MoleculeType::addLocalFunc_TypeII(LocalFunction *lf) {
 	locFuncs_typeII.push_back(lf);
-	return locFuncs_typeII.size()-1;
+	return static_cast<int>(locFuncs_typeII.size())-1;
 
 }
 

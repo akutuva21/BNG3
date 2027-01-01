@@ -21,7 +21,7 @@ TEST(exhaustive_state_not_equal_truth_table){
 }
 TEST(bond_present_and_free_are_complements){
     CompiledModel m=matcherModel(); SimulationState s(m); auto a=s.molecules(MoleculeTypeId(0)).create(); auto b=s.molecules(MoleculeTypeId(1)).create(); MatchContext c;c.setMoleculeAt(0,MoleculeRef(MoleculeTypeId(0),a));
-    for(unsigned slot=0;slot<3;++slot){ MatcherProgram pp,pf;MatchInstruction ip(MATCH_BOND_PRESENT),ifr(MATCH_BOND_FREE);ip.target=ifr.target=0;ip.a=ifr.a=slot;pp.add(ip);pp.add(MatchInstruction(MATCH_END));pf.add(ifr);pf.add(MatchInstruction(MATCH_END)); EXPECT_FALSE(eval1(pp,s,c));EXPECT_TRUE(eval1(pf,s,c)); s.molecules(MoleculeTypeId(0)).setBondRef(a,slot,MoleculeRef(MoleculeTypeId(1),b)); EXPECT_TRUE(eval1(pp,s,c));EXPECT_FALSE(eval1(pf,s,c)); s.molecules(MoleculeTypeId(0)).setBondRef(a,slot,MoleculeRef()); }
+    for(std::uint16_t slot=0;slot<3;++slot){ MatcherProgram pp,pf;MatchInstruction ip(MATCH_BOND_PRESENT),ifr(MATCH_BOND_FREE);ip.target=ifr.target=0;ip.a=ifr.a=slot;pp.add(ip);pp.add(MatchInstruction(MATCH_END));pf.add(ifr);pf.add(MatchInstruction(MATCH_END)); EXPECT_FALSE(eval1(pp,s,c));EXPECT_TRUE(eval1(pf,s,c)); s.molecules(MoleculeTypeId(0)).setBondRef(a,slot,MoleculeRef(MoleculeTypeId(1),b)); EXPECT_TRUE(eval1(pp,s,c));EXPECT_FALSE(eval1(pf,s,c)); s.molecules(MoleculeTypeId(0)).setBondRef(a,slot,MoleculeRef()); }
 }
 TEST(bond_to_checks_type_and_handle_and_slot){
     CompiledModel m=matcherModel();SimulationState s(m);auto a=s.molecules(MoleculeTypeId(0)).create();auto b=s.molecules(MoleculeTypeId(1)).create();auto b2=s.molecules(MoleculeTypeId(1)).create();MatchContext c;c.setMoleculeAt(0,{MoleculeTypeId(0),a});c.setMoleculeAt(1,{MoleculeTypeId(1),b});
@@ -29,7 +29,7 @@ TEST(bond_to_checks_type_and_handle_and_slot){
 }
 TEST(missing_secondary_reactants_fail_all_secondary_predicates){
     CompiledModel m=matcherModel();SimulationState s(m);auto a=s.molecules(MoleculeTypeId(0)).create();MatchContext c;c.setMoleculeAt(0,{MoleculeTypeId(0),a});
-    const int ops[]={MATCH_TYPE_EXISTS,MATCH_STATE_MASK,MATCH_STATE_NOT_EQUAL,MATCH_BOND_PRESENT,MATCH_BOND_FREE,MATCH_BOND_TO};
+    const std::uint16_t ops[]={MATCH_TYPE_EXISTS,MATCH_STATE_MASK,MATCH_STATE_NOT_EQUAL,MATCH_BOND_PRESENT,MATCH_BOND_FREE,MATCH_BOND_TO};
     for(unsigned k=0;k<sizeof(ops)/sizeof(ops[0]);++k){MatcherProgram p;MatchInstruction i(ops[k]);i.target=1;i.mask=0;i.value=0;i.a=0;i.b=0;p.add(i);p.add(MatchInstruction(MATCH_END));EXPECT_FALSE(eval1(p,s,c));}
 }
 TEST(conjunction_short_circuits_semantically){

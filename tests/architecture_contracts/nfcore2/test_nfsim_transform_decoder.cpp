@@ -1,7 +1,7 @@
 #include "test_harness.hh"
 #include "nfsim_transform_decoder.hh"
 using namespace NFcore2;
-namespace { NFsimPublicTransformView v(int k,unsigned r,unsigned c){NFsimPublicTransformView x;x.kind=k;x.reactant=r;x.component=c;return x;} }
+namespace { NFsimPublicTransformView v(int k,std::uint16_t r,unsigned c){NFsimPublicTransformView x;x.kind=k;x.reactant=r;x.component=c;return x;} }
 TEST(TransformDecoder_StateChangePreservesFinalValue){std::vector<std::vector<NFsimPublicTransformView> > a(1);NFsimPublicTransformView x=v(NATIVE_STATE_CHANGE,0,2);x.final_state=7;a[0].push_back(x);std::vector<NativeTransformSnapshot> o=NFsimTransformDecoder::decode(a);EXPECT_EQ(o.size(),1u);EXPECT_EQ(o[0].new_value,7);}
 TEST(TransformDecoder_IncrementAndDecrementPreserved){std::vector<std::vector<NFsimPublicTransformView> > a(1);a[0].push_back(v(NATIVE_INCREMENT_STATE,0,0));a[0].push_back(v(NATIVE_DECREMENT_STATE,0,1));std::vector<NativeTransformSnapshot> o=NFsimTransformDecoder::decode(a);EXPECT_EQ(o[0].kind,NATIVE_INCREMENT_STATE);EXPECT_EQ(o[1].kind,NATIVE_DECREMENT_STATE);}
 TEST(TransformDecoder_UnbindRequestsRuntimePartnerInference){std::vector<std::vector<NFsimPublicTransformView> > a(1);a[0].push_back(v(NATIVE_UNBINDING,0,1));std::vector<NativeTransformSnapshot> o=NFsimTransformDecoder::decode(a);EXPECT_EQ(o.size(),1u);EXPECT_EQ(o[0].other_component,NATIVE_INFER_PARTNER_COMPONENT);}

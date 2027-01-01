@@ -37,7 +37,7 @@ LogClassSelector::LogClassSelector(vector <ReactionClass *> &rxns, System *sys) 
 	maxClassLimit = 1024;
 	minClassLimit = 1075;
 	Atot = 0;
-	n_reactions = rxns.size();
+	n_reactions = static_cast<int>(rxns.size());
 	reactionClassList = nullptr;
 
 	n_activeLogClasses = 0;

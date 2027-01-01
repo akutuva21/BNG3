@@ -1344,23 +1344,23 @@ TEST_CASE("native NFcore2 reader addresses an internal molecule's state change b
     const std::uint32_t internalSlot =
         edge.first_node == internalIndex ? edge.first_component : edge.second_component;
     engine.state().molecules(rootType).setBondRef(
-        rootMol, rootSlot, NFcore2::MoleculeRef(internalType, internalMol));
+        rootMol, static_cast<std::uint16_t>(rootSlot), NFcore2::MoleculeRef(internalType, internalMol));
     engine.state().molecules(internalType).setBondRef(
-        internalMol, internalSlot, NFcore2::MoleculeRef(rootType, rootMol));
+        internalMol, static_cast<std::uint16_t>(internalSlot), NFcore2::MoleculeRef(rootType, rootMol));
     if (graph.nodes[0].state >= 0)
         engine.state().molecules(rootType).setStateWord(
-            rootMol, graph.nodes[0].state_component,
+            rootMol, static_cast<std::uint16_t>(graph.nodes[0].state_component),
             static_cast<std::uint64_t>(graph.nodes[0].state));
     if (internal->state >= 0)
         engine.state().molecules(internalType).setStateWord(
-            internalMol, internal->state_component,
+            internalMol, static_cast<std::uint16_t>(internal->state_component),
             static_cast<std::uint64_t>(internal->state));
     NFcore2::MatchContext context;
     context.setMoleculeAt(0, NFcore2::MoleculeRef(rootType, rootMol));
     NFcore2::FeatureDelta delta;
     REQUIRE(engine.fire(lowered.rules[0].family, lowered.rules[0].member, context, delta));
     CHECK(engine.state().molecules(internalType).stateWord(
-              internalMol, change->component) ==
+              internalMol, static_cast<std::uint16_t>(change->component)) ==
           static_cast<std::uint64_t>(change->new_value));
 }
 
@@ -1461,12 +1461,12 @@ TEST_CASE("native NFcore2 reader addresses a binding partner's internal molecule
     const std::uint32_t internalSlot =
         edge.first_node == internalNodeIndex ? edge.first_component : edge.second_component;
     engine.state().molecules(type1).setBondRef(
-        mol1, root1Slot, NFcore2::MoleculeRef(internalType, molInternal));
+        mol1, static_cast<std::uint16_t>(root1Slot), NFcore2::MoleculeRef(internalType, molInternal));
     engine.state().molecules(internalType).setBondRef(
-        molInternal, internalSlot, NFcore2::MoleculeRef(type1, mol1));
+        molInternal, static_cast<std::uint16_t>(internalSlot), NFcore2::MoleculeRef(type1, mol1));
     if (root1->state >= 0)
         engine.state().molecules(type1).setStateWord(
-            mol1, root1->state_component,
+            mol1, static_cast<std::uint16_t>(root1->state_component),
             static_cast<std::uint64_t>(root1->state));
     NFcore2::MatchContext context;
     context.setMoleculeAt(0, NFcore2::MoleculeRef(type0, mol0));
@@ -1480,8 +1480,8 @@ TEST_CASE("native NFcore2 reader addresses a binding partner's internal molecule
         primaryInternal ? binding->component : binding->other_component;
     const std::uint32_t firstNewSlot =
         primaryInternal ? binding->other_component : binding->component;
-    CHECK(engine.state().molecules(internalType).bondRef(molInternal, internalNewSlot).valid());
-    CHECK(engine.state().molecules(type0).bondRef(mol0, firstNewSlot).valid());
+    CHECK(engine.state().molecules(internalType).bondRef(molInternal, static_cast<std::uint16_t>(internalNewSlot)).valid());
+    CHECK(engine.state().molecules(type0).bondRef(mol0, static_cast<std::uint16_t>(firstNewSlot)).valid());
 }
 
 namespace {

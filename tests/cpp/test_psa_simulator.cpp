@@ -47,7 +47,7 @@ end reaction rules
 
     std::size_t toB = 0;
     std::size_t toC = 0;
-    for (std::uint64_t seed = 1; seed <= 600; ++seed) {
+    for (unsigned int seed = 1; seed <= 600; ++seed) {
         options.seed = seed;
         const auto result = simulator.simulate(options, 0.0);
         REQUIRE_FALSE(result.concentrations.empty());
@@ -113,7 +113,7 @@ end reaction rules
     options.nSteps = 1;
 
     std::size_t consumed = 0;
-    for (std::uint64_t seed = 1; seed <= 64; ++seed) {
+    for (unsigned int seed = 1; seed <= 64; ++seed) {
         options.seed = seed;
         const auto result = simulator.simulate(options, 0.0);
         REQUIRE_FALSE(result.concentrations.empty());
@@ -142,7 +142,7 @@ TEST_CASE("PSA preserves repeated-reactant TotalRate factors by source law",
 
         constexpr std::size_t trajectories = 4096;
         std::size_t fired = 0;
-        for (std::uint64_t seed = 1; seed <= trajectories; ++seed) {
+        for (unsigned int seed = 1; seed <= trajectories; ++seed) {
             options.seed = seed;
             const auto result = simulator.simulate(options, 0.0);
             REQUIRE(result.observables.size() == 2);
@@ -266,7 +266,7 @@ end reaction rules
     options.nSteps = 1;
 
     std::size_t consumed = 0;
-    for (std::uint64_t seed = 1; seed <= 64; ++seed) {
+    for (unsigned int seed = 1; seed <= 64; ++seed) {
         options.seed = seed;
         const auto result = simulator.simulate(options, 0.0);
         REQUIRE_FALSE(result.concentrations.empty());
@@ -315,7 +315,7 @@ end reaction rules
 
     constexpr std::size_t trajectories = 1024;
     double total = 0.0;
-    for (std::uint64_t seed = 1; seed <= trajectories; ++seed) {
+    for (unsigned int seed = 1; seed <= trajectories; ++seed) {
         options.seed = seed;
         const auto result = simulator.simulate(options, 0.0);
         REQUIRE(result.observables.size() == 2);
@@ -363,7 +363,7 @@ end reaction rules
 
     constexpr std::size_t trajectories = 40;
     double total = 0.0;
-    for (std::uint64_t seed = 1; seed <= trajectories; ++seed) {
+    for (unsigned int seed = 1; seed <= trajectories; ++seed) {
         options.seed = seed;
         const auto result = simulator.simulate(options, 100.0, false);
         REQUIRE(result.observables.size() == 3);

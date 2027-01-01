@@ -3,7 +3,8 @@
 #include <cstdio>
 
 void test() {
-  unsigned long init[4] = {0x123, 0x234, 0x345, 0x456}, length = 4;
+  unsigned long init[4] = {0x123, 0x234, 0x345, 0x456};
+  int length = 4;
   MTRand_int32 irand(init, length); // 32-bit int generator
 // this is an example of initializing by an array
 // you may use MTRand(seed) with any 32bit integer
