@@ -880,3 +880,72 @@ Each finite case opened one A → B model with N parameters named `rate0000` onw
 - `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
 - Byte-for-byte SHA-256 output parity verified (**26/26 exact matches**, excluding `bng3_commit` and `session_handle`) against baseline `c2a9890e` across `bng3_finite`, `bng3_nf`, and `bng3_interchange` workloads (including `firing_log` binary buffers and 512-parameter `session_update`).
 - Native Release `cmake --build build-native && ctest --test-dir build-native -j8 --output-on-failure`: **1,055/1,055 tests passed (0 failures)**.
+
+---
+
+## 2027-01-01 — Daily WASM Optimization Pass (`perf/daily-wasm-2027-01-01`)
+
+- **Base**: `origin/perf/daily-wasm-2026-12-31` (`a05b9c99`, PR #73)
+- **Toolchain**: `emcc 6.0.10-git`, `node v26.10.0`, `Ninja`, `Release` + `-Oz -flto -fwasm-exceptions` (`-DBNG3_WASM_ENABLE_CLOSURE=OFF` locally because Closure Compiler requires a JVM/native binary; `.wasm` comparisons are unaffected).
+
+### Profiling Findings
+1. **`std::ostringstream` Formatting & O(R × N_rules) Scans in `NetWriter` and `BnglWriter`**: V8 `--cpu-prof` on `--profiling-funcs` builds showed `NetWriter::write(std::ostream&, ...)` accounting for **63.5%** of `session_export_text(net)` (with `std::basic_ostream::__put_character_sequence`, `operator<<(double)`, `std::__pad_and_output` consuming ~25%, and `bng::compile::isTotalRateReaction` consuming **2.8% self**), and `BnglWriter::write` spending **~87% of its own time** (`19.0%` out of `21.8%` total) in `std::basic_ostream` calls across 15 separate `std::ostringstream` instances.
+   - `NetWriter::write` called `isAbsoluteFluxReaction` and `isTotalRateReaction` (each linearly scanning `model.getReactionRules()`) up to three times per reaction, copied `occupiedParameterNames` into `occupiedFuncNames` and scanned all reactions for dynamic compartment conversions even when no dynamic compartments existed, computed `canonicalLabel()` + scanned all seed species in `formatSpeciesAmount` even for zero-amount generated species, and cloned/partially-evaluated simple `Identifier`/`Number` rate expressions twice per reaction when no model functions existed.
+   - `BnglWriter::writeSeedSpecies` evaluated `evalSeedAmount(seed.getAmount())` for every seed species even when `network == nullptr && !opts.evaluateExpressions` (where the evaluated value was discarded).
+2. **`std::ostringstream` & Per-Reaction `std::map` Churn in Interchange Writers**: `SbmlWriter.cpp` (16 `std::ostringstream`s, including per-AST-node `std::ostringstream` in `exprToMathML` and two `std::map<size_t, size_t>` per reaction), `SbmlMultiWriter.cpp` (9 `std::ostringstream`s), `XppOdeWriter.cpp` (6 `std::ostringstream`s + per-reaction `std::map<size_t, double>` + O(R × N_rules) modifier scans), `SedmlWriter.cpp`, and `OmexManifestWriter.cpp` all incurred heavy libc++ stream/locale and RB-tree heap churn during `bngl_to_export`.
+3. **Host ABI Export JSON Reallocations & NFsim Observable Double-Buffering**: `handleBnglToExport` and `handleSbmlToBngl` in `cpp/host/host_interchange.cpp` reserved only `text.size() + 512` bytes before JSON-escaping quote/newline-heavy XML/BNGL payloads (triggering mid-escape buffer reallocations); `handleNfRun` in `cpp/host/host_nf.cpp` allocated `nObs` separate `std::vector<double>` columns (`obsSeries`) and then copied all samples into a second flat `obsCols` vector, and allocated two `std::function` objects in `registerClockBreakpoints`.
+
+### Optimizations Implemented
+1. **`perf(wasm,io): zero-ostringstream NetWriter and BnglWriter with O(1) rule-flag lookups`** (`cpp/io/NetWriter.cpp`, `cpp/io/BnglWriter.cpp`)
+   - Switched `NetWriter::writeToString` to a direct pre-reserved `std::string` writer (`NetTextWriter` using `std::to_chars` and `std::snprintf("%.17g")`) with `NetWriter::write(std::ostream&, ...)` writing the resulting buffer once, and replaced `std::ostringstream` in `formatFactor`, `formatSpeciesAmount`, and `formatNetExpression`.
+   - Precomputed `anyModelAbsoluteFluxRule`/`anyModelTotalRateRule` booleans once per export, guarded the `dynamicCompRateFunctions` pass with `hasAnyDynamicCompartment`, short-circuited `formatSpeciesAmount` for zero-amount generated species, and avoided redundant `partialEvaluate` / `directModelFunctionName` scans when `model.getFunctions().empty()`.
+   - Eliminated all 15 `std::ostringstream` instances in `BnglWriter.cpp` (`BnglTextWriter` + pre-reserved string output in `formatSource`), skipped unused `evalSeedAmount` evaluations when `!liveAmount && !evaluateExpressions`, and removed per-modifier string allocation in `isMatchOnceModifier`.
+2. **`perf(wasm,io): eliminate std::ostringstream and per-reaction map churn across SBML, XPP, SED-ML, and OMEX writers`** (`cpp/io/SbmlWriter.cpp`, `cpp/io/SbmlMultiWriter.cpp`, `cpp/io/XppOdeWriter.cpp`, `cpp/io/SedmlWriter.cpp`, `cpp/io/OmexManifestWriter.cpp`)
+   - Replaced all `std::ostringstream` instances with direct pre-reserved string writers (`SbmlTextWriter`, `SbmlMultiTextWriter`, direct `std::string` appends with `std::to_chars` / `std::snprintf`), cached `species.getSpeciesGraph().toString()` in `SbmlWriter::writeSpecies`, replaced per-reaction stoichiometry `std::map`s with flat small vectors in `SbmlWriter` and `XppOdeWriter`, and precomputed rule modifier flags in `XppOdeWriter`.
+3. **`perf(wasm,host): zero-copy NFsim observable packing and pre-reserved export JSON buffers`** (`cpp/host/host_nf.cpp`, `cpp/host/host_interchange.cpp`)
+   - Recorded NFsim observable trajectories directly into a single flat column-major `std::vector<double>` (`obsCols`, with in-place compaction on `maxEvents` truncation), eliminating `nObs` per-observable vectors and post-run copy, and replaced the two `std::function` lambdas in `registerClockBreakpoints` with plain helper functions.
+   - Pre-reserved `JsonWriter` headroom (`text.size() + (text.size() >> 2) + 512`, plus full archive entry sum for `omex`) in `handleSbmlToBngl` and `handleBnglToExport`.
+
+### Rejected / Deferred Experiments
+- **Two-pass pointer-write `appendJsonEscaped` for strings >= 128 B (`cpp/host/host_json.hpp`, `cpp/io/JsonUtils.hpp`)**: Rejected — scanning the string twice and copying byte-by-byte was slower than single-pass span `memcpy` (`+2.75%`, `3/11` wins on `bngl_to_export(sbml)`) and added `+0.75–1.0 KB` per `.wasm` module; reverted.
+- **Atomizer `_rate_for_reaction` vector sets + fused `has_arrays_constructs` scan (`cpp/atomizer/writer_math.cpp`, `cpp/atomizer/arrays.cpp`)**: Deferred — measured only `-1.99%` to `-2.46%` (`6/11` pair wins, below the 5% threshold) while adding `+1.5 KB` to `bng3_interchange.wasm`; reverted to keep the PR focused on verified >5% wins.
+
+### Measured Results (Baseline `a05b9c99` vs. Candidate `perf/daily-wasm-2027-01-01`)
+
+#### Binary & JS Glue Sizes (raw / gzip -9 / brotli -q 11)
+| Module | Artifact | Baseline Raw | Candidate Raw | Delta Raw | Baseline Gzip-9 | Candidate Gzip-9 | Delta Gzip-9 | Baseline Brotli-11 | Candidate Brotli-11 | Delta Brotli-11 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bng3_finite` | `.wasm` | 2,418,888 B | 2,419,165 B | +0.01% (+277 B) | 918,621 B | 918,954 B | +0.04% (+333 B) | 692,252 B | 692,054 B | **-0.03%** (-198 B) |
+| `bng3_finite` | `.mjs` | 14,661 B | 14,661 B | 0.00% | 5,049 B | 5,049 B | 0.00% | 4,618 B | 4,618 B | 0.00% |
+| `bng3_nf` | `.wasm` | 1,981,223 B | 1,980,949 B | **-0.01%** (-274 B) | 760,981 B | 760,638 B | **-0.05%** (-343 B) | 571,378 B | 571,131 B | **-0.04%** (-247 B) |
+| `bng3_nf` | `.mjs` | 14,347 B | 14,347 B | 0.00% | 4,967 B | 4,967 B | 0.00% | 4,530 B | 4,530 B | 0.00% |
+| `bng3_interchange` | `.wasm` | 4,775,193 B | 4,780,281 B | +0.11% (+5,088 B) | 1,830,560 B | 1,832,634 B | +0.11% (+2,074 B) | 1,358,847 B | 1,359,563 B | +0.05% (+716 B) |
+| `bng3_interchange` | `.mjs` | 14,342 B | 14,342 B | 0.00% | 4,978 B | 4,978 B | 0.00% | 4,526 B | 4,526 B | 0.00% |
+| **Total WASM** | **3 `.wasm`** | **9,175,304 B** | **9,180,395 B** | **+0.06%** (+5,091 B) | **3,510,162 B** | **3,512,226 B** | **+0.06%** (+2,064 B) | **2,622,477 B** | **2,622,748 B** | **+0.01%** (+271 B) |
+
+#### Interleaved Node.js Cold-Init Timings (11 alternating fresh-process pairs, median)
+| Module | Cold Init (import + init + open/close) | Delta | Pair Wins |
+| --- | ---: | ---: | ---: |
+| `bng3_finite` | 5.013 ms → 4.896 ms | -2.33% (noise) | 6/11 |
+| `bng3_nf` | 4.221 ms → 4.281 ms | +1.44% (noise) | 6/11 |
+| `bng3_interchange` | 7.778 ms → 7.659 ms | -1.54% (noise) | 5/11 |
+
+#### Interleaved Node.js Steady-State Host ABI Timings (11 alternating pairs, TurboFan-warmed, median)
+| Workload | Baseline | Candidate | Delta | Pair Wins |
+| --- | ---: | ---: | ---: | ---: |
+| `bng3_finite` `session_export_text(net, 30-rule)` × 40 | 9.979 ms | 6.883 ms | **-31.02%** | 11/11 |
+| `bng3_finite` `session_export_text(bngl, 30-rule)` × 80 | 2.413 ms | 1.782 ms | **-26.16%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(sbml_multi, 30-rule)` × 15 | 24.767 ms | 22.257 ms | **-10.13%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(sbml, 30-rule)` × 15 | 29.505 ms | 26.877 ms | **-8.91%** | 11/11 |
+| `bng3_interchange` `bngl_to_export(net, 30-rule)` × 15 | 25.497 ms | 24.577 ms | **-3.61%** | 9/11 |
+| `bng3_interchange` `bngl_to_export(bngl_formatted, 30-rule)` × 15 | 13.833 ms | 13.371 ms | -3.34% | 6/11 |
+| `bng3_interchange` `bngl_to_export(sedml, 30-rule)` × 15 | 12.685 ms | 12.270 ms | -3.27% | 6/11 |
+| `bng3_interchange` `bngl_to_export(ode, 30-rule)` × 15 | 20.868 ms | 20.382 ms | **-2.33%** | 8/11 |
+| `bng3_interchange` `bngl_to_export(bngl, 30-rule)` × 15 | 13.333 ms | 13.056 ms | -2.08% | 7/11 |
+| `bng3_interchange` `bngl_to_export(omex, 30-rule)` × 15 | 13.057 ms | 12.937 ms | -0.92% | 6/11 |
+| untouched controls (`hello` -1.24%, `sbml_to_bngl` -0.52%, `analyze(crnt)` +0.63%, `nf_run(200 steps)` +1.66% 4/11) | — | — | within noise | — |
+
+### Verification
+- `scripts/wasm/build_hosted_modules.sh` + `scripts/wasm/smoke_node_v1.mjs`: **ALL CHECKS PASSED** across `bng3_finite`, `bng3_nf`, `bng3_interchange`, and `bng3-wasm-manifest.json`.
+- Byte-for-byte SHA-256 output parity verified (**33/33 exact matches**, excluding `bng3_commit` and `session_handle`) against baseline `a05b9c99` across `bng3_finite`, `bng3_nf` (including `max_events` truncation), and `bng3_interchange` workloads.
+- Native Release `cmake --build build-native && ctest --test-dir build-native -j8 --output-on-failure`: **1,055/1,055 tests passed (0 failures)**.
