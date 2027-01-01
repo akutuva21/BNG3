@@ -3,15 +3,17 @@
 #include "EnergyExportGuard.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <functional>
-#include <iomanip>
 #include <limits>
 #include <numeric>
-#include <sstream>
-#include <cctype>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 #include "compile/CompiledModel.hpp"
@@ -33,6 +35,64 @@ namespace bng::io {
 namespace {
 using MultiPattern = bng::compile::Pattern;
 using BondKind = bng::compile::BondConstraintKind;
+
+class SbmlMultiTextWriter {
+public:
+    explicit SbmlMultiTextWriter(std::size_t reserveBytes = 256) {
+        buf_.reserve(reserveBytes);
+    }
+
+    SbmlMultiTextWriter& operator<<(const char* s) {
+        if (s) buf_.append(s);
+        return *this;
+    }
+
+    SbmlMultiTextWriter& operator<<(std::string_view s) {
+        buf_.append(s.data(), s.size());
+        return *this;
+    }
+
+    SbmlMultiTextWriter& operator<<(const std::string& s) {
+        buf_.append(s);
+        return *this;
+    }
+
+    SbmlMultiTextWriter& operator<<(char c) {
+        buf_.push_back(c);
+        return *this;
+    }
+
+    SbmlMultiTextWriter& operator<<(double v) {
+        char tmp[64];
+        const int n = std::snprintf(tmp, sizeof(tmp), "%.17g", v);
+        if (n > 0 && static_cast<std::size_t>(n) < sizeof(tmp)) {
+            buf_.append(tmp, static_cast<std::size_t>(n));
+        } else {
+            buf_.push_back('0');
+        }
+        return *this;
+    }
+
+    template <typename IntT,
+              std::enable_if_t<std::is_integral_v<IntT> && !std::is_same_v<IntT, bool> &&
+                                   !std::is_same_v<IntT, char>,
+                               int> = 0>
+    SbmlMultiTextWriter& operator<<(IntT v) {
+        char tmp[32];
+        auto [ptr, ec] = std::to_chars(tmp, tmp + sizeof(tmp), v);
+        if (ec == std::errc{}) {
+            buf_.append(tmp, static_cast<std::size_t>(ptr - tmp));
+        }
+        return *this;
+    }
+
+    bool empty() const noexcept { return buf_.empty(); }
+    const std::string& view() const noexcept { return buf_; }
+    std::string&& str() noexcept { return std::move(buf_); }
+
+private:
+    std::string buf_;
+};
 
 const bng::ast::MoleculeType& multiMoleculeType(
     const bng::ast::Model& model, const std::string& name) {
@@ -551,7 +611,7 @@ MultiObservableSpecies multiObservableSpecies(const bng::ast::Model& model,
     auto formatSingleMolPattern = [](const MultiPattern& pat,
                                      const std::map<std::string, std::pair<std::string, std::size_t>>& groupCounts) -> std::string {
         const auto& mol = pat.molecules().front();
-        std::ostringstream oss;
+        SbmlMultiTextWriter oss(64);
         if (!pat.compartment().empty()) {
             oss << "@" << pat.compartment() << ":";
         }
@@ -1513,7 +1573,8 @@ std::string SbmlMultiWriter::write(const ast::Model& model, const Options& optio
     ctx.symbols = computeMultiSymbolIds(model, ctx);
     ctx.extraGlobals = computeParameterizedFunctionExtraGlobals(model);
     SbmlWriter::ScopedSbmlTarget scopedTarget(options.level, options.version);
-    std::ostringstream sbml;
+    SbmlMultiTextWriter sbml(
+        ctx.uniquePatterns.size() * 256 + model.getReactionRules().size() * 512 + 1024);
 
     // SBML L3V1 header with Multi package namespace
     sbml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
@@ -1642,8 +1703,7 @@ std::string SbmlMultiWriter::write(const ast::Model& model, const Options& optio
 std::string SbmlMultiWriter::writeCompartments(
     const ast::Model& model, const compile::CompiledModel& compiled,
     const ExportContext& ctx) {
-    std::ostringstream sbml;
-    sbml << std::setprecision(17);
+    SbmlMultiTextWriter sbml(model.getCompartments().size() * 160 + 256);
     const auto& symbols = ctx.symbols;
     const auto compartmentId = [&](const std::string& name) -> std::string {
         if (const auto it = symbols.compartments.find(name);
@@ -1707,11 +1767,10 @@ std::string SbmlMultiWriter::writeCompartments(
 
 std::string SbmlMultiWriter::writeSpeciesTypes(
     const ast::Model& model, const ExportContext& ctx) {
-    std::ostringstream sbml;
-
     if (model.getMoleculeTypes().empty()) {
         return {};
     }
+    SbmlMultiTextWriter sbml(model.getMoleculeTypes().size() * 256 + ctx.uniquePatterns.size() * 256 + 256);
 
     // Multi distinguishes a bindingSiteSpeciesType from a state-bearing
     // speciesFeatureType.  Build stable binding-site type ids first so every
@@ -2007,8 +2066,8 @@ std::string SbmlMultiWriter::writeParameters(
         return {};
     }
     const auto& symbols = ctx.symbols;
-    std::ostringstream sbml;
-    sbml << std::setprecision(17) << "    <listOfParameters>\n";
+    SbmlMultiTextWriter sbml((model.getParameters().all().size() + model.getObservables().size()) * 128 + 128);
+    sbml << "    <listOfParameters>\n";
 
     for (const auto& param : model.getParameters().all()) {
         const auto idIt = symbols.parameters.find(param.getName());
@@ -2055,8 +2114,8 @@ std::string SbmlMultiWriter::writeSeedSpecies(
     const ast::Model& model, const compile::CompiledModel& compiled,
     const ExportContext& ctx) {
     if (model.getSeedSpecies().empty() && model.getReactionRules().empty()) return {};
-    std::ostringstream sbml;
-    sbml << std::setprecision(17) << "    <listOfSpecies>\n";
+    SbmlMultiTextWriter sbml(ctx.uniquePatterns.size() * 256 + 128);
+    sbml << "    <listOfSpecies>\n";
     const auto& symbols = ctx.symbols;
     const auto compartmentId = [&](const std::string& name) -> std::string {
         if (name.empty()) return "default";
@@ -2104,7 +2163,7 @@ std::string SbmlMultiWriter::writeSeedSpecies(
              << (sbml_units::enabled(compiled) ? sbml_units::speciesAttribute(compiled, "item") : std::string{})
              << ">\n";
         std::vector<std::string> features;
-        std::ostringstream outward;
+        SbmlMultiTextWriter outward(128);
         for (std::size_t m = 0; m < pattern.moleculeCount(); ++m) {
             const auto& molecule = pattern.molecules()[m];
             const auto& declaration = ctx.patterns.moleculeType(molecule.moleculeType);
@@ -2198,8 +2257,8 @@ std::string SbmlMultiWriter::writeSeedSpecies(
                 }
             }
         }
-        if (!outward.str().empty()) {
-            sbml << "        <multi:listOfOutwardBindingSites>\n" << outward.str()
+        if (!outward.empty()) {
+            sbml << "        <multi:listOfOutwardBindingSites>\n" << outward.view()
                  << "        </multi:listOfOutwardBindingSites>\n";
         }
         if (!features.empty()) {
@@ -2253,8 +2312,7 @@ std::string SbmlMultiWriter::writeObservableRules(
         return makeValidSBMLId(name);
     };
     const auto& extraGlobals = ctx.extraGlobals;
-    std::ostringstream sbml;
-    sbml << std::setprecision(17);
+    SbmlMultiTextWriter sbml(model.getObservables().size() * 256 + 256);
     sbml << "    <listOfRules>\n";
     for (const auto& comp : model.getCompartments()) {
         if (!NetWriter::isDynamicCompartment(comp, model) ||
@@ -2355,7 +2413,7 @@ std::string SbmlMultiWriter::writeObservableRules(
 std::string SbmlMultiWriter::writeReactionRules(
     const ast::Model& model, const ExportContext& ctx) {
     if (model.getReactionRules().empty()) return {};
-    std::ostringstream sbml;
+    SbmlMultiTextWriter sbml(model.getReactionRules().size() * 512 + 256);
     const auto& symbols = ctx.symbols;
     const auto& extraGlobals = ctx.extraGlobals;
     std::unordered_map<std::string, std::size_t> paramIndex;
@@ -2469,11 +2527,11 @@ std::string SbmlMultiWriter::writeReactionRules(
             const auto emitVolumeDivisor = [&](int divExp) {
                 if (npq != 1.0) {
                     if (divExp == 1) {
-                        sbml << "              <apply><times/><cn> " << std::setprecision(17)
+                        sbml << "              <apply><times/><cn> "
                              << npq << " </cn><ci>" << volumeId << "</ci></apply>\n";
                     } else {
                         sbml << "              <apply><power/><apply><times/><cn> "
-                             << std::setprecision(17) << npq << " </cn><ci>" << volumeId
+                             << npq << " </cn><ci>" << volumeId
                              << "</ci></apply><cn>" << divExp << "</cn></apply>\n";
                     }
                 } else if (divExp == 1) {
@@ -2505,7 +2563,7 @@ std::string SbmlMultiWriter::writeReactionRules(
                     sbml << "            <apply><times/>\n";
                 }
                 if (hasPerm) {
-                    sbml << "              <cn> " << std::setprecision(17)
+                    sbml << "              <cn> "
                          << permutationFactor << " </cn>\n";
                 }
                 if (multiplyVolume) {
@@ -2533,7 +2591,7 @@ std::string SbmlMultiWriter::writeReactionRules(
                     sbml << "            <apply><times/>\n";
                 }
                 if (permutationFactor != 1.0) {
-                    sbml << "              <cn> " << std::setprecision(17)
+                    sbml << "              <cn> "
                          << permutationFactor << " </cn>\n";
                 }
                 if (multiplyVolume) {

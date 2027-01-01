@@ -2,11 +2,10 @@
 
 #include "EnergyExportGuard.hpp"
 
-#include <sstream>
-#include <iomanip>
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +15,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <unordered_set>
 
 #include "parser/ParseBngl.hpp"
@@ -86,20 +86,73 @@ bool tryParseFullDouble(const std::string& s, double& out) {
     return true;
 }
 
+class SbmlTextWriter {
+public:
+    explicit SbmlTextWriter(std::size_t reserveBytes = 256) {
+        buf_.reserve(reserveBytes);
+    }
+
+    SbmlTextWriter& operator<<(const char* s) {
+        if (s) buf_.append(s);
+        return *this;
+    }
+
+    SbmlTextWriter& operator<<(std::string_view s) {
+        buf_.append(s.data(), s.size());
+        return *this;
+    }
+
+    SbmlTextWriter& operator<<(const std::string& s) {
+        buf_.append(s);
+        return *this;
+    }
+
+    SbmlTextWriter& operator<<(char c) {
+        buf_.push_back(c);
+        return *this;
+    }
+
+    SbmlTextWriter& operator<<(double v) {
+        char tmp[64];
+        const int n = std::snprintf(tmp, sizeof(tmp), "%.17g", v);
+        if (n > 0 && static_cast<std::size_t>(n) < sizeof(tmp)) {
+            buf_.append(tmp, static_cast<std::size_t>(n));
+        } else {
+            buf_.push_back('0');
+        }
+        return *this;
+    }
+
+    template <typename IntT,
+              std::enable_if_t<std::is_integral_v<IntT> && !std::is_same_v<IntT, bool> &&
+                                   !std::is_same_v<IntT, char>,
+                               int> = 0>
+    SbmlTextWriter& operator<<(IntT v) {
+        char tmp[32];
+        auto [ptr, ec] = std::to_chars(tmp, tmp + sizeof(tmp), v);
+        if (ec == std::errc{}) {
+            buf_.append(tmp, static_cast<std::size_t>(ptr - tmp));
+        }
+        return *this;
+    }
+
+    std::string&& str() noexcept { return std::move(buf_); }
+
+private:
+    std::string buf_;
+};
+
 std::string formatXmlDouble(double value) {
     if (std::isnan(value)) return "NaN";
     if (std::isinf(value)) return value > 0 ? "INF" : "-INF";
     char buf[64];
     const int n = std::snprintf(buf, sizeof(buf), "%.17g", value);
-    if (n > 0 && static_cast<std::size_t>(n) < sizeof(buf)) {
-        return std::string(buf, static_cast<std::size_t>(n));
-    }
-    std::ostringstream out;
-    out << std::setprecision(17) << value;
-    return out.str();
+    return (n > 0 && static_cast<std::size_t>(n) < sizeof(buf))
+        ? std::string(buf, static_cast<std::size_t>(n))
+        : std::string("0");
 }
 
-void emitMathMLNumber(std::ostream& out, double value, const std::string& ind) {
+void emitMathMLNumber(SbmlTextWriter& out, double value, const std::string& ind) {
     if (std::isnan(value)) {
         out << ind << "<notanumber/>\n";
         return;
@@ -115,7 +168,7 @@ void emitMathMLNumber(std::ostream& out, double value, const std::string& ind) {
         }
         return;
     }
-    out << ind << "<cn> " << std::setprecision(17) << value << " </cn>\n";
+    out << ind << "<cn> " << value << " </cn>\n";
 }
 
 std::string base64Encode(const std::string& input) {
@@ -987,11 +1040,9 @@ std::string SbmlWriter::write(const ast::Model& model, const engine::GeneratedNe
         throw std::invalid_argument(
             "SBML distributions require a Level 3 document");
     }
-    std::ostringstream sbml;
-    // Preserve enough precision for a numerical round trip. The default
-    // stream precision (six digits) changes compartment conversion factors
-    // such as 1/0.3 and is visible in small-concentration trajectories.
-    sbml << std::setprecision(17);
+    SbmlTextWriter sbml(
+        (network ? (network->species.size() * 192 + network->reactions.size() * 512) : 1024) +
+        model.getParameters().all().size() * 96 + 1024);
 
     // Compute observable groups (needs network for species matching)
     const auto algebraicResidualFunctions =
@@ -1104,7 +1155,7 @@ SbmlWriter::ScopedSbmlTarget::~ScopedSbmlTarget() {
 }
 
 std::string SbmlWriter::writeSourceMetadata(const std::string& payload) {
-    std::ostringstream sbml;
+    SbmlTextWriter sbml(payload.size() * 2 + 256);
     sbml << "    <annotation>\n"
          << "      <bng:sourceMetadata xmlns:bng=\"https://bionetgen.org/sbml\" "
             "encoding=\"base64\" schemaVersion=\"1\">\n"
@@ -1117,8 +1168,7 @@ std::string SbmlWriter::writeSourceMetadata(const std::string& payload) {
 std::string SbmlWriter::writeCompartments(
     const ast::Model& model, const engine::GeneratedNetwork* network,
     const SymbolIds& symbolIds, const compile::CompiledModel& compiled, int level) {
-    std::ostringstream sbml;
-    sbml << std::setprecision(17);
+    SbmlTextWriter sbml(model.getCompartments().size() * 160 + 256);
 
     const auto compartmentId = [&](const std::string& name) -> std::string {
         if (const auto it = symbolIds.compartments.find(name);
@@ -1190,8 +1240,7 @@ std::string SbmlWriter::writeParameters(
     const compile::CompiledModel& compiled,
     const std::unordered_set<std::string>& algebraicResidualFunctions,
     bool exportActionPhaseEvents) {
-    std::ostringstream sbml;
-    sbml << std::setprecision(17);
+    SbmlTextWriter sbml((model.getParameters().all().size() + groups.size()) * 128 + 256);
     bool hasParameters = !groups.empty();
     if (!hasParameters) {
         for (const auto& param : model.getParameters().all()) {
@@ -1295,10 +1344,9 @@ std::string SbmlWriter::writeParameters(
 std::string SbmlWriter::writeSpecies(
     const ast::Model& model, const engine::GeneratedNetwork* network,
     const SymbolIds& symbolIds, const compile::CompiledModel& compiled, int level) {
-    std::ostringstream sbml;
-    sbml << std::setprecision(17);
     const std::size_t speciesCount = network ? network->species.size() : model.getSeedSpecies().size();
     if (speciesCount == 0) return {};
+    SbmlTextWriter sbml(speciesCount * 192 + 128);
 
     const auto compartmentId = [&](const std::string& name) -> std::string {
         if (name.empty()) return "default";
@@ -1314,20 +1362,20 @@ std::string SbmlWriter::writeSpecies(
     if (network) {
         for (std::size_t i = 0; i < network->species.size(); ++i) {
             const auto& species = network->species.get(i);
-            std::string speciesId = "S" + std::to_string(i + 1);
             std::string compId = compartmentId(species.getCompartment());
+            const std::string spStr = species.getSpeciesGraph().toString();
 
             double concVal = 0.0;
             bool emitAsConc = false;
             if (!sbml_units::enabled(compiled) &&
                 i < model.getSeedSpecies().size() &&
-                model.getSeedSpecies()[i].getPattern() == species.getSpeciesGraph().toString()) {
+                model.getSeedSpecies()[i].getPattern() == spStr) {
                 emitAsConc = tryDescaleSeedConcentration(
                     model, model.getSeedSpecies()[i], species.getAmount(), concVal);
             }
 
-            sbml << "      <species id=\"" << speciesId
-                 << "\" name=\"" << escapeXml(species.getSpeciesGraph().toString())
+            sbml << "      <species id=\"S" << (i + 1)
+                 << "\" name=\"" << escapeXml(spStr)
                  << "\" compartment=\"" << compId << "\"";
             if (emitAsConc) {
                 sbml << " initialConcentration=\"" << formatXmlDouble(concVal)
@@ -1406,8 +1454,7 @@ std::string SbmlWriter::writeAssignmentRules(
     const engine::GeneratedNetwork* network,
     const std::vector<std::pair<std::string, std::string>>& algebraicRules,
     const std::unordered_set<std::string>& algebraicResidualFunctions) {
-    std::ostringstream sbml;
-    sbml << std::setprecision(17);
+    SbmlTextWriter sbml(groups.size() * 256 + 256);
 
     const auto compartmentId = [&](const std::string& name) -> std::string {
         if (const auto it = symbolIds.compartments.find(name);
@@ -1722,8 +1769,7 @@ std::string SbmlWriter::writeEvents(
         }
     };
 
-    std::ostringstream sbml;
-    sbml << std::setprecision(17);
+    SbmlTextWriter sbml(exportedEvents.size() * 256 + 128);
     sbml << "    <listOfEvents>\n";
     for (const auto* eventPtr : exportedEvents) {
         const auto& event = *eventPtr;
@@ -1936,14 +1982,13 @@ std::string SbmlWriter::writeReactions(
     const engine::ObservableProjection& projection,
     int level,
     double startTime) {
-    std::ostringstream sbml;
-    sbml << std::setprecision(17);
     const auto& reactions = network.reactions.all();
     if (std::all_of(reactions.begin(), reactions.end(), [&](const auto& rxn) {
             return exportedRateRule(model, rxn).has_value();
         })) {
         return {};
     }
+    SbmlTextWriter sbml(reactions.size() * 512 + 128);
     sbml << "    <listOfReactions>\n";
 
     const auto derivedRateParams = NetWriter::buildDerivedRateParams(
@@ -1997,9 +2042,22 @@ std::string SbmlWriter::writeReactions(
         // Reactants
         if (hasReactants) {
             sbml << "        <listOfReactants>\n";
-            std::map<std::size_t, std::size_t> reactantStoichiometry;
+            std::vector<std::pair<std::size_t, std::size_t>> reactantStoichiometry;
+            reactantStoichiometry.reserve(rxn.getReactants().size());
             for (const auto idx : rxn.getReactants()) {
-                ++reactantStoichiometry[idx];
+                bool found = false;
+                for (auto& entry : reactantStoichiometry) {
+                    if (entry.first == idx) {
+                        ++entry.second;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) reactantStoichiometry.emplace_back(idx, 1);
+            }
+            if (reactantStoichiometry.size() > 1) {
+                std::sort(reactantStoichiometry.begin(), reactantStoichiometry.end(),
+                          [](const auto& a, const auto& b) { return a.first < b.first; });
             }
             for (const auto& [idx, stoich] : reactantStoichiometry) {
                 sbml << "          <speciesReference species=\"S" << (idx + 1) << "\"";
@@ -2017,9 +2075,22 @@ std::string SbmlWriter::writeReactions(
         // Products
         if (hasProducts) {
             sbml << "        <listOfProducts>\n";
-            std::map<std::size_t, std::size_t> productStoichiometry;
+            std::vector<std::pair<std::size_t, std::size_t>> productStoichiometry;
+            productStoichiometry.reserve(rxn.getProducts().size());
             for (const auto idx : rxn.getProducts()) {
-                ++productStoichiometry[idx];
+                bool found = false;
+                for (auto& entry : productStoichiometry) {
+                    if (entry.first == idx) {
+                        ++entry.second;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) productStoichiometry.emplace_back(idx, 1);
+            }
+            if (productStoichiometry.size() > 1) {
+                std::sort(productStoichiometry.begin(), productStoichiometry.end(),
+                          [](const auto& a, const auto& b) { return a.first < b.first; });
             }
             for (const auto& [idx, stoich] : productStoichiometry) {
                 sbml << "          <speciesReference species=\"S" << (idx + 1) << "\"";
@@ -2187,7 +2258,7 @@ std::string SbmlWriter::exprToMathML(
                bool expectBoolean) -> std::string {
         const bool nodeIsBoolean = isBooleanExpr(node);
         if (expectBoolean && !nodeIsBoolean) {
-            std::ostringstream wrapped;
+            SbmlTextWriter wrapped(128);
             wrapped << ind << "<apply>\n"
                     << ind << "  <neq/>\n"
                     << emit(node, ind + "  ", false)
@@ -2196,7 +2267,7 @@ std::string SbmlWriter::exprToMathML(
             return wrapped.str();
         }
         if (!expectBoolean && nodeIsBoolean) {
-            std::ostringstream wrapped;
+            SbmlTextWriter wrapped(160);
             wrapped << ind << "<piecewise>\n"
                     << ind << "  <piece>\n"
                     << ind << "    <cn> 1 </cn>\n"
@@ -2209,7 +2280,7 @@ std::string SbmlWriter::exprToMathML(
             return wrapped.str();
         }
 
-        std::ostringstream out;
+        SbmlTextWriter out(128);
         switch (node.kind()) {
         case ast::ExpressionKind::Number:
             emitMathMLNumber(out, node.numberValue(), ind);
@@ -2550,7 +2621,7 @@ std::string SbmlWriter::exprToMathML(
                                 if (first == last) {
                                     return emit(args[first], levelIndent, false);
                                 }
-                                std::ostringstream nested;
+                                SbmlTextWriter nested(256);
                                 nested << levelIndent << "<piecewise>\n";
                                 nested << levelIndent << "  <piece>\n";
                                 nested << emitExtremum(first, last - 1, levelIndent + "    ");
@@ -2796,8 +2867,8 @@ std::string SbmlWriter::exprToMathML(
             }
 
             auto emitNumber = [&](double value, const std::string& numberIndent) {
-                std::ostringstream number;
-                number << numberIndent << "<cn> " << std::setprecision(17)
+                SbmlTextWriter number(64);
+                number << numberIndent << "<cn> "
                        << value << " </cn>\n";
                 return number.str();
             };
@@ -2808,7 +2879,7 @@ std::string SbmlWriter::exprToMathML(
             }
 
             auto emitCondition = [&](double upper, const std::string& conditionIndent) {
-                std::ostringstream condition;
+                SbmlTextWriter condition(160);
                 condition << conditionIndent << "<apply>\n"
                           << conditionIndent << "  <lt/>\n"
                           << emit(counter, conditionIndent + "  ", false)
@@ -2886,8 +2957,7 @@ std::string SbmlWriter::rateLawToMathML(
     if (outConsumedReactants != nullptr) {
         *outConsumedReactants = false;
     }
-    std::ostringstream out;
-    out << std::setprecision(17);
+    SbmlTextWriter out(256);
 
     // Build rate expression: unitFactor * statFactor * rateConstant * reactants.
     // The ODE engine and NetWriter apply compartment conversion to the

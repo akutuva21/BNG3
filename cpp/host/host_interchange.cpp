@@ -503,7 +503,7 @@ BNG_HOST_NOINLINE HostResponse handleSbmlToBngl(const JsonValue& req) {
             "Atomizer produced empty BNGL output", prov));
     }
 
-    JsonWriter oss(bnglOut.size() + 512);
+    JsonWriter oss(bnglOut.size() + (bnglOut.size() >> 2) + 512);
     oss << "{"
         << "\"ok\":true,"
         << "\"status\":\"complete\","
@@ -713,7 +713,15 @@ BNG_HOST_NOINLINE HostResponse handleBnglToExport(const JsonValue& req) {
                 "Unsupported export format in bng3_interchange: '" + format + "'", prov));
         }
 
-        JsonWriter oss(text.size() + 512);
+        std::size_t jsonReserve = text.size() + (text.size() >> 2) + 512;
+        if (isArchive) {
+            jsonReserve = 512;
+            for (const auto& entry : archiveFiles) {
+                jsonReserve += entry.location.size() + entry.format.size() +
+                               entry.content.size() + (entry.content.size() >> 2) + 64;
+            }
+        }
+        JsonWriter oss(jsonReserve);
         oss << "{"
             << "\"ok\":true,"
             << "\"status\":\"complete\","
