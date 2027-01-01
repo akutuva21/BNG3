@@ -542,6 +542,8 @@ def test_jax_ode_affine_time_step_tfun_matches_analytical(
     tmp_path: Path, counter_expr: str, expected: float
 ):
     """simulate_jax_ode must transform affine time-indexed step-TFUN knots into simulation time."""
+    pytest.importorskip("jax")
+    pytest.importorskip("jaxlib")
     jax_ode = pytest.importorskip("bionetgen.jax_ode")
     bngl = f"""
 begin model
