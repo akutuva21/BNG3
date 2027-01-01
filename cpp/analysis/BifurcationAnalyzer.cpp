@@ -1101,6 +1101,7 @@ BifurcationAttributionResult BifurcationAnalyzer::attributeBifurcation(
     const std::vector<double>& state,
     double perturbation,
     double jacobianStep) {
+    engine::requireNoDelayedSemantics(model, network, "BifurcationAnalyzer");
     BifurcationAttributionResult res;
     const std::size_t nS = network.species.size();
     const std::size_t nR = network.reactions.size();
@@ -1108,7 +1109,24 @@ BifurcationAttributionResult BifurcationAnalyzer::attributeBifurcation(
 
     engine::OdeIntegrator integ(model, network);
     const auto& compiledRxns = integ.getCompiledReactions();
+    const auto& fixedSpecies = integ.getFixedSpecies();
     const auto& rxnAll = network.reactions.all();
+
+    // Restrict eigenvalue sensitivity to the independent dynamic subspace
+    // (excluding trivial zero eigenvalues from conservation laws and fixed $ species).
+    DenseMatrix N(nS, compiledRxns.size(), 0.0);
+    for (std::size_t r = 0; r < compiledRxns.size(); ++r) {
+        for (const std::size_t ri : compiledRxns[r].reactantIndices) {
+            if (ri < nS) N(ri, r) -= 1.0;
+        }
+        for (const std::size_t pi : compiledRxns[r].productIndices) {
+            if (pi < nS) N(pi, r) += 1.0;
+        }
+    }
+    const auto sub = DenseLinAlg::conservedSubspace(N, fixedSpecies);
+    if (sub.reducedDim == 0) {
+        return res;
+    }
 
     // Group reaction indices by origin rule name
     std::map<std::string, std::vector<std::size_t>> ruleToRxns;
@@ -1124,7 +1142,6 @@ BifurcationAttributionResult BifurcationAnalyzer::attributeBifurcation(
             dydt.assign(nS, 0.0);
             std::vector<double> baseDydt(nS, 0.0);
             integ.derivs(0.0, y.data(), baseDydt.data());
-            // Apply per-reaction scaling delta using mass-action rates when scales != 1
             bool allOnes = true;
             for (double s : rxnScales) {
                 if (s != 1.0) { allOnes = false; break; }
@@ -1135,24 +1152,41 @@ BifurcationAttributionResult BifurcationAnalyzer::attributeBifurcation(
             }
             dydt = baseDydt;
             const auto coeffs = integ.evaluateRateCoefficients(0.0, y.data());
-            for (std::size_t r = 0; r < nR; ++r) {
+            for (std::size_t r = 0; r < nR && r < compiledRxns.size(); ++r) {
                 if (rxnScales[r] == 1.0) continue;
                 const auto& cr = compiledRxns[r];
                 double rate = (r < coeffs.size()) ? coeffs[r] : 0.0;
-                for (const std::size_t ri : cr.reactantIndices) {
-                    if (ri < nS) rate *= y[ri];
+                if (!cr.isAbsoluteFlux) {
+                    for (const std::size_t ri : cr.reactantIndices) {
+                        if (ri < nS) rate *= y[ri];
+                    }
                 }
                 const double delta = (rxnScales[r] - 1.0) * rate;
                 for (const std::size_t ri : cr.reactantIndices) {
-                    if (ri < nS) dydt[ri] -= delta;
+                    if (ri < nS && (ri >= fixedSpecies.size() || !fixedSpecies[ri])) {
+                        dydt[ri] -= delta;
+                    }
                 }
                 for (const std::size_t pi : cr.productIndices) {
-                    if (pi < nS) dydt[pi] += delta;
+                    if (pi < nS && (pi >= fixedSpecies.size() || !fixedSpecies[pi])) {
+                        dydt[pi] += delta;
+                    }
                 }
             }
         };
-        const DenseMatrix J = finiteDiffJacobian(rhsFn, state, jacobianStep);
-        const auto eigs = DenseLinAlg::francisQrEigen(J);
+        const DenseMatrix Jfull = finiteDiffJacobian(rhsFn, state, jacobianStep);
+        DenseMatrix J_I(sub.reducedDim, sub.reducedDim, 0.0);
+        for (std::size_t i = 0; i < sub.reducedDim; ++i) {
+            const std::size_t rowFull = sub.independentIndices[i];
+            for (std::size_t j = 0; j < sub.reducedDim; ++j) {
+                double s = 0.0;
+                for (std::size_t c = 0; c < nS; ++c) {
+                    s += Jfull(rowFull, c) * sub.L(c, j);
+                }
+                J_I(i, j) = s;
+            }
+        }
+        const auto eigs = DenseLinAlg::francisQrEigen(J_I);
         double maxRe = -std::numeric_limits<double>::infinity();
         for (const auto& lam : eigs) {
             if (std::isfinite(lam.real())) maxRe = std::max(maxRe, lam.real());

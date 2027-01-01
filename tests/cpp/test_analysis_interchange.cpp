@@ -3915,3 +3915,120 @@ end model
         CHECK(sawDelayReject);
     }
 }
+
+TEST_CASE("BifurcationAnalyzer::attributeBifurcation uses reduced dynamic Jacobian, respects isAbsoluteFlux, and preserves fixed species", "[analysis][bifurcation][nullclines][redteam]") {
+    // 1) Conserved 2-species reversible cycle A <-> B: dynamic eigenvalue = -(k1 + k2) = -3.0
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k1 2.0
+  k2 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10.0
+  B() 0.0
+end seed species
+begin reaction rules
+  R1: A() -> B() k1
+  R2: B() -> A() k2
+end reaction rules
+end model
+)bngl");
+        const auto attr = bng::analysis::BifurcationAnalyzer::attributeBifurcation(
+            *model, net, {10.0 / 3.0, 20.0 / 3.0});
+        REQUIRE(attr.ruleContributions.size() == 2);
+        CHECK(attr.baselineMaxRealEigenvalue == Approx(-3.0).margin(1e-5));
+        CHECK(attr.ruleContributions[0].eigenvalueSensitivity == Approx(-2.0).margin(1e-3));
+        CHECK(attr.ruleContributions[0].normalizedContribution == Approx(2.0 / 3.0).margin(1e-3));
+        CHECK(attr.ruleContributions[1].eigenvalueSensitivity == Approx(-1.0).margin(1e-3));
+        CHECK(attr.ruleContributions[1].normalizedContribution == Approx(1.0 / 3.0).margin(1e-3));
+    }
+
+    // 2) Sat(Vmax, Km) absolute-flux rule: dA/dt = k0 - Vmax*A/(Km+A)
+    // At A=5, Vmax=10, Km=5: lambda = -Vmax*Km/(Km+A)^2 = -0.5, d(lambda)/ds(R_sat) = -0.5
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k0 5.0
+  Vmax 10.0
+  Km 5.0
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 5.0
+end seed species
+begin reaction rules
+  R_in: 0 -> A() k0
+  R_sat: A() -> 0 Sat(Vmax, Km)
+end reaction rules
+end model
+)bngl");
+        const auto attr = bng::analysis::BifurcationAnalyzer::attributeBifurcation(*model, net, {5.0});
+        REQUIRE(attr.ruleContributions.size() == 2);
+        CHECK(attr.baselineMaxRealEigenvalue == Approx(-0.5).margin(1e-5));
+        CHECK(attr.ruleContributions[0].eigenvalueSensitivity == Approx(-0.5).margin(1e-3));
+        CHECK(attr.ruleContributions[0].normalizedContribution == Approx(1.0).margin(1e-3));
+        CHECK(attr.ruleContributions[1].eigenvalueSensitivity == Approx(0.0).margin(1e-4));
+    }
+
+    // 3) Fixed species $E consumed in reaction: dynamic eigenvalue = -k*E = -1.0
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k 0.5
+end parameters
+begin molecule types
+  E()
+  S()
+end molecule types
+begin seed species
+  $E() 2.0
+  S() 5.0
+end seed species
+begin reaction rules
+  R_in: 0 -> S() 5.0
+  R_deg: E() + S() -> 0 k
+end reaction rules
+end model
+)bngl");
+        const auto attr = bng::analysis::BifurcationAnalyzer::attributeBifurcation(*model, net, {2.0, 5.0});
+        REQUIRE(attr.ruleContributions.size() == 2);
+        CHECK(attr.baselineMaxRealEigenvalue == Approx(-1.0).margin(1e-5));
+        CHECK(attr.ruleContributions[0].eigenvalueSensitivity == Approx(-1.0).margin(1e-3));
+        CHECK(attr.ruleContributions[0].normalizedContribution == Approx(1.0).margin(1e-3));
+        CHECK(attr.ruleContributions[1].eigenvalueSensitivity == Approx(0.0).margin(1e-4));
+    }
+
+    // 4) Delayed reaction fails closed
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10.0
+end seed species
+begin reaction rules
+  A() -> B() k delay=0.5
+end reaction rules
+end model
+)bngl");
+        CHECK_THROWS_AS(
+            bng::analysis::BifurcationAnalyzer::attributeBifurcation(*model, net, {10.0, 0.0}),
+            std::runtime_error);
+    }
+}
