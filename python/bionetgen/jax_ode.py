@@ -1097,10 +1097,13 @@ def _collect_time_tfun_step_knots(
         node: Any,
         seen_fns: frozenset[int] = frozenset(),
         seen_params: frozenset[int] = frozenset(),
+        bindings: dict[str, tuple[float, float, bool]] | None = None,
     ) -> Optional[tuple[float, float, bool]]:
         if not isinstance(node, dict):
             return None
         kind = node.get("kind")
+        if kind == "local_ref":
+            return (bindings or {}).get(node.get("name"))
         if kind == "number":
             return (0.0, float(node["value"]), False)
         if kind == "time_ref" or (
@@ -1122,22 +1125,30 @@ def _collect_time_tfun_step_knots(
             return None
         if kind == "function_ref":
             fn_idx = node.get("symbol", {}).get("index")
-            if (
-                fn_idx in functions
-                and fn_idx not in seen_fns
-                and not node.get("arguments")
-            ):
-                return _extract_affine_time(
-                    functions[fn_idx].get("expression", {}),
-                    seen_fns | {fn_idx},
-                    seen_params,
+            if fn_idx not in functions or fn_idx in seen_fns:
+                return None
+            fn = functions[fn_idx]
+            names = fn.get("arguments") or []
+            args = node.get("arguments") or []
+            if len(names) != len(args):
+                return None
+            # Evaluate actual arguments in the caller's scope before binding formals.
+            local = {}
+            for index, name in enumerate(names):
+                value = _extract_affine_time(
+                    args[index], seen_fns, seen_params, bindings
                 )
-            return None
+                if value is None:
+                    return None
+                local[name] = value
+            return _extract_affine_time(
+                fn.get("expression", {}), seen_fns | {fn_idx}, seen_params, local
+            )
         if kind == "unary":
             args = list(node.get("arguments") or [])
             if len(args) != 1:
                 return None
-            sub = _extract_affine_time(args[0], seen_fns, seen_params)
+            sub = _extract_affine_time(args[0], seen_fns, seen_params, bindings)
             if sub is None:
                 return None
             slope, offset, has_time = sub
@@ -1146,20 +1157,14 @@ def _collect_time_tfun_step_knots(
                 return (slope, offset, has_time)
             if op in ("-", "negate"):
                 return (-slope, -offset, has_time)
-            if not has_time:
-                try:
-                    val = _eval_snapshot_expr_f64(node, param_vals, functions)
-                    if math.isfinite(val):
-                        return (0.0, float(val), False)
-                except Exception:
-                    return None
-            return None
-        if kind == "binary":
+            if has_time:
+                return None
+        elif kind == "binary":
             args = list(node.get("arguments") or [])
             if len(args) != 2:
                 return None
-            lhs = _extract_affine_time(args[0], seen_fns, seen_params)
-            rhs = _extract_affine_time(args[1], seen_fns, seen_params)
+            lhs = _extract_affine_time(args[0], seen_fns, seen_params, bindings)
+            rhs = _extract_affine_time(args[1], seen_fns, seen_params, bindings)
             if lhs is None or rhs is None:
                 return None
             ls, lo, lt = lhs
@@ -1179,27 +1184,27 @@ def _collect_time_tfun_step_knots(
                 if not rt and ro != 0.0:
                     return (ls / ro, lo / ro, lt)
                 return None
-            if not lt and not rt:
-                try:
-                    val = _eval_snapshot_expr_f64(node, param_vals, functions)
-                    if math.isfinite(val):
-                        return (0.0, float(val), False)
-                except Exception:
-                    return None
-            return None
-        if kind == "builtin_call":
+            if lt or rt:
+                return None
+        elif kind == "builtin_call":
             for arg in node.get("arguments") or []:
-                sub = _extract_affine_time(arg, seen_fns, seen_params)
+                sub = _extract_affine_time(arg, seen_fns, seen_params, bindings)
                 if sub is None or sub[2]:
                     return None
-            try:
-                val = _eval_snapshot_expr_f64(node, param_vals, functions)
-                if math.isfinite(val):
-                    return (0.0, float(val), False)
-            except Exception:
-                return None
+        else:
             return None
-        return None
+
+        # Remaining operators have only time-independent operands.
+        constants = {
+            name: offset
+            for name, (_, offset, timed) in (bindings or {}).items()
+            if not timed
+        }
+        try:
+            val = _eval_snapshot_expr_f64(node, param_vals, functions, constants)
+        except Exception:
+            return None
+        return (0.0, val, False) if math.isfinite(val) else None
 
     def _visit(node: Dict[str, Any]) -> None:
         if node.get("kind") != "table_function":
