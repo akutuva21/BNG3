@@ -10897,6 +10897,7 @@ EventLoweringResult lower_events_impl(
                         r.type = "rate";
                         r.variable = canon_var;
                         r.math = "0";
+                        r.amount_units_rate = promoted_model.species.contains(canon_var);
                         promoted_model.rules.push_back(std::move(r));
                     }
                 }

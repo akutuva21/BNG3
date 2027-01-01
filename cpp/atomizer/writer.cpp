@@ -3746,6 +3746,7 @@ std::vector<std::string> write_functions(
         body = bngl_function(body, make_rule_fn_ctx(var, skip_assignment_rules));
         std::string name = standardize_name(var);
         if (auto sit = model.species.find(var); sit != model.species.end() &&
+            !rule.amount_units_rate &&
             !sit->second.has_only_substance_units && !sit->second.compartment.empty()) {
             auto cit = model.compartments.find(sit->second.compartment);
             if (cit != model.compartments.end() && cit->second.spatial_dimensions != 0.0) {
