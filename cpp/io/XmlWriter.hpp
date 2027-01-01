@@ -50,18 +50,6 @@ private:
     // ground-state energy, and collapsing the two would change the model's
     // detailed balance when it was read back.
     static std::string writeBarrierPatterns(const ast::Model& model);
-
-    // Pattern serialization helpers
-    static std::string writePatternXml(
-        const std::string& patternText,
-        const std::string& idPrefix,
-        const ast::Model& model,
-        const std::string& indent);
-    static std::string writeSpeciesPatternXml(
-        const std::string& patternText,
-        const std::string& idPrefix,
-        const ast::Model& model,
-        const std::string& indent);
 };
 
 } // namespace bng::io

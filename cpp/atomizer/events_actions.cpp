@@ -3517,22 +3517,6 @@ std::optional<double> _quadratic_crossing_time(
     return (std::isfinite(time) && time >= 0.0) ? std::optional<double>(time) : std::nullopt;
 }
 
-std::string _render_set(std::string_view kind, std::string_view target, double value) {
-    if (kind == "volume") {
-        return "setVolume({target=>\"" + std::string(target) + "\", value=>" +
-               _format_number(value) + "})";
-    }
-    std::string command;
-    if (kind == "conc" || kind == "amount") {
-        command = "setConcentration";
-    } else if (kind == "param") {
-        command = "setParameter";
-    } else {
-        throw std::invalid_argument("unsupported event assignment kind: " + std::string(kind));
-    }
-    return command + "(\"" + std::string(target) + "\", \"" + _format_number(value) + "\")";
-}
-
 std::optional<std::tuple<std::string, std::string, double>> _assignment_action(
     const EventTranslationContext& context,
     std::string_view variable,

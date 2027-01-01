@@ -2,7 +2,6 @@
 
 #include <filesystem>
 #include <string>
-#include <vector>
 #include "ast/Model.hpp"
 
 namespace bng::compile { class CompiledModel; }
@@ -59,9 +58,6 @@ public:
         const engine::GeneratedNetwork& network,
         const Options& options
     );
-
-private:
-    static std::string convertRateToPython(const std::string& rate, const std::vector<std::string>& paramNames);
 };
 
 } // namespace bng::io
