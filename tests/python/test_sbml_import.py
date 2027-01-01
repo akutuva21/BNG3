@@ -200,3 +200,49 @@ def test_public_sbml_roundtrip_preserves_libsbml_notes_on_two_elements(tmp_path)
 
     assert _libsbml_notes(output) == original
     assert _notes_preserved(_libsbml_notes(output)) is True
+
+
+@pytest.mark.parametrize("atomize", [False, True])
+def test_function_definition_with_semantics_wrapper(tmp_path, atomize):
+    """SBML L3V2 Core §4.3.4 allows a lambda within a semantics element."""
+    path = tmp_path / "annotated_function.xml"
+    path.write_text(
+        """<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="annotated_function">
+    <listOfFunctionDefinitions>
+      <functionDefinition id="affine">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <semantics>
+            <lambda>
+              <bvar><ci>x</ci></bvar><bvar><ci>y</ci></bvar>
+              <apply><plus/><ci>x</ci><apply><times/><cn>3</cn><ci>y</ci></apply></apply>
+            </lambda>
+            <annotation encoding="text/plain">x + 3y</annotation>
+          </semantics>
+        </math>
+      </functionDefinition>
+    </listOfFunctionDefinitions>
+    <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="S" compartment="c" initialAmount="0" hasOnlySubstanceUnits="true"
+               boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfRules>
+      <rateRule variable="S">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><ci>affine</ci>
+            <csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">time</csymbol>
+            <cn>2</cn>
+          </apply>
+        </math>
+      </rateRule>
+    </listOfRules>
+  </model>
+</sbml>""",
+        encoding="utf-8",
+    )
+    model = bionetgen.from_sbml(str(path), atomize=atomize)
+    result = model.simulate(method="ode", t_end=2, n_steps=8, rtol=1e-10, atol=1e-13)
+    # S' = t + 6, S(0) = 0.
+    expected = [0.5 * t**2 + 6 * t for t in result.time]
+    assert result.observables["S"] == pytest.approx(expected, abs=1e-8)

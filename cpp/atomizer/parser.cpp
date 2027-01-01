@@ -1049,7 +1049,9 @@ OrderedMap<std::string, SBMLFunctionDefinition> parse_xml_functions(
         ElementMetadata meta = extract_source_metadata(item, item_scope);
 
         const TiXmlElement* math_elem = first_child(item, "math");
-        const TiXmlElement* lambda_elem = math_elem ? first_child(math_elem, "lambda") : nullptr;
+        // SBML L3V2 Core 4.3.4 permits a lambda wrapped in MathML semantics.
+        const TiXmlElement* semantics = first_child(math_elem, "semantics");
+        const TiXmlElement* lambda_elem = first_child(semantics ? semantics : math_elem, "lambda");
 
         std::vector<std::string> arguments;
         const TiXmlElement* body = math_elem;
