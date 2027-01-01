@@ -7,6 +7,7 @@
 #include <unordered_set>
 
 #include "analysis/DenseLinAlg.hpp"
+#include "engine/DelayedSemanticsGuard.hpp"
 #include "engine/OdeIntegrator.hpp"
 #include "io/JsonUtils.hpp"
 
@@ -16,6 +17,7 @@ namespace {
 
 DenseMatrix computeFdJacobian(
     const engine::OdeIntegrator& integ,
+    double t,
     const std::vector<double>& y,
     double step) {
     const std::size_t n = y.size();
@@ -27,8 +29,8 @@ DenseMatrix computeFdJacobian(
         yp[j] = y[j] + h;
         ym[j] = std::max(0.0, y[j] - h);
         const double denom = yp[j] - ym[j];
-        integ.derivs(0.0, yp.data(), fp.data());
-        integ.derivs(0.0, ym.data(), fm.data());
+        integ.derivs(t, yp.data(), fp.data());
+        integ.derivs(t, ym.data(), fm.data());
         for (std::size_t i = 0; i < n; ++i) {
             J(i, j) = (fp[i] - fm[i]) / denom;
         }
@@ -44,6 +46,10 @@ QssaResult QssaReducer::reduce(
     const ast::Model& model,
     const engine::GeneratedNetwork& network,
     const QssaOptions& options) {
+    engine::requireNoDelayedSemantics(model, network, "QssaReducer");
+    if (!model.getEvents().empty()) {
+        throw std::runtime_error("QssaReducer: native events are not supported");
+    }
     QssaResult res;
     const std::size_t nS = network.species.size();
     res.fullDim = nS;
@@ -91,8 +97,9 @@ QssaResult QssaReducer::reduce(
 
     // Evaluate reduced Jacobian at midpoint of trajectory (post-transient)
     const std::size_t evalIdx = fullRes.concentrations.size() / 2;
+    const double tEval = fullRes.timePoints[evalIdx];
     const std::vector<double>& yEval = fullRes.concentrations[evalIdx];
-    const DenseMatrix Jfull = computeFdJacobian(integ, yEval, options.jacobianStep);
+    const DenseMatrix Jfull = computeFdJacobian(integ, tEval, yEval, options.jacobianStep);
 
     DenseMatrix J_I(sub.reducedDim, sub.reducedDim, 0.0);
     for (std::size_t i = 0; i < sub.reducedDim; ++i) {
@@ -203,13 +210,13 @@ QssaResult QssaReducer::reduce(
         return y;
     };
 
-    // Solve algebraic QSSA manifold f_fast(x_slow, x_fast) = 0 via damped Newton
+    // Solve algebraic QSSA manifold f_fast(t, x_slow, x_fast) = 0 via damped Newton
     const std::size_t nFast = fastIndList.size();
-    auto solveFastQssa = [&](std::vector<double>& xI) {
+    auto solveFastQssa = [&](double t, std::vector<double>& xI) {
         std::vector<double> dydt(nS, 0.0);
         for (int iter = 0; iter < 25; ++iter) {
             const auto y = reconstructFull(xI);
-            integ.derivs(0.0, y.data(), dydt.data());
+            integ.derivs(t, y.data(), dydt.data());
             std::vector<double> fFast(nFast, 0.0);
             double norm = 0.0;
             for (std::size_t a = 0; a < nFast; ++a) {
@@ -227,7 +234,7 @@ QssaResult QssaReducer::reduce(
                 xI[ib] = orig + h;
                 auto yp = reconstructFull(xI);
                 std::vector<double> fp(nS, 0.0);
-                integ.derivs(0.0, yp.data(), fp.data());
+                integ.derivs(t, yp.data(), fp.data());
                 xI[ib] = orig;
                 for (std::size_t a = 0; a < nFast; ++a) {
                     Jf(a, b) = (fp[sub.independentIndices[fastIndList[a]]] - fFast[a]) / h;
@@ -245,7 +252,7 @@ QssaResult QssaReducer::reduce(
                     cand[fastIndList[a]] = std::max(0.0, xI[fastIndList[a]] + alpha * step[a]);
                 }
                 auto yc = reconstructFull(cand);
-                integ.derivs(0.0, yc.data(), dydt.data());
+                integ.derivs(t, yc.data(), dydt.data());
                 double cNorm = 0.0;
                 for (std::size_t a = 0; a < nFast; ++a) {
                     const double v = dydt[sub.independentIndices[fastIndList[a]]];
@@ -262,19 +269,19 @@ QssaResult QssaReducer::reduce(
 
     // Integrate reduced slow ODE with RK4 on the same time grid as fullRes
     std::vector<double> xI = xI0;
-    solveFastQssa(xI);
+    solveFastQssa(fullRes.timePoints.front(), xI);
 
-    auto slowDerivs = [&](const std::vector<double>& xSlow, std::vector<double>& xFastGuess,
+    auto slowDerivs = [&](double t, const std::vector<double>& xSlow, std::vector<double>& xFastGuess,
                           std::vector<double>& dxSlow) {
         std::vector<double> xFull = xFastGuess;
         for (std::size_t s = 0; s < slowIndList.size(); ++s) {
             xFull[slowIndList[s]] = xSlow[s];
         }
-        solveFastQssa(xFull);
+        solveFastQssa(t, xFull);
         xFastGuess = xFull;
         const auto y = reconstructFull(xFull);
         std::vector<double> dydt(nS, 0.0);
-        integ.derivs(0.0, y.data(), dydt.data());
+        integ.derivs(t, y.data(), dydt.data());
         dxSlow.resize(slowIndList.size());
         for (std::size_t s = 0; s < slowIndList.size(); ++s) {
             dxSlow[s] = dydt[sub.independentIndices[slowIndList[s]]];
@@ -308,14 +315,15 @@ QssaResult QssaReducer::reduce(
             static_cast<int>(std::ceil(dtTotal * maxSlowRate * 4.0)), 4, 200);
         const double dt = dtTotal / static_cast<double>(subSteps);
         for (int ss = 0; ss < subSteps; ++ss) {
+            const double tStage = fullRes.timePoints[k - 1] + static_cast<double>(ss) * dt;
             std::vector<double> k1, k2, k3, k4, tmp(xSlow.size());
-            slowDerivs(xSlow, xI, k1);
+            slowDerivs(tStage, xSlow, xI, k1);
             for (std::size_t s = 0; s < xSlow.size(); ++s) tmp[s] = xSlow[s] + 0.5 * dt * k1[s];
-            slowDerivs(tmp, xI, k2);
+            slowDerivs(tStage + 0.5 * dt, tmp, xI, k2);
             for (std::size_t s = 0; s < xSlow.size(); ++s) tmp[s] = xSlow[s] + 0.5 * dt * k2[s];
-            slowDerivs(tmp, xI, k3);
+            slowDerivs(tStage + 0.5 * dt, tmp, xI, k3);
             for (std::size_t s = 0; s < xSlow.size(); ++s) tmp[s] = xSlow[s] + dt * k3[s];
-            slowDerivs(tmp, xI, k4);
+            slowDerivs(tStage + dt, tmp, xI, k4);
             for (std::size_t s = 0; s < xSlow.size(); ++s) {
                 const double nextVal = xSlow[s] + (dt / 6.0) * (k1[s] + 2.0 * k2[s] + 2.0 * k3[s] + k4[s]);
                 if (!std::isfinite(nextVal)) {

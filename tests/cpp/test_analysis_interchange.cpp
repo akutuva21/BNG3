@@ -3779,3 +3779,486 @@ end model
         CHECK(sawComplexDeletion);
     }
 }
+
+TEST_CASE("BifurcationAnalyzer refreshes parameter-dependent fixed and seed species across sweeps", "[analysis][bifurcation][redteam]") {
+    // 1) Fixed bath/stimulus species ($Input) driven by the swept parameter
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  inp 1.0
+  k 1.0
+  kd 1.0
+end parameters
+begin molecule types
+  Input()
+  A()
+  B()
+end molecule types
+begin seed species
+  $Input() inp
+  A() 10.0
+  B() 0.0
+end seed species
+begin observables
+  Molecules Btot B()
+end observables
+begin reaction rules
+  Input() + A() -> Input() + B() k
+  B() -> A() kd
+end reaction rules
+end model
+)bngl");
+        bng::analysis::BifurcationOptions opts;
+        opts.parameterName = "inp";
+        opts.paramMin = 0.5;
+        opts.paramMax = 4.0;
+        opts.numSteps = 5;
+        opts.bidirectional = true;
+        const auto res = bng::analysis::BifurcationAnalyzer::analyze(*model, net, opts);
+        REQUIRE(res.forwardBranch.size() == 5);
+        REQUIRE(res.backwardBranch.size() == 5);
+        auto checkBranch = [](const std::vector<bng::analysis::ContinuationPoint>& branch) {
+            for (const auto& pt : branch) {
+                REQUIRE(pt.converged);
+                REQUIRE(pt.state.size() == 3);
+                const double exactB = 10.0 * pt.paramValue / (pt.paramValue + 1.0);
+                const double exactA = 10.0 - exactB;
+                CHECK(pt.state[0] == Approx(pt.paramValue).margin(1e-6));
+                CHECK(pt.state[1] == Approx(exactA).margin(1e-5));
+                CHECK(pt.state[2] == Approx(exactB).margin(1e-5));
+            }
+        };
+        checkBranch(res.forwardBranch);
+        checkBranch(res.backwardBranch);
+        CHECK(model->getParameters().evaluate("inp") == Approx(1.0).margin(1e-12));
+    }
+
+    // 2) Conserved total pool (A + B = Atot0) driven by the swept parameter
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  Atot0 10.0
+  k1 2.0
+  k2 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() Atot0
+  B() 0.0
+end seed species
+begin observables
+  Molecules Btot B()
+end observables
+begin reaction rules
+  A() <-> B() k1, k2
+end reaction rules
+end model
+)bngl");
+        bng::analysis::BifurcationOptions opts;
+        opts.parameterName = "Atot0";
+        opts.paramMin = 5.0;
+        opts.paramMax = 25.0;
+        opts.numSteps = 5;
+        opts.bidirectional = true;
+        const auto res = bng::analysis::BifurcationAnalyzer::analyze(*model, net, opts);
+        REQUIRE(res.forwardBranch.size() == 5);
+        for (const auto& pt : res.forwardBranch) {
+            REQUIRE(pt.converged);
+            REQUIRE(pt.state.size() == 2);
+            CHECK(pt.state[0] == Approx(pt.paramValue / 3.0).margin(1e-5));
+            CHECK(pt.state[1] == Approx(2.0 * pt.paramValue / 3.0).margin(1e-5));
+        }
+        for (const auto& pt : res.backwardBranch) {
+            REQUIRE(pt.converged);
+            CHECK(pt.state[1] == Approx(2.0 * pt.paramValue / 3.0).margin(1e-5));
+        }
+    }
+
+    // 3) Delayed reaction fails closed instead of crashing in CVODE
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10.0
+end seed species
+begin reaction rules
+  A() -> B() k delay=0.5
+end reaction rules
+end model
+)bngl");
+        bng::analysis::BifurcationOptions opts;
+        opts.parameterName = "k";
+        opts.paramMin = 0.5;
+        opts.paramMax = 2.0;
+        opts.numSteps = 3;
+        bool sawDelayReject = false;
+        try {
+            (void)bng::analysis::BifurcationAnalyzer::analyze(*model, net, opts);
+        } catch (const std::runtime_error& ex) {
+            const std::string msg = ex.what();
+            sawDelayReject = (msg.find("Delayed") != std::string::npos ||
+                              msg.find("delay") != std::string::npos) &&
+                             msg.find("BifurcationAnalyzer") != std::string::npos;
+        }
+        CHECK(sawDelayReject);
+    }
+}
+
+TEST_CASE("BifurcationAnalyzer::attributeBifurcation uses reduced dynamic Jacobian, respects isAbsoluteFlux, and preserves fixed species", "[analysis][bifurcation][nullclines][redteam]") {
+    // 1) Conserved 2-species reversible cycle A <-> B: dynamic eigenvalue = -(k1 + k2) = -3.0
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k1 2.0
+  k2 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10.0
+  B() 0.0
+end seed species
+begin reaction rules
+  R1: A() -> B() k1
+  R2: B() -> A() k2
+end reaction rules
+end model
+)bngl");
+        const auto attr = bng::analysis::BifurcationAnalyzer::attributeBifurcation(
+            *model, net, {10.0 / 3.0, 20.0 / 3.0});
+        REQUIRE(attr.ruleContributions.size() == 2);
+        CHECK(attr.baselineMaxRealEigenvalue == Approx(-3.0).margin(1e-5));
+        CHECK(attr.ruleContributions[0].eigenvalueSensitivity == Approx(-2.0).margin(1e-3));
+        CHECK(attr.ruleContributions[0].normalizedContribution == Approx(2.0 / 3.0).margin(1e-3));
+        CHECK(attr.ruleContributions[1].eigenvalueSensitivity == Approx(-1.0).margin(1e-3));
+        CHECK(attr.ruleContributions[1].normalizedContribution == Approx(1.0 / 3.0).margin(1e-3));
+    }
+
+    // 2) Sat(Vmax, Km) absolute-flux rule: dA/dt = k0 - Vmax*A/(Km+A)
+    // At A=5, Vmax=10, Km=5: lambda = -Vmax*Km/(Km+A)^2 = -0.5, d(lambda)/ds(R_sat) = -0.5
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k0 5.0
+  Vmax 10.0
+  Km 5.0
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 5.0
+end seed species
+begin reaction rules
+  R_in: 0 -> A() k0
+  R_sat: A() -> 0 Sat(Vmax, Km)
+end reaction rules
+end model
+)bngl");
+        const auto attr = bng::analysis::BifurcationAnalyzer::attributeBifurcation(*model, net, {5.0});
+        REQUIRE(attr.ruleContributions.size() == 2);
+        CHECK(attr.baselineMaxRealEigenvalue == Approx(-0.5).margin(1e-5));
+        CHECK(attr.ruleContributions[0].eigenvalueSensitivity == Approx(-0.5).margin(1e-3));
+        CHECK(attr.ruleContributions[0].normalizedContribution == Approx(1.0).margin(1e-3));
+        CHECK(attr.ruleContributions[1].eigenvalueSensitivity == Approx(0.0).margin(1e-4));
+    }
+
+    // 3) Fixed species $E consumed in reaction: dynamic eigenvalue = -k*E = -1.0
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k 0.5
+end parameters
+begin molecule types
+  E()
+  S()
+end molecule types
+begin seed species
+  $E() 2.0
+  S() 5.0
+end seed species
+begin reaction rules
+  R_in: 0 -> S() 5.0
+  R_deg: E() + S() -> 0 k
+end reaction rules
+end model
+)bngl");
+        const auto attr = bng::analysis::BifurcationAnalyzer::attributeBifurcation(*model, net, {2.0, 5.0});
+        REQUIRE(attr.ruleContributions.size() == 2);
+        CHECK(attr.baselineMaxRealEigenvalue == Approx(-1.0).margin(1e-5));
+        CHECK(attr.ruleContributions[0].eigenvalueSensitivity == Approx(-1.0).margin(1e-3));
+        CHECK(attr.ruleContributions[0].normalizedContribution == Approx(1.0).margin(1e-3));
+        CHECK(attr.ruleContributions[1].eigenvalueSensitivity == Approx(0.0).margin(1e-4));
+    }
+
+    // 4) Delayed reaction fails closed
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10.0
+end seed species
+begin reaction rules
+  A() -> B() k delay=0.5
+end reaction rules
+end model
+)bngl");
+        CHECK_THROWS_AS(
+            bng::analysis::BifurcationAnalyzer::attributeBifurcation(*model, net, {10.0, 0.0}),
+            std::runtime_error);
+    }
+}
+
+TEST_CASE("QssaReducer evaluates time-dependent rates at stage times and rejects delayed/event models", "[analysis][qssa][redteam]") {
+    // 1) Time-dependent slow drive feeding a slow->fast->slow cascade (A -> B [fast] -> C)
+    //    Fast intermediate B has |J_BB| = 100 vs slow modes 0.5 and 0.2 (spectral gap = 200).
+    //    With t frozen at 0.0, drive(t)=1+5*t stays stuck at 1.0 (>70% error, rejected).
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k_ab 0.5
+  k_bc 100.0
+  k_deg 0.2
+end parameters
+begin molecule types
+  A()
+  B()
+  C()
+end molecule types
+begin seed species
+  A() 2.0
+  B() 0.01
+  C() 1.0
+end seed species
+begin functions
+  drive() = 1.0 + 5.0 * time()
+end functions
+begin reaction rules
+  0 -> A() drive()
+  A() -> B() k_ab
+  B() -> C() k_bc
+  C() -> 0 k_deg
+end reaction rules
+end model
+)bngl");
+        bng::analysis::QssaOptions opts;
+        opts.tEnd = 2.0;
+        opts.nSteps = 40;
+        const auto q = bng::analysis::QssaReducer::reduce(*model, net, opts);
+        CHECK(q.accepted);
+        CHECK(q.timescaleGapRatio > 100.0);
+        CHECK(q.maxRelativeError < 0.01);
+        REQUIRE(q.fastSpeciesNames.size() == 1);
+        CHECK(q.fastSpeciesNames[0] == "B()");
+    }
+
+    // 2) Delayed reaction fails closed
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  kf 100.0
+  kr 100.0
+  kd 0.5
+end parameters
+begin molecule types
+  X()
+  Y()
+  Z()
+end molecule types
+begin seed species
+  X() 5.0
+  Y() 5.0
+end seed species
+begin reaction rules
+  X() <-> Y() kf, kr
+  Y() -> Z() kd delay=0.5
+end reaction rules
+end model
+)bngl");
+        CHECK_THROWS_AS(bng::analysis::QssaReducer::reduce(*model, net), std::runtime_error);
+    }
+
+    // 3) Native events fail closed
+    {
+        auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  kf 100.0
+  kr 100.0
+  kd 0.5
+end parameters
+begin molecule types
+  X()
+  Y()
+end molecule types
+begin seed species
+  X() 5.0
+  Y() 5.0
+end seed species
+begin observables
+  Molecules Xtot X()
+end observables
+begin reaction rules
+  X() <-> Y() kf, kr
+  Y() -> 0 kd
+end reaction rules
+begin bng3_events version 1
+  event "kick"
+    trigger: time >= 1.0
+    initial_value: true
+    persistent: true
+    use_values_from_trigger_time: true
+    assignment: Xtot = 10.0
+  end event
+end bng3_events
+end model
+)bngl");
+        CHECK_THROWS_AS(bng::analysis::QssaReducer::reduce(*model, net), std::runtime_error);
+    }
+}
+
+TEST_CASE("ParameterEstimation::makeBnglSseObjective integrates from t=0 for positive, unsorted, and replicate timestamps", "[analysis][parameter_estimation][redteam]") {
+    auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 100.0
+end seed species
+begin observables
+  Molecules Atot A()
+end observables
+begin reaction rules
+  A() -> B() k
+end reaction rules
+end model
+)bngl");
+
+    // 1) Positive-only timestamps t = [1, 2, 3]: model starts at t=0, NOT t=1!
+    {
+        const std::vector<double> times = {1.0, 2.0, 3.0};
+        bng::analysis::DenseMatrix obs(3, 1, 0.0);
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            obs(i, 0) = 100.0 * std::exp(-1.0 * times[i]);
+        }
+        auto sseFn = bng::analysis::ParameterEstimation::makeBnglSseObjective(
+            *model, net, {"k"}, {"Atot"}, times, obs);
+        CHECK(sseFn({1.0}) == Approx(0.0).margin(1e-7));
+
+        const auto opt = bng::analysis::ParameterEstimation::nelderMead(
+            sseFn, {0.4}, {0.01}, {10.0});
+        REQUIRE(opt.bestParams.size() == 1);
+        CHECK(opt.bestParams[0] == Approx(1.0).margin(1e-4));
+        CHECK(opt.bestCost == Approx(0.0).margin(1e-6));
+    }
+
+    // 2) Unsorted timestamps with replicate measurements at t = 1.0
+    {
+        const std::vector<double> times = {2.0, 1.0, 1.0, 3.0};
+        bng::analysis::DenseMatrix obs(4, 1, 0.0);
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            obs(i, 0) = 100.0 * std::exp(-1.0 * times[i]);
+        }
+        auto sseFn = bng::analysis::ParameterEstimation::makeBnglSseObjective(
+            *model, net, {"k"}, {"Atot"}, times, obs);
+        CHECK(sseFn({1.0}) == Approx(0.0).margin(1e-7));
+    }
+
+    // 3) Single timestamp at t = 0.0
+    {
+        const std::vector<double> times = {0.0};
+        bng::analysis::DenseMatrix obs(1, 1, 100.0);
+        auto sseFn = bng::analysis::ParameterEstimation::makeBnglSseObjective(
+            *model, net, {"k"}, {"Atot"}, times, obs);
+        CHECK(sseFn({1.0}) == Approx(0.0).margin(1e-10));
+    }
+
+    // 4) Negative or non-finite timestamps are rejected up front
+    {
+        bng::analysis::DenseMatrix obs(2, 1, 1.0);
+        CHECK_THROWS_AS(
+            bng::analysis::ParameterEstimation::makeBnglSseObjective(
+                *model, net, {"k"}, {"Atot"}, {-0.5, 1.0}, obs),
+            std::runtime_error);
+        CHECK_THROWS_AS(
+            bng::analysis::ParameterEstimation::makeBnglSseObjective(
+                *model, net, {"k"}, {"Atot"}, {std::numeric_limits<double>::quiet_NaN(), 1.0}, obs),
+            std::runtime_error);
+    }
+}
+
+TEST_CASE("ParameterEstimation::posteriorPredictive accumulates isomorphic duplicate seed species and preserves seed normalization", "[analysis][posterior_predictive][redteam]") {
+    auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  X0 10.0
+  Y0 20.0
+  k 1.0
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b!1).B(a!1) X0
+  B(a!1).A(b!1) Y0
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+end observables
+begin reaction rules
+  A(b!1).B(a!1) -> A(b) + B(a) k
+end reaction rules
+end model
+)bngl");
+
+    bng::analysis::PosteriorPredictiveOptions opts;
+    opts.nSamples = 4;
+    opts.tEnd = 1.0;
+    opts.nSteps = 2;
+    opts.method = "ode";
+    opts.observables = {"AB"};
+    const auto ppc = bng::analysis::ParameterEstimation::posteriorPredictive(
+        *model, net, {"X0", "Y0", "k"}, {{15.0, 25.0, 1.0}}, {1.0}, opts);
+    REQUIRE(ppc.nSuccessful == 4);
+    REQUIRE(ppc.nFailed == 0);
+    const auto& ab = ppc.observables.at("AB");
+    REQUIRE(ab.mean.size() == 3);
+    // Isomorphic seeds must sum to X0 + Y0 = 40.0 (not overwrite to 25.0)
+    CHECK(ab.mean.front() == Approx(40.0).margin(1e-8));
+    CHECK(ab.mean.back() == Approx(40.0 * std::exp(-1.0)).margin(1e-5));
+    // Original parameters restored
+    CHECK(model->getParameters().evaluate("X0") == Approx(10.0).margin(1e-12));
+    CHECK(model->getParameters().evaluate("Y0") == Approx(20.0).margin(1e-12));
+}
