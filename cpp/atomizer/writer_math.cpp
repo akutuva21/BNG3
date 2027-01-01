@@ -6267,7 +6267,8 @@ std::set<std::string> _time_varying_symbol_names(const SBMLModel& model) {
             sp_id, standardize_name(sp_id), sp.compartment, standardize_name(sp.compartment)
         });
     }
-    std::size_t max_iters = assignment_rules.size() + conc_species.size() + 1;
+    std::size_t max_iters =
+        assignment_rules.size() + conc_species.size() + model.reactions.size() + 1;
     for (std::size_t iter = 0; iter < max_iters; ++iter) {
         bool changed = false;
         for (const auto& cs : conc_species) {
@@ -6284,6 +6285,26 @@ std::set<std::string> _time_varying_symbol_names(const SBMLModel& model) {
             if (varying.count(variable) > 0 && varying.count(norm) > 0) continue;
             if (_expression_is_time_varying(rule.math, varying)) {
                 varying.insert(variable);
+                varying.insert(norm);
+                changed = true;
+            }
+        }
+        for (const auto& [rxn_id, rxn] : model.reactions) {
+            if (!rxn.kinetic_law.has_value() || rxn.kinetic_law->math.empty()) continue;
+            std::string norm = standardize_name(rxn_id);
+            if (varying.count(rxn_id) > 0 && varying.count(norm) > 0) continue;
+            const std::set<std::string>* rxn_varying_ptr = &varying;
+            std::set<std::string> rxn_varying_local;
+            if (!rxn.kinetic_law->local_parameters.empty()) {
+                rxn_varying_local = varying;
+                for (const auto& lp : rxn.kinetic_law->local_parameters) {
+                    rxn_varying_local.erase(lp.id);
+                    rxn_varying_local.erase(standardize_name(lp.id));
+                }
+                rxn_varying_ptr = &rxn_varying_local;
+            }
+            if (_expression_is_time_varying(rxn.kinetic_law->math, *rxn_varying_ptr)) {
+                varying.insert(rxn_id);
                 varying.insert(norm);
                 changed = true;
             }

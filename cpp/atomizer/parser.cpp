@@ -1856,7 +1856,9 @@ void fold_static_stoichiometry(SBMLModel& model) {
     std::unordered_set<std::string> normalized_event_targets;
     for (const auto& t : event_targets) normalized_event_targets.insert(standardize_name(t));
 
-    std::size_t max_t0_passes = model.initial_assignments.size() + model.rules.size() + model.species.size() + 2;
+    std::size_t max_t0_passes =
+        model.initial_assignments.size() + model.rules.size() + model.species.size() +
+        model.reactions.size() + 2;
     for (std::size_t pass = 0; pass < max_t0_passes; ++pass) {
         bool changed = false;
         for (const auto& [sid, sp] : model.species) {
@@ -1942,6 +1944,36 @@ void fold_static_stoichiometry(SBMLModel& model) {
                 }
                 if (!has_ar) {
                     event_target_initial_values[norm] = *val;
+                }
+            }
+        }
+        for (const auto& [rxn_id, rxn] : model.reactions) {
+            if (!rxn.kinetic_law.has_value() || rxn.kinetic_law->math.empty()) continue;
+            if (model.parameters.contains(rxn_id) || model.compartments.contains(rxn_id) ||
+                model.species.contains(rxn_id)) {
+                continue;
+            }
+            const auto* syms_ptr = &event_initial_symbols;
+            std::unordered_map<std::string, double> local_syms;
+            if (!rxn.kinetic_law->local_parameters.empty()) {
+                local_syms = event_initial_symbols;
+                for (const auto& lp : rxn.kinetic_law->local_parameters) {
+                    if (std::isfinite(lp.value)) {
+                        local_syms[lp.id] = lp.value;
+                        local_syms[standardize_name(lp.id)] = lp.value;
+                    }
+                }
+                syms_ptr = &local_syms;
+            }
+            auto val = evaluate_static_arithmetic(
+                rxn.kinetic_law->math, *syms_ptr, &model.function_definitions);
+            if (!val.has_value() || !std::isfinite(*val)) continue;
+            std::string norm = standardize_name(rxn_id);
+            for (const auto& n : {rxn_id, norm}) {
+                auto it = event_initial_symbols.find(n);
+                if (it == event_initial_symbols.end() || it->second != *val) {
+                    event_initial_symbols[n] = *val;
+                    changed = true;
                 }
             }
         }
@@ -3251,16 +3283,19 @@ std::unordered_map<std::string, double> resolve_t0_initial_symbols(const SBMLMod
         }
     }
 
-    std::unordered_map<std::string, double> species_vals, rule_vals, ia_vals;
+    std::unordered_map<std::string, double> species_vals, rule_vals, ia_vals, rxn_vals;
     auto merged = [&]() {
         auto view = base_symbols;
+        for (const auto& [k, v] : rxn_vals) view.try_emplace(k, v);
         for (const auto& [k, v] : species_vals) view[k] = v;
         for (const auto& [k, v] : rule_vals) view[k] = v;
         for (const auto& [k, v] : ia_vals) view[k] = v;
         return view;
     };
 
-    std::size_t max_passes = model.initial_assignments.size() + model.rules.size() + model.species.size() + 2;
+    std::size_t max_passes =
+        model.initial_assignments.size() + model.rules.size() + model.species.size() +
+        model.reactions.size() + 2;
     for (std::size_t pass = 0; pass < max_passes; ++pass) {
         bool progressed = false;
         if (include_species) {
@@ -3338,6 +3373,41 @@ std::unordered_map<std::string, double> resolve_t0_initial_symbols(const SBMLMod
                 ia_vals[ia.symbol] = *val;
                 ia_vals[norm] = *val;
                 progressed = true;
+            }
+        }
+
+        if (!model.reactions.empty()) {
+            auto view = merged();
+            for (const auto& [rxn_id, rxn] : model.reactions) {
+                if (!rxn.kinetic_law.has_value() || rxn.kinetic_law->math.empty()) continue;
+                if (model.parameters.contains(rxn_id) || model.compartments.contains(rxn_id) ||
+                    model.species.contains(rxn_id)) {
+                    continue;
+                }
+                const auto* syms_ptr = &view;
+                std::unordered_map<std::string, double> local_syms;
+                if (!rxn.kinetic_law->local_parameters.empty()) {
+                    local_syms = view;
+                    for (const auto& lp : rxn.kinetic_law->local_parameters) {
+                        if (std::isfinite(lp.value)) {
+                            local_syms[lp.id] = lp.value;
+                            local_syms[standardize_name(lp.id)] = lp.value;
+                        }
+                    }
+                    syms_ptr = &local_syms;
+                }
+                auto val = evaluate_static_arithmetic(
+                    rxn.kinetic_law->math, *syms_ptr, &model.function_definitions);
+                if (!val.has_value() || !std::isfinite(*val)) continue;
+                std::string norm = standardize_name(rxn_id);
+                auto it1 = rxn_vals.find(rxn_id);
+                auto it2 = rxn_vals.find(norm);
+                if (it1 == rxn_vals.end() || it1->second != *val ||
+                    it2 == rxn_vals.end() || it2->second != *val) {
+                    rxn_vals[rxn_id] = *val;
+                    rxn_vals[norm] = *val;
+                    progressed = true;
+                }
             }
         }
 

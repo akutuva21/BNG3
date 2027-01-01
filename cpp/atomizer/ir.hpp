@@ -300,6 +300,7 @@ struct SBMLRule {
     std::optional<std::string> variable;
     std::string math;
     bool math_from_empty_boolean = false;
+    bool amount_units_rate = false;
     std::optional<std::string> metaid;
     std::optional<std::string> sbo_term;
     std::string notes_xml;
