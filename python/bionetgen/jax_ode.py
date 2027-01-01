@@ -346,7 +346,7 @@ def _eval_snapshot_expr_f64(
         if builtin == "ceil":
             return float(math.ceil(args[0])) if math.isfinite(args[0]) else args[0]
         if builtin == "cos":
-            return math.cos(args[0])
+            return math.cos(args[0]) if math.isfinite(args[0]) else math.nan
         if builtin == "cosh":
             try:
                 return math.cosh(args[0])
@@ -415,7 +415,7 @@ def _eval_snapshot_expr_f64(
                 return math.nan
             return 1.0 if args[0] > 0.0 else (-1.0 if args[0] < 0.0 else 0.0)
         if builtin == "sin":
-            return math.sin(args[0])
+            return math.sin(args[0]) if math.isfinite(args[0]) else math.nan
         if builtin == "sinh":
             try:
                 return math.sinh(args[0])
@@ -425,7 +425,7 @@ def _eval_snapshot_expr_f64(
             x = args[0]
             return math.nan if x < 0.0 else math.sqrt(x)
         if builtin == "tan":
-            return math.tan(args[0])
+            return math.tan(args[0]) if math.isfinite(args[0]) else math.nan
         if builtin == "tanh":
             return math.tanh(args[0])
         raise ValueError(f"unsupported snapshot builtin {builtin!r}")
