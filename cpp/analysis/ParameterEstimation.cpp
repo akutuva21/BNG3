@@ -115,6 +115,25 @@ ObjectiveFn ParameterEstimation::makeBnglSseObjective(
         throw std::runtime_error("ParameterEstimation: observedValues dimension mismatch");
     }
 
+    for (const double t : timePoints) {
+        if (!std::isfinite(t) || t < 0.0) {
+            throw std::runtime_error(
+                "ParameterEstimation: timePoints must be finite and non-negative");
+        }
+    }
+
+    // Build sorted strictly increasing unique sample times so ODE integration
+    // always starts from t = 0 and supports unsorted or replicate measurements.
+    std::vector<double> uniqueTimes = timePoints;
+    std::sort(uniqueTimes.begin(), uniqueTimes.end());
+    uniqueTimes.erase(std::unique(uniqueTimes.begin(), uniqueTimes.end()), uniqueTimes.end());
+
+    std::vector<std::size_t> rowToUniqueIdx(timePoints.size(), 0);
+    for (std::size_t i = 0; i < timePoints.size(); ++i) {
+        const auto it = std::lower_bound(uniqueTimes.begin(), uniqueTimes.end(), timePoints[i]);
+        rowToUniqueIdx[i] = static_cast<std::size_t>(std::distance(uniqueTimes.begin(), it));
+    }
+
     std::vector<std::size_t> obsIdx;
     for (const auto& name : observableNames) {
         bool found = false;
@@ -130,7 +149,7 @@ ObjectiveFn ParameterEstimation::makeBnglSseObjective(
         }
     }
 
-    return [&model, &network, paramNames, obsIdx, timePoints, observedValues](
+    return [&model, &network, paramNames, obsIdx, uniqueTimes, rowToUniqueIdx, observedValues](
                const std::vector<double>& theta) -> double {
         if (theta.size() != paramNames.size()) {
             throw std::runtime_error("ParameterEstimation: theta size mismatch");
@@ -151,18 +170,19 @@ ObjectiveFn ParameterEstimation::makeBnglSseObjective(
             engine::OdeIntegrator integ(model, netCopy);
             engine::OdeOptions opts;
             opts.method = "cvode";
-            opts.tStart = timePoints.front();
-            opts.tEnd = timePoints.back();
-            opts.sampleTimes = timePoints;
+            opts.tStart = 0.0;
+            opts.tEnd = uniqueTimes.back();
+            opts.sampleTimes = uniqueTimes;
             const auto odeRes = integ.integrate(opts);
 
-            if (odeRes.truncated || odeRes.observables.size() != timePoints.size()) {
+            if (odeRes.truncated || odeRes.observables.size() != uniqueTimes.size()) {
                 sse = 1e30;
             } else {
                 sse = 0.0;
-                for (std::size_t t = 0; t < timePoints.size(); ++t) {
+                for (std::size_t t = 0; t < rowToUniqueIdx.size(); ++t) {
+                    const std::size_t uIdx = rowToUniqueIdx[t];
                     for (std::size_t j = 0; j < obsIdx.size(); ++j) {
-                        const double pred = odeRes.observables[t][obsIdx[j]];
+                        const double pred = odeRes.observables[uIdx][obsIdx[j]];
                         const double diff = pred - observedValues(t, j);
                         sse += diff * diff;
                     }

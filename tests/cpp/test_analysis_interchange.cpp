@@ -4142,3 +4142,78 @@ end model
         CHECK_THROWS_AS(bng::analysis::QssaReducer::reduce(*model, net), std::runtime_error);
     }
 }
+
+TEST_CASE("ParameterEstimation::makeBnglSseObjective integrates from t=0 for positive, unsorted, and replicate timestamps", "[analysis][parameter_estimation][redteam]") {
+    auto [model, net] = buildNetwork(R"bngl(
+begin model
+begin parameters
+  k 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 100.0
+end seed species
+begin observables
+  Molecules Atot A()
+end observables
+begin reaction rules
+  A() -> B() k
+end reaction rules
+end model
+)bngl");
+
+    // 1) Positive-only timestamps t = [1, 2, 3]: model starts at t=0, NOT t=1!
+    {
+        const std::vector<double> times = {1.0, 2.0, 3.0};
+        bng::analysis::DenseMatrix obs(3, 1, 0.0);
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            obs(i, 0) = 100.0 * std::exp(-1.0 * times[i]);
+        }
+        auto sseFn = bng::analysis::ParameterEstimation::makeBnglSseObjective(
+            *model, net, {"k"}, {"Atot"}, times, obs);
+        CHECK(sseFn({1.0}) == Approx(0.0).margin(1e-7));
+
+        const auto opt = bng::analysis::ParameterEstimation::nelderMead(
+            sseFn, {0.4}, {0.01}, {10.0});
+        REQUIRE(opt.bestParams.size() == 1);
+        CHECK(opt.bestParams[0] == Approx(1.0).margin(1e-4));
+        CHECK(opt.bestCost == Approx(0.0).margin(1e-6));
+    }
+
+    // 2) Unsorted timestamps with replicate measurements at t = 1.0
+    {
+        const std::vector<double> times = {2.0, 1.0, 1.0, 3.0};
+        bng::analysis::DenseMatrix obs(4, 1, 0.0);
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            obs(i, 0) = 100.0 * std::exp(-1.0 * times[i]);
+        }
+        auto sseFn = bng::analysis::ParameterEstimation::makeBnglSseObjective(
+            *model, net, {"k"}, {"Atot"}, times, obs);
+        CHECK(sseFn({1.0}) == Approx(0.0).margin(1e-7));
+    }
+
+    // 3) Single timestamp at t = 0.0
+    {
+        const std::vector<double> times = {0.0};
+        bng::analysis::DenseMatrix obs(1, 1, 100.0);
+        auto sseFn = bng::analysis::ParameterEstimation::makeBnglSseObjective(
+            *model, net, {"k"}, {"Atot"}, times, obs);
+        CHECK(sseFn({1.0}) == Approx(0.0).margin(1e-10));
+    }
+
+    // 4) Negative or non-finite timestamps are rejected up front
+    {
+        bng::analysis::DenseMatrix obs(2, 1, 1.0);
+        CHECK_THROWS_AS(
+            bng::analysis::ParameterEstimation::makeBnglSseObjective(
+                *model, net, {"k"}, {"Atot"}, {-0.5, 1.0}, obs),
+            std::runtime_error);
+        CHECK_THROWS_AS(
+            bng::analysis::ParameterEstimation::makeBnglSseObjective(
+                *model, net, {"k"}, {"Atot"}, {std::numeric_limits<double>::quiet_NaN(), 1.0}, obs),
+            std::runtime_error);
+    }
+}
