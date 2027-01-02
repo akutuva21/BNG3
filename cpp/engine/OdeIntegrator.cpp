@@ -105,6 +105,41 @@ bool containsArrheniusCall(const ast::Expression& expr) {
     return false;
 }
 
+ast::Expression rewriteArrheniusCallsForOde(
+    const ast::Expression& expr,
+    const std::function<ast::Expression(const ast::Expression&, const ast::Expression&)>& lowerCall) {
+    using Kind = ast::ExpressionKind;
+    if (expr.kind() == Kind::Function &&
+        toLowerAscii(expr.name()) == "arrhenius" &&
+        expr.args().size() == 2) {
+        return lowerCall(
+            rewriteArrheniusCallsForOde(expr.args()[0], lowerCall),
+            rewriteArrheniusCallsForOde(expr.args()[1], lowerCall));
+    }
+    if (expr.args().empty()) return expr;
+    std::vector<ast::Expression> newArgs;
+    newArgs.reserve(expr.args().size());
+    for (const auto& arg : expr.args()) {
+        newArgs.push_back(rewriteArrheniusCallsForOde(arg, lowerCall));
+    }
+    switch (expr.kind()) {
+    case Kind::Unary:
+        return ast::Expression::unary(expr.name(), std::move(newArgs[0]));
+    case Kind::Binary:
+        return ast::Expression::binary(expr.name(), std::move(newArgs[0]), std::move(newArgs[1]));
+    case Kind::Function:
+        return ast::Expression::function(expr.name(), std::move(newArgs));
+    case Kind::ObservableRef:
+        return ast::Expression::observableRef(expr.name(), std::move(newArgs));
+    case Kind::TableFunction:
+        return ast::Expression::tableFunction(
+            expr.tableXValues(), expr.tableYValues(), expr.tableFilePath(),
+            std::move(newArgs[0]), expr.tableMethod());
+    default:
+        return expr;
+    }
+}
+
 struct ExtractedArrhenius {
     ast::Expression phiExpr;
     ast::Expression eaExpr;
@@ -2729,19 +2764,33 @@ void OdeIntegrator::compile() {
                                     functionEvaluator_.expandFunctions(origRate));
                             } catch (...) {}
                         }
-                        if (!extractedArr.has_value()) continue;
-
-                        const ast::Expression& phiArg = extractedArr->phiExpr;
-                        const ast::Expression& eaArg = extractedArr->eaExpr;
-                        const std::optional<ast::Expression>& prefArg = extractedArr->prefactorExpr;
-                        const bool identicalDoubleArrhenius =
-                            originRule.getRates().size() == 2 &&
-                            originRule.getRates()[0].toString() == originRule.getRates()[1].toString();
-                        ast::Expression phiDirExpr =
-                            (reverseDirection &&
-                             (originRule.getRates().size() <= 1 || identicalDoubleArrhenius))
-                                ? ast::Expression::binary("-", ast::Expression::number(1.0), phiArg)
-                                : phiArg;
+                        std::optional<ast::Expression> expandedCompoundArr;
+                        if (!extractedArr.has_value()) {
+                            auto tryExpand = [&](const ast::Expression& candidate) {
+                                try {
+                                    const auto expanded = functionEvaluator_.expandFunctions(candidate);
+                                    if (containsArrheniusCall(expanded)) {
+                                        expandedCompoundArr = expanded;
+                                    }
+                                } catch (...) {}
+                            };
+                            if (rxn.getRateExpression().has_value()) {
+                                tryExpand(*rxn.getRateExpression());
+                            }
+                            if (!expandedCompoundArr.has_value()) {
+                                try {
+                                    tryExpand(parser::parseExpression(rxn.getRateLaw()));
+                                } catch (...) {}
+                            }
+                            if (!expandedCompoundArr.has_value() && !originRule.getRates().empty()) {
+                                const ast::Expression& origRate =
+                                    (reverseDirection && originRule.getRates().size() > 1)
+                                        ? originRule.getRates()[1]
+                                        : originRule.getRates()[0];
+                                tryExpand(origRate);
+                            }
+                            if (!expandedCompoundArr.has_value()) continue;
+                        }
 
                         std::optional<ast::Expression> deltaGExpr;
                         for (const auto& ep : model_.getEnergyPatterns()) {
@@ -2768,7 +2817,66 @@ void OdeIntegrator::compile() {
                             }
                         }
 
+                        const bool identicalDoubleArrhenius =
+                            originRule.getRates().size() == 2 &&
+                            originRule.getRates()[0].toString() == originRule.getRates()[1].toString();
+                        const bool invertPhi =
+                            reverseDirection &&
+                            (originRule.getRates().size() <= 1 || identicalDoubleArrhenius);
                         const bool isDelayed = rxn.getDelayExpression().has_value();
+
+                        if (!extractedArr.has_value()) {
+                            const bool promoteDynamic =
+                                !eventDependentParameterNames_.empty() &&
+                                (hasRuntimeRateDependencies(*expandedCompoundArr) ||
+                                 (barrierExpr.has_value() && hasRuntimeRateDependencies(*barrierExpr)) ||
+                                 (deltaGExpr.has_value() && hasRuntimeRateDependencies(*deltaGExpr)) ||
+                                 (directedWorkExpr.has_value() && hasRuntimeRateDependencies(*directedWorkExpr)));
+                            if (!promoteDynamic && !isDelayed) continue;
+
+                            ast::Expression effectiveDg = deltaGExpr.has_value()
+                                ? *deltaGExpr
+                                : ast::Expression::number(0.0);
+                            if (directedWorkExpr.has_value()) {
+                                effectiveDg = ast::Expression::binary(
+                                    "-", std::move(effectiveDg), *directedWorkExpr);
+                            }
+                            ast::Expression rateExpr = rewriteArrheniusCallsForOde(
+                                *expandedCompoundArr,
+                                [&](const ast::Expression& phiArg,
+                                    const ast::Expression& eaArg) -> ast::Expression {
+                                    ast::Expression phiDir = invertPhi
+                                        ? ast::Expression::binary("-", ast::Expression::number(1.0), phiArg)
+                                        : phiArg;
+                                    ast::Expression exponent = eaArg;
+                                    if (barrierExpr.has_value()) {
+                                        exponent = ast::Expression::binary(
+                                            "+", std::move(exponent), *barrierExpr);
+                                    }
+                                    exponent = ast::Expression::binary(
+                                        "+", std::move(exponent),
+                                        ast::Expression::binary("*", std::move(phiDir), effectiveDg));
+                                    return ast::Expression::function(
+                                        "exp", {ast::Expression::unary("-", std::move(exponent))});
+                                });
+                            if (promoteDynamic) {
+                                perRxnDerivedRateFunctions[rxnIdx] = rateExpr;
+                                perRxnDerivedRates.erase(rxnIdx);
+                                perRxnDerivedRuntimeRateConstants.erase(rxnIdx);
+                            }
+                            if (isDelayed && perRxnSourceRateExprs.count(rxnIdx) == 0) {
+                                perRxnSourceRateExprs[rxnIdx] = std::move(rateExpr);
+                            }
+                            continue;
+                        }
+
+                        const ast::Expression& phiArg = extractedArr->phiExpr;
+                        const ast::Expression& eaArg = extractedArr->eaExpr;
+                        const std::optional<ast::Expression>& prefArg = extractedArr->prefactorExpr;
+                        ast::Expression phiDirExpr = invertPhi
+                            ? ast::Expression::binary("-", ast::Expression::number(1.0), phiArg)
+                            : phiArg;
+
                         const bool promoteDynamic =
                             !eventDependentParameterNames_.empty() &&
                             (hasRuntimeRateDependencies(phiDirExpr) ||

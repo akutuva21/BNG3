@@ -3,40 +3,45 @@
 from __future__ import annotations
 
 import math
-import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
+from _extdep import require_extension
 
-import bionetgen
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-BNG_CPP = REPO_ROOT / "build" / "cpp" / "bng_cpp"
+require_extension()
+import bionetgen  # noqa: E402
 
 
-def _run_bng_cpp(tmp_path: Path, name: str, bngl: str) -> tuple[int, str, np.ndarray | None]:
+def _run_bng_cpp(
+    tmp_path: Path, name: str, bngl: str
+) -> tuple[int, str, np.ndarray | None]:
     bngl_path = tmp_path / f"{name}.bngl"
     bngl_path.write_text(bngl, encoding="utf-8")
-    proc = subprocess.run(
-        [str(BNG_CPP), str(bngl_path)],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    gdat_path = tmp_path / f"{name}.gdat"
+    out_dir = tmp_path / f"out_{name}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        bionetgen.run(str(bngl_path), out=str(out_dir), suppress=True)
+    except Exception as exc:
+        return 1, str(exc), None
+    gdat_path = out_dir / f"{name}.gdat"
     data = None
     if gdat_path.exists():
-        lines = [line.strip() for line in gdat_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        lines = [
+            line.strip()
+            for line in gdat_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
         if len(lines) >= 2:
-            data = np.array([[float(tok) for tok in line.split()] for line in lines[1:]])
-    return proc.returncode, (proc.stderr.strip() or proc.stdout.strip()), data
+            data = np.array(
+                [[float(tok) for tok in line.split()] for line in lines[1:]]
+            )
+    return 0, "", data
 
 
-def test_delay_evaluates_nonlinear_time_dependent_parameters_exactly(tmp_path: Path) -> None:
+def test_delay_evaluates_nonlinear_time_dependent_parameters_exactly(
+    tmp_path: Path,
+) -> None:
     """Bug RT-2027-01-02-01: historyParametersAt must not linearly interpolate
     nonlinear time-dependent parameters in delay(p, tau) or delayed reactions."""
     # 1. delay(sin(pi * time), 0.5) on [0, 1.5] with coarse n_steps=3:
@@ -155,7 +160,8 @@ def test_delayed_reaction_preserves_mass_in_nonlinear_time_varying_compartment(
 ) -> None:
     """Bug RT-2027-01-02-01 (compartment volume): delayed bimolecular reaction in a
     nonlinearly varying compartment must evaluate Vc(t - tau) exactly so completion
-    flux matches initiation flux and exact mass conservation AB(1.5) == 10 - A(1.0) holds."""
+    flux matches initiation flux and exact mass conservation AB(1.5) == 10 - A(1.0) holds.
+    """
     bngl = """
 begin model
 begin parameters
@@ -199,7 +205,8 @@ def test_event_trigger_rejects_non_invariant_dae_algebraic_denominator(
     tmp_path: Path,
 ) -> None:
     """Bug RT-2027-01-02-02 (DAE algebraic species): isProvablyStrictlyPositiveInvariant
-    must not treat an algebraic species as conserved merely because no reaction modifies it."""
+    must not treat an algebraic species as conserved merely because no reaction modifies it.
+    """
     bngl = """
 begin model
 begin parameters
@@ -246,7 +253,8 @@ def test_event_trigger_rejects_non_invariant_delayed_reaction_denominator(
     tmp_path: Path,
 ) -> None:
     """Bug RT-2027-01-02-02 (delayed reaction): reactant consumption at t and product
-    arrival at t + tau break instantaneous conservation of A + B, so A + B - 5 crosses 0."""
+    arrival at t + tau break instantaneous conservation of A + B, so A + B - 5 crosses 0.
+    """
     bngl = """
 begin model
 begin parameters
@@ -340,3 +348,174 @@ simulate({method=>"ode",t_end=>10.0,n_steps=>20,steady_state=>1})
     assert data[-1, 3] == pytest.approx(10.0, rel=1e-4, abs=1e-4)
     # Once genuinely constant over a full delay window, steady_state still stops early.
     assert data[-1, 0] < 10.0
+
+
+def _exact_binding_a_at_t(kf: float, kr: float, a0: float, t_end: float) -> float:
+    """Exact closed-form solution for dA/dt = -kf*A^2 + kr*(a0 - A), A(0)=a0."""
+    # Roots of -kf*A^2 - kr*A + kr*a0 = 0:
+    disc = math.sqrt(kr * kr + 4.0 * kf * kr * a0)
+    r1 = (-kr + disc) / (2.0 * kf)  # positive equilibrium A_eq
+    r2 = (-kr - disc) / (2.0 * kf)  # negative root
+    # (A - r1)/(A - r2) = ((a0 - r1)/(a0 - r2)) * exp(-kf * (r1 - r2) * t)
+    ratio = ((a0 - r1) / (a0 - r2)) * math.exp(-kf * (r1 - r2) * t_end)
+    return (r1 - r2 * ratio) / (1.0 - ratio)
+
+
+@pytest.mark.parametrize(
+    ("label", "fn_block", "rate_expr", "kf_expected"),
+    [
+        ("sum_k0_arrhenius", "", "k0 + Arrhenius(phi, Ea0)", 0.5 + 1.0),
+        (
+            "sum_two_arrhenius",
+            "",
+            "Arrhenius(phi, Ea0) + Arrhenius(phi, Ea1)",
+            1.0 + math.exp(-1.0),
+        ),
+        (
+            "user_func_compound_arrhenius",
+            "begin functions\n  f_rate() = k0 + Arrhenius(phi, Ea0)\nend functions\n",
+            "f_rate()",
+            0.5 + 1.0,
+        ),
+    ],
+)
+def test_compound_arrhenius_expressions_preserve_energy_patterns(
+    tmp_path: Path, label: str, fn_block: str, rate_expr: str, kf_expected: float
+) -> None:
+    """Bug RT-2027-01-02-04: compound expressions containing Arrhenius(phi, Ea) must
+    lower every Arrhenius sub-expression with deltaG/phi/barriers rather than falling
+    back to bare exp(-Ea)."""
+    exact_a = _exact_binding_a_at_t(kf_expected, 0.5, 10.0, 2.0)
+    for sparse in (0, 1):
+        bngl = f"""
+begin model
+begin parameters
+  k0 0.5
+  phi 0.5
+  Ea0 1.0
+  Ea1 2.0
+  G_AB -2.0
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b) 10
+  B(a) 10
+end seed species
+begin observables
+  Molecules Atot A(b)
+  Molecules AB A(b!1).B(a!1)
+end observables
+begin energy patterns
+  A(b!1).B(a!1) G_AB
+end energy patterns
+{fn_block}begin reaction rules
+  A(b) + B(a) -> A(b!1).B(a!1) {rate_expr}
+  A(b!1).B(a!1) -> A(b) + B(a) 0.5
+end reaction rules
+end model
+generate_network({{overwrite=>1}})
+simulate({{method=>"ode",t_end=>2.0,n_steps=>4,atol=>1e-10,rtol=>1e-10,sparse=>{sparse}}})
+"""
+        rc, msg, data = _run_bng_cpp(tmp_path, f"carr_{label}_sp{sparse}", bngl)
+        assert rc == 0, msg
+        assert data is not None
+        assert data[-1, 1] == pytest.approx(exact_a, rel=1e-6, abs=1e-6)
+
+
+def test_compound_arrhenius_with_dynamic_observable_and_event_mutated_energy(
+    tmp_path: Path,
+) -> None:
+    """Bug RT-2027-01-02-04 (dynamic/event): compound Arrhenius expressions referencing
+    observables or event-mutated energy parameters must preserve Boltzmann kinetics."""
+    # Event mutates G_AB from 0.0 to -4.0 at t = 1.0 in k0 + Arrhenius(phi, Ea0).
+    # For t >= 1: kf = 0.5 + exp(-(1.0 + 0.5*(-4.0))) = 0.5 + exp(1.0).
+    kf_after = 0.5 + math.exp(1.0)
+    kr = 0.5
+    disc = math.sqrt(kr * kr + 4.0 * kf_after * kr * 10.0)
+    a_eq_exact = (-kr + disc) / (2.0 * kf_after)
+    bngl_ev = """
+begin model
+begin parameters
+  k0 0.5
+  phi 0.5
+  Ea0 1.0
+  G_AB 0.0
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b) 10
+  B(a) 10
+end seed species
+begin observables
+  Molecules Atot A(b)
+  Molecules AB A(b!1).B(a!1)
+end observables
+begin energy patterns
+  A(b!1).B(a!1) G_AB
+end energy patterns
+begin reaction rules
+  A(b) + B(a) -> A(b!1).B(a!1) k0 + Arrhenius(phi, Ea0)
+  A(b!1).B(a!1) -> A(b) + B(a) 0.5
+end reaction rules
+begin bng3_events version 1
+  event "change_G"
+  trigger: time >= 1.0
+  initial_value: true
+  persistent: true
+  use_values_from_trigger_time: true
+  assignment: G_AB = -4.0
+  end event
+end bng3_events
+end model
+generate_network({overwrite=>1})
+simulate({method=>"ode",t_end=>20.0,n_steps=>20,atol=>1e-10,rtol=>1e-10})
+"""
+    rc, msg, data = _run_bng_cpp(tmp_path, "carr_ev", bngl_ev)
+    assert rc == 0, msg
+    assert data is not None
+    assert data[-1, 1] == pytest.approx(a_eq_exact, rel=1e-5, abs=1e-5)
+
+    # Observable-dependent conditional containing Arrhenius(phi, Ea0) with G_AB = -2.0:
+    # Since Atot > 0 always, `if(Atot > 0, Arrhenius(phi, Ea0), 0.0)` equals Arrhenius(phi, Ea0)
+    # with kf = exp(-(1.0 + 0.5*(-2.0))) = 1.0.
+    exact_a_if = _exact_binding_a_at_t(1.0, 0.5, 10.0, 2.0)
+    bngl_if = """
+begin model
+begin parameters
+  phi 0.5
+  Ea0 1.0
+  G_AB -2.0
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b) 10
+  B(a) 10
+end seed species
+begin observables
+  Molecules Atot A(b)
+  Molecules AB A(b!1).B(a!1)
+end observables
+begin energy patterns
+  A(b!1).B(a!1) G_AB
+end energy patterns
+begin reaction rules
+  A(b) + B(a) -> A(b!1).B(a!1) if(Atot > 0, Arrhenius(phi, Ea0), 0.0)
+  A(b!1).B(a!1) -> A(b) + B(a) 0.5
+end reaction rules
+end model
+generate_network({overwrite=>1})
+simulate({method=>"ode",t_end=>2.0,n_steps=>4,atol=>1e-10,rtol=>1e-10})
+"""
+    rc_if, msg_if, data_if = _run_bng_cpp(tmp_path, "carr_if", bngl_if)
+    assert rc_if == 0, msg_if
+    assert data_if is not None
+    assert data_if[-1, 1] == pytest.approx(exact_a_if, rel=1e-6, abs=1e-6)
