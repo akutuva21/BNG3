@@ -3,7 +3,6 @@
 #include "nfnext/types.hpp"
 
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <map>

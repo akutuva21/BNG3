@@ -17,7 +17,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
-#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -33,7 +32,6 @@
 #include "parser/ParseBngl.hpp"
 #include "compile/CompiledModel.hpp"
 #include "compile/CompiledRateLaw.hpp"
-#include "compile/Document.hpp"
 #include "compile/TotalRate.hpp"
 #include "compile/UnitAnalysis.hpp"
 #include "io/NetWriter.hpp"

@@ -1,8 +1,6 @@
 #include "IdentityContract.hpp"
 
 #include <algorithm>
-#include <unordered_map>
-#include <unordered_set>
 
 #include "BNGcore.hpp"
 #include "List.hpp"

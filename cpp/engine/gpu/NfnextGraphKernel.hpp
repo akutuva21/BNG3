@@ -3,7 +3,6 @@
 #include "engine/gpu/NfnextGpuBackend.hpp"
 #include "engine/gpu/NfnextUnaryStateKernel.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>

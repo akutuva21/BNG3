@@ -8,10 +8,8 @@
 #include <functional>
 #include <map>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "atomizer/math_builtins.hpp"
 #include "atomizer/math_expr.hpp"

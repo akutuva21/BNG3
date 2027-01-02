@@ -8,7 +8,6 @@
 #include <array>
 #include <limits>
 #include <set>
-#include <sstream>
 
 namespace nfnext {
 namespace {

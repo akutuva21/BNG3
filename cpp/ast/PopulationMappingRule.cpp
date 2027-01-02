@@ -10,15 +10,15 @@
 #include "Model.hpp"
 
 #include <algorithm>
-#include <regex>
-#include <sstream>
+#include <cctype>
+#include <cstddef>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "core/BNGcore.hpp"
 #include "parser/ParseBngl.hpp"
-#include "parser/antlr_compat.hpp"
 
 
 namespace bng::ast {
@@ -42,6 +42,69 @@ void rtrim(std::string& s) {
 void trim(std::string& s) {
     ltrim(s);
     rtrim(s);
+}
+
+bool isRuleLabelChar(unsigned char ch) {
+    return std::isalnum(ch) != 0 || ch == '_' || ch == '*' || std::isspace(ch) != 0;
+}
+
+// Match ^([\w\s*]+):\s* or ^(\d+)\s+ at the start of str.
+bool extractLeadingRuleName(std::string& str, std::string& name) {
+    std::size_t pos = 0;
+    while (pos < str.size() && isRuleLabelChar(static_cast<unsigned char>(str[pos]))) {
+        ++pos;
+    }
+    if (pos > 0 && pos < str.size() && str[pos] == ':') {
+        name = str.substr(0, pos);
+        ++pos;
+        while (pos < str.size() && std::isspace(static_cast<unsigned char>(str[pos])) != 0) {
+            ++pos;
+        }
+        str.erase(0, pos);
+        return true;
+    }
+
+    pos = 0;
+    while (pos < str.size() && std::isdigit(static_cast<unsigned char>(str[pos])) != 0) {
+        ++pos;
+    }
+    if (pos > 0 && pos < str.size() && std::isspace(static_cast<unsigned char>(str[pos])) != 0) {
+        name = str.substr(0, pos);
+        while (pos < str.size() && std::isspace(static_cast<unsigned char>(str[pos])) != 0) {
+            ++pos;
+        }
+        str.erase(0, pos);
+        return true;
+    }
+    return false;
+}
+
+// Match and remove standalone whitespace-delimited TotalRate tokens: (^|\s)TotalRate(\s|$).
+bool stripTotalRateToken(std::string& str) {
+    constexpr std::string_view kToken = "TotalRate";
+    bool found = false;
+    std::size_t searchFrom = 0;
+    while (true) {
+        const std::size_t pos = str.find(kToken, searchFrom);
+        if (pos == std::string::npos) {
+            break;
+        }
+        const bool leftOk =
+            (pos == 0) || (std::isspace(static_cast<unsigned char>(str[pos - 1])) != 0);
+        const std::size_t after = pos + kToken.size();
+        const bool rightOk =
+            (after == str.size()) || (std::isspace(static_cast<unsigned char>(str[after])) != 0);
+        if (leftOk && rightOk) {
+            found = true;
+            const std::size_t eraseStart = (pos > 0) ? (pos - 1) : 0;
+            const std::size_t eraseEnd = (after < str.size()) ? (after + 1) : after;
+            str.replace(eraseStart, eraseEnd - eraseStart, " ");
+            searchFrom = eraseStart + 1;
+        } else {
+            searchFrom = pos + 1;
+        }
+    }
+    return found;
 }
 
 // Helper: check if node is a bond node
@@ -129,17 +192,7 @@ PopulationMappingRuleResult newPopulationMappingRule(
 
     // ---- Extract optional name/label (Perl lines 26-36) ----
     std::string name;
-    // Check for alphanumeric name followed by colon: name: ...
-    std::regex nameColonRe("^([\\w\\s*]+):\\s*");
-    std::regex indexRe("^(\\d+)\\s+");
-    std::smatch match;
-    if (std::regex_search(str, match, nameColonRe)) {
-        name = match[1].str();
-        str = match.suffix().str();
-    } else if (std::regex_search(str, match, indexRe)) {
-        name = match[1].str();
-        str = match.suffix().str();
-    }
+    extractLeadingRuleName(str, name);
 
     // ---- Data structures for reactants, products, and references ----
     // Perl lines 43-48
@@ -423,13 +476,9 @@ PopulationMappingRuleResult newPopulationMappingRule(
 
     // Check for TotalRate attribute (Perl lines 233-235)
     bool totalRate = false;
-    {
-        std::regex totalRateRe("(^|\\s)TotalRate(\\s|$)");
-        if (std::regex_search(str, totalRateRe)) {
-            totalRate = true;
-            str = std::regex_replace(str, totalRateRe, " ");
-            trim(str);
-        }
+    if (stripTotalRateToken(str)) {
+        totalRate = true;
+        trim(str);
     }
 
     // Parse rate law expression

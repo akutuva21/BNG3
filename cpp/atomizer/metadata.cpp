@@ -9,9 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <map>
 #include <set>
-#include <unordered_map>
 #include <variant>
 
 namespace bng::atomizer {
