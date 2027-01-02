@@ -5244,7 +5244,7 @@ BNGLGenerationResult generate_bngl(
         std::string state_compartment =
             (promoted_event_parameters.count(variable) > 0) ? std::string{} : default_compartment;
         if (!state_compartment.empty()) {
-            structure.add_compartment(state_compartment);
+            structure.add_compartment(standardize_name(state_compartment));
         }
         structure.renumber_bonds();
 
