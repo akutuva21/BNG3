@@ -105,6 +105,41 @@ bool containsArrheniusCall(const ast::Expression& expr) {
     return false;
 }
 
+ast::Expression rewriteArrheniusCallsForOde(
+    const ast::Expression& expr,
+    const std::function<ast::Expression(const ast::Expression&, const ast::Expression&)>& lowerCall) {
+    using Kind = ast::ExpressionKind;
+    if (expr.kind() == Kind::Function &&
+        toLowerAscii(expr.name()) == "arrhenius" &&
+        expr.args().size() == 2) {
+        return lowerCall(
+            rewriteArrheniusCallsForOde(expr.args()[0], lowerCall),
+            rewriteArrheniusCallsForOde(expr.args()[1], lowerCall));
+    }
+    if (expr.args().empty()) return expr;
+    std::vector<ast::Expression> newArgs;
+    newArgs.reserve(expr.args().size());
+    for (const auto& arg : expr.args()) {
+        newArgs.push_back(rewriteArrheniusCallsForOde(arg, lowerCall));
+    }
+    switch (expr.kind()) {
+    case Kind::Unary:
+        return ast::Expression::unary(expr.name(), std::move(newArgs[0]));
+    case Kind::Binary:
+        return ast::Expression::binary(expr.name(), std::move(newArgs[0]), std::move(newArgs[1]));
+    case Kind::Function:
+        return ast::Expression::function(expr.name(), std::move(newArgs));
+    case Kind::ObservableRef:
+        return ast::Expression::observableRef(expr.name(), std::move(newArgs));
+    case Kind::TableFunction:
+        return ast::Expression::tableFunction(
+            expr.tableXValues(), expr.tableYValues(), expr.tableFilePath(),
+            std::move(newArgs[0]), expr.tableMethod());
+    default:
+        return expr;
+    }
+}
+
 struct ExtractedArrhenius {
     ast::Expression phiExpr;
     ast::Expression eaExpr;
@@ -2729,19 +2764,33 @@ void OdeIntegrator::compile() {
                                     functionEvaluator_.expandFunctions(origRate));
                             } catch (...) {}
                         }
-                        if (!extractedArr.has_value()) continue;
-
-                        const ast::Expression& phiArg = extractedArr->phiExpr;
-                        const ast::Expression& eaArg = extractedArr->eaExpr;
-                        const std::optional<ast::Expression>& prefArg = extractedArr->prefactorExpr;
-                        const bool identicalDoubleArrhenius =
-                            originRule.getRates().size() == 2 &&
-                            originRule.getRates()[0].toString() == originRule.getRates()[1].toString();
-                        ast::Expression phiDirExpr =
-                            (reverseDirection &&
-                             (originRule.getRates().size() <= 1 || identicalDoubleArrhenius))
-                                ? ast::Expression::binary("-", ast::Expression::number(1.0), phiArg)
-                                : phiArg;
+                        std::optional<ast::Expression> expandedCompoundArr;
+                        if (!extractedArr.has_value()) {
+                            auto tryExpand = [&](const ast::Expression& candidate) {
+                                try {
+                                    const auto expanded = functionEvaluator_.expandFunctions(candidate);
+                                    if (containsArrheniusCall(expanded)) {
+                                        expandedCompoundArr = expanded;
+                                    }
+                                } catch (...) {}
+                            };
+                            if (rxn.getRateExpression().has_value()) {
+                                tryExpand(*rxn.getRateExpression());
+                            }
+                            if (!expandedCompoundArr.has_value()) {
+                                try {
+                                    tryExpand(parser::parseExpression(rxn.getRateLaw()));
+                                } catch (...) {}
+                            }
+                            if (!expandedCompoundArr.has_value() && !originRule.getRates().empty()) {
+                                const ast::Expression& origRate =
+                                    (reverseDirection && originRule.getRates().size() > 1)
+                                        ? originRule.getRates()[1]
+                                        : originRule.getRates()[0];
+                                tryExpand(origRate);
+                            }
+                            if (!expandedCompoundArr.has_value()) continue;
+                        }
 
                         std::optional<ast::Expression> deltaGExpr;
                         for (const auto& ep : model_.getEnergyPatterns()) {
@@ -2768,7 +2817,66 @@ void OdeIntegrator::compile() {
                             }
                         }
 
+                        const bool identicalDoubleArrhenius =
+                            originRule.getRates().size() == 2 &&
+                            originRule.getRates()[0].toString() == originRule.getRates()[1].toString();
+                        const bool invertPhi =
+                            reverseDirection &&
+                            (originRule.getRates().size() <= 1 || identicalDoubleArrhenius);
                         const bool isDelayed = rxn.getDelayExpression().has_value();
+
+                        if (!extractedArr.has_value()) {
+                            const bool promoteDynamic =
+                                !eventDependentParameterNames_.empty() &&
+                                (hasRuntimeRateDependencies(*expandedCompoundArr) ||
+                                 (barrierExpr.has_value() && hasRuntimeRateDependencies(*barrierExpr)) ||
+                                 (deltaGExpr.has_value() && hasRuntimeRateDependencies(*deltaGExpr)) ||
+                                 (directedWorkExpr.has_value() && hasRuntimeRateDependencies(*directedWorkExpr)));
+                            if (!promoteDynamic && !isDelayed) continue;
+
+                            ast::Expression effectiveDg = deltaGExpr.has_value()
+                                ? *deltaGExpr
+                                : ast::Expression::number(0.0);
+                            if (directedWorkExpr.has_value()) {
+                                effectiveDg = ast::Expression::binary(
+                                    "-", std::move(effectiveDg), *directedWorkExpr);
+                            }
+                            ast::Expression rateExpr = rewriteArrheniusCallsForOde(
+                                *expandedCompoundArr,
+                                [&](const ast::Expression& phiArg,
+                                    const ast::Expression& eaArg) -> ast::Expression {
+                                    ast::Expression phiDir = invertPhi
+                                        ? ast::Expression::binary("-", ast::Expression::number(1.0), phiArg)
+                                        : phiArg;
+                                    ast::Expression exponent = eaArg;
+                                    if (barrierExpr.has_value()) {
+                                        exponent = ast::Expression::binary(
+                                            "+", std::move(exponent), *barrierExpr);
+                                    }
+                                    exponent = ast::Expression::binary(
+                                        "+", std::move(exponent),
+                                        ast::Expression::binary("*", std::move(phiDir), effectiveDg));
+                                    return ast::Expression::function(
+                                        "exp", {ast::Expression::unary("-", std::move(exponent))});
+                                });
+                            if (promoteDynamic) {
+                                perRxnDerivedRateFunctions[rxnIdx] = rateExpr;
+                                perRxnDerivedRates.erase(rxnIdx);
+                                perRxnDerivedRuntimeRateConstants.erase(rxnIdx);
+                            }
+                            if (isDelayed && perRxnSourceRateExprs.count(rxnIdx) == 0) {
+                                perRxnSourceRateExprs[rxnIdx] = std::move(rateExpr);
+                            }
+                            continue;
+                        }
+
+                        const ast::Expression& phiArg = extractedArr->phiExpr;
+                        const ast::Expression& eaArg = extractedArr->eaExpr;
+                        const std::optional<ast::Expression>& prefArg = extractedArr->prefactorExpr;
+                        ast::Expression phiDirExpr = invertPhi
+                            ? ast::Expression::binary("-", ast::Expression::number(1.0), phiArg)
+                            : phiArg;
+
                         const bool promoteDynamic =
                             !eventDependentParameterNames_.empty() &&
                             (hasRuntimeRateDependencies(phiDirExpr) ||
@@ -5197,14 +5305,86 @@ std::unordered_map<std::string, double> OdeIntegrator::historyParametersAt(
     const auto left = std::prev(right);
     if (time <= left->time ||
         !(right->time > left->time)) return left->parameters;
-    const double fraction = (time - left->time) / (right->time - left->time);
     auto values = left->parameters;
-    for (const auto& [name, rightValue] : right->parameters) {
-        const auto found = left->parameters.find(name);
-        if (found != left->parameters.end()) {
-            values[name] = found->second + fraction * (rightValue - found->second);
-        } else {
-            values[name] = rightValue;
+    const auto& params = model_.getParameters();
+    bool hasTimeDepParam = false;
+    for (const auto& p : params.all()) {
+        if (params.isTimeDependent(p.getName())) {
+            hasTimeDepParam = true;
+            break;
+        }
+    }
+    const auto& compartments = model_.getCompartments();
+    const bool hasExprComp = std::any_of(
+        compartments.begin(), compartments.end(),
+        [](const ast::Compartment& c) { return c.getVolumeExpression().has_value(); });
+    if (hasTimeDepParam || hasExprComp) {
+        const double modelTime = expressionClock(time);
+        const auto& leftEventParams = left->eventParameters;
+        std::unordered_set<std::string> visiting;
+        std::function<double(const std::string&)> resolveParam =
+            [&](const std::string& depName) -> double {
+                if (isClockSymbol(depName)) return modelTime;
+                const auto evIt = leftEventParams.find(depName);
+                if (evIt != leftEventParams.end()) return evIt->second;
+                if (params.contains(depName) && params.isTimeDependent(depName)) {
+                    if (!visiting.insert(depName).second) {
+                        throw std::runtime_error(
+                            "Circular parameter dependency detected at '" + depName + "'");
+                    }
+                    const double v = functionEvaluator_.evaluate(
+                        params.get(depName).getExpression(), resolveParam, modelTime);
+                    visiting.erase(depName);
+                    return v;
+                }
+                const auto baseIt = left->parameters.find(depName);
+                if (baseIt != left->parameters.end()) return baseIt->second;
+                if (functionIndex_.find(depName) != functionIndex_.end()) {
+                    return functionEvaluator_.evaluate(
+                        ast::Expression::identifier(depName), resolveParam, modelTime);
+                }
+                return params.evaluate(depName, modelTime);
+            };
+        if (hasTimeDepParam) {
+            for (const auto& p : params.all()) {
+                const auto& pName = p.getName();
+                if (!params.isTimeDependent(pName)) continue;
+                if (leftEventParams.find(pName) != leftEventParams.end()) continue;
+                try {
+                    values[pName] = resolveParam(pName);
+                } catch (...) {}
+            }
+        }
+        if (hasExprComp) {
+            const auto histState = historyStateAt(time, session);
+            std::vector<double> histGroups;
+            if (histState.size() == nSpecies_) {
+                updateGroups(histState.data(), histGroups);
+            }
+            std::function<double(const std::string&)> resolveComp =
+                [&](const std::string& sym) -> double {
+                    if (isClockSymbol(sym)) return modelTime;
+                    const auto obsIt = observableIndex_.find(sym);
+                    if (obsIt != observableIndex_.end() &&
+                        obsIt->second < histGroups.size()) {
+                        return histGroups[obsIt->second];
+                    }
+                    const auto valIt = values.find(sym);
+                    if (valIt != values.end()) return valIt->second;
+                    if (functionIndex_.find(sym) != functionIndex_.end()) {
+                        return functionEvaluator_.evaluate(
+                            ast::Expression::identifier(sym), resolveComp, modelTime);
+                    }
+                    return resolveParam(sym);
+                };
+            for (const auto& comp : compartments) {
+                if (!comp.getVolumeExpression().has_value()) continue;
+                try {
+                    values[std::string(kCompartmentVolumePrefix) + comp.getName()] =
+                        functionEvaluator_.evaluate(
+                            *comp.getVolumeExpression(), resolveComp, modelTime);
+                } catch (...) {}
+            }
         }
     }
     return values;
@@ -5467,6 +5647,7 @@ void OdeIntegrator::recordHistoryPointAtDerivTime(
     point.derivative = std::move(derivative);
     populateHistoryParameters(derivTime, state, session->eventParameterValues,
                               point.parameters);
+    point.eventParameters = session->eventParameterValues;
     if (!appendDuplicate && !session->history.empty() &&
         !(time > session->history.back().time)) {
         session->history.back() = std::move(point);
@@ -5487,6 +5668,7 @@ void OdeIntegrator::recordHistoryJump(double time,
     point.derivative = std::move(derivative);
     populateHistoryParameters(time, state, session->eventParameterValues,
                               point.parameters);
+    point.eventParameters = session->eventParameterValues;
     session->history.push_back(std::move(point));
     const double discTol =
         64.0 * std::numeric_limits<double>::epsilon() *
@@ -7766,19 +7948,45 @@ bool OdeIntegrator::steadyStateReached(
         const double historyStart = activeSimulationSession_ != nullptr
             ? activeSimulationSession_->startTime
             : options.tStart;
+        double maxDelay = 0.0;
         for (const double delay : historyDelays_) {
+            maxDelay = std::max(maxDelay, delay);
             if (time < historyStart + delay) {
                 return false;
             }
         }
-        if (activeSimulationSession_ != nullptr &&
-            !activeSimulationSession_->history.empty()) {
-            for (const double delay : historyDelays_) {
-                const auto laggedState = historyStateAt(time - delay);
-                for (std::size_t i = 0; i < nSpecies_ && i < laggedState.size(); ++i) {
-                    const double diff = state[i] - laggedState[i];
-                    if (!std::isfinite(diff) || std::abs(diff) > options.steadyStateTol) {
-                        return false;
+        if (activeSimulationSession_ != nullptr) {
+            const double windowStart = time - maxDelay;
+            const double windowTol =
+                64.0 * std::numeric_limits<double>::epsilon() *
+                std::max(1.0, std::max(std::abs(time), std::abs(windowStart)));
+            for (const double disc : activeSimulationSession_->discontinuities) {
+                if (disc > windowStart - windowTol && disc <= time + windowTol) {
+                    return false;
+                }
+            }
+            if (!activeSimulationSession_->history.empty()) {
+                for (const double delay : historyDelays_) {
+                    const auto laggedState = historyStateAt(time - delay);
+                    for (std::size_t i = 0; i < nSpecies_ && i < laggedState.size(); ++i) {
+                        const double diff = state[i] - laggedState[i];
+                        if (!std::isfinite(diff) || std::abs(diff) > options.steadyStateTol) {
+                            return false;
+                        }
+                    }
+                }
+                const auto& hist = activeSimulationSession_->history;
+                auto it = std::lower_bound(
+                    hist.begin(), hist.end(), windowStart - windowTol,
+                    [](const SimulationSession::HistoryPoint& pt, double tVal) {
+                        return pt.time < tVal;
+                    });
+                for (; it != hist.end() && it->time <= time + windowTol; ++it) {
+                    for (std::size_t i = 0; i < nSpecies_ && i < it->state.size(); ++i) {
+                        const double diff = state[i] - it->state[i];
+                        if (!std::isfinite(diff) || std::abs(diff) > options.steadyStateTol) {
+                            return false;
+                        }
                     }
                 }
             }
@@ -8032,16 +8240,36 @@ bool OdeIntegrator::isProvablyStrictlyPositiveInvariant(
         return constantOffset > 0.0 && std::isfinite(constantOffset);
     }
 
-    // 1. Stoichiometric conservation across every reaction in the network.
-    for (const auto& rxn : network_.reactions.all()) {
-        double netChange = 0.0;
-        for (const auto prod : rxn.getProducts()) {
-            if (prod < nSpecies_) netChange += speciesWeights[prod];
+    // 1. Algebraic DAE species are governed by constraints, not reaction stoichiometry.
+    for (const auto algIdx : algebraicSpeciesIndices_) {
+        if (algIdx < nSpecies_ && std::abs(speciesWeights[algIdx]) > 1e-12) {
+            return false;
         }
-        for (const auto react : rxn.getReactants()) {
-            if (react < nSpecies_) netChange -= speciesWeights[react];
+    }
+
+    // 2. Stoichiometric conservation across every reaction in the network.
+    //    Fixed species are held constant by derivs(), so they do not cancel
+    //    changes in non-fixed species. Consuming delayed reactions remove
+    //    reactants at t and create products at t + tau, so reactant and product
+    //    changes must vanish separately to stay invariant during transit.
+    for (const auto& rxn : compiledRxns_) {
+        double prodChange = 0.0;
+        for (const auto prod : rxn.productIndices) {
+            if (prod < nSpecies_ && !fixedSpecies_[prod]) {
+                prodChange += speciesWeights[prod];
+            }
         }
-        if (std::abs(netChange) > 1e-12) {
+        double reactChange = 0.0;
+        for (const auto react : rxn.reactantIndices) {
+            if (react < nSpecies_ && !fixedSpecies_[react]) {
+                reactChange += speciesWeights[react];
+            }
+        }
+        if (rxn.delay > 0.0 && !rxn.nonConsuming) {
+            if (std::abs(reactChange) > 1e-12 || std::abs(prodChange) > 1e-12) {
+                return false;
+            }
+        } else if (std::abs(prodChange - reactChange) > 1e-12) {
             return false;
         }
     }

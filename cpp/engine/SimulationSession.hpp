@@ -19,6 +19,7 @@ struct SimulationSession {
         std::vector<double> state;
         std::vector<double> derivative;
         std::unordered_map<std::string, double> parameters;
+        std::unordered_map<std::string, double> eventParameters;
     };
 
     struct PendingCompletion {

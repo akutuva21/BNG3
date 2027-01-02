@@ -1676,14 +1676,64 @@ bool containsImplicitSaturatingMacroForArity(
     return false;
 }
 
+ast::Expression expandForArrhenius(
+    const ast::Expression& expr, const ast::Model& model) {
+    return ast::partialEvaluate(
+        expandParameterizedModelFunctions(expr, model.getFunctions(), 0, true),
+        model.getFunctions());
+}
+
+bool containsExpandedArrhenius(
+    const ast::Expression& expr, const ast::Model& model) {
+    if (containsArrheniusCall(expr)) return true;
+    return containsArrheniusCall(expandForArrhenius(expr, model));
+}
+
+ast::Expression rewriteArrheniusCalls(
+    const ast::Expression& expr,
+    const std::function<ast::Expression(const ast::Expression&, const ast::Expression&)>& lowerCall) {
+    using Kind = ast::ExpressionKind;
+    if (expr.kind() == Kind::Function) {
+        std::string lo = expr.name();
+        std::transform(lo.begin(), lo.end(), lo.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        if (lo == "arrhenius" && expr.args().size() == 2) {
+            return lowerCall(
+                rewriteArrheniusCalls(expr.args()[0], lowerCall),
+                rewriteArrheniusCalls(expr.args()[1], lowerCall));
+        }
+    }
+    if (expr.args().empty()) return expr;
+    std::vector<ast::Expression> newArgs;
+    newArgs.reserve(expr.args().size());
+    for (const auto& arg : expr.args()) {
+        newArgs.push_back(rewriteArrheniusCalls(arg, lowerCall));
+    }
+    switch (expr.kind()) {
+    case Kind::Unary:
+        return ast::Expression::unary(expr.name(), std::move(newArgs[0]));
+    case Kind::Binary:
+        return ast::Expression::binary(expr.name(), std::move(newArgs[0]), std::move(newArgs[1]));
+    case Kind::Function:
+        return ast::Expression::function(expr.name(), std::move(newArgs));
+    case Kind::ObservableRef:
+        return ast::Expression::observableRef(expr.name(), std::move(newArgs));
+    case Kind::TableFunction:
+        return ast::Expression::tableFunction(
+            expr.tableXValues(), expr.tableYValues(), expr.tableFilePath(),
+            std::move(newArgs[0]), expr.tableMethod());
+    default:
+        return expr;
+    }
+}
+
 std::optional<ArrheniusInfo> extractExpandedArrhenius(
     const ast::Expression& expr, const ast::Model& model) {
     if (auto direct = extractArrheniusFromAst(expr); direct.has_value()) {
         return direct;
     }
-    const auto expanded = ast::partialEvaluate(
-        expandParameterizedModelFunctions(expr, model.getFunctions(), 0, true),
-        model.getFunctions());
+    const auto expanded = expandForArrhenius(expr, model);
     return extractArrheniusFromAst(expanded);
 }
 
@@ -2249,7 +2299,7 @@ std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRatePara
         const std::string reverseRuleName = "_reverse__" + ruleName;
         if (derived.find(reverseRuleName) != derived.end()) return;
         const auto& rawReverseRate = rule.getRates()[1];
-        if (extractExpandedArrhenius(rawReverseRate, model).has_value()) {
+        if (containsExpandedArrhenius(rawReverseRate, model)) {
             return;
         }
         const auto reverseRateExprObj = ast::partialEvaluate(
@@ -2434,7 +2484,7 @@ std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRatePara
     // reverse rate expression on bidirectional rules.
     if ((rateExprObj.kind() == ast::ExpressionKind::Function &&
          builtinRateLawFunctions.count(rateExprObj.name()) > 0) ||
-        extractExpandedArrhenius(sourceRateExprObj, model).has_value()) {
+        containsExpandedArrhenius(sourceRateExprObj, model)) {
             maybeDeriveReverseRate();
             continue;
         }
@@ -2881,7 +2931,7 @@ std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRatePara
             const bool ruleHasArrhenius = std::any_of(
                 rule.getRates().begin(), rule.getRates().end(),
                 [&](const ast::Expression& rate) {
-                    return extractExpandedArrhenius(rate, model).has_value() ||
+                    return containsExpandedArrhenius(rate, model) ||
                            parseArrhenius(rate.toBnglString()).has_value();
                 });
             if (ruleHasArrhenius && !compile::energy::generalEnergyEnabled()) {
@@ -2899,14 +2949,26 @@ std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRatePara
             if (derived.find(reaction.getOriginRuleName()) != derived.end()) continue;
             bool hasArrhenius =
                 (reaction.getRateExpression().has_value() &&
-                 extractExpandedArrhenius(*reaction.getRateExpression(), model).has_value()) ||
+                 containsExpandedArrhenius(*reaction.getRateExpression(), model)) ||
                 parseArrhenius(reaction.getRateLaw()).has_value();
             if (!hasArrhenius && !reaction.getRateExpression().has_value()) {
                 for (const auto& fn : model.getFunctions()) {
                     if (fn.getArgs().empty() && fn.getName() == reaction.getRateLaw()) {
-                        hasArrhenius = extractExpandedArrhenius(fn.getExpression(), model).has_value();
+                        hasArrhenius = containsExpandedArrhenius(fn.getExpression(), model);
                         break;
                     }
+                }
+            }
+            if (!hasArrhenius) {
+                std::string loLaw = reaction.getRateLaw();
+                std::transform(loLaw.begin(), loLaw.end(), loLaw.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::tolower(c));
+                });
+                if (loLaw.find("arrhenius") != std::string::npos) {
+                    try {
+                        hasArrhenius = containsExpandedArrhenius(
+                            bng::parser::parseExpression(reaction.getRateLaw()), model);
+                    } catch (...) {}
                 }
             }
             if (hasArrhenius) {
@@ -3101,7 +3163,41 @@ std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRatePara
                         }
                     }
                 }
-                if (!arrhenius.has_value()) continue;
+                std::optional<ast::Expression> compoundArrheniusExpr;
+                if (!arrhenius.has_value()) {
+                    auto tryCompound = [&](const ast::Expression& candidate) {
+                        const auto expanded = expandForArrhenius(candidate, model);
+                        if (containsArrheniusCall(expanded)) {
+                            compoundArrheniusExpr = expanded;
+                        }
+                    };
+                    if (reaction.getRateExpression().has_value()) {
+                        tryCompound(*reaction.getRateExpression());
+                    }
+                    if (!compoundArrheniusExpr.has_value()) {
+                        for (const auto& fn : model.getFunctions()) {
+                            if (fn.getArgs().empty() && fn.getName() == reaction.getRateLaw()) {
+                                tryCompound(fn.getExpression());
+                                break;
+                            }
+                        }
+                    }
+                    if (!compoundArrheniusExpr.has_value()) {
+                        try {
+                            tryCompound(bng::parser::parseExpression(reaction.getRateLaw()));
+                        } catch (...) {}
+                    }
+                    if (!compoundArrheniusExpr.has_value() && originRule != nullptr &&
+                        !originRule->getRates().empty()) {
+                        const bool hasExplicitReverseRate =
+                            reverseDirection && originRule->getRates().size() > 1;
+                        const ast::Expression& origRate = hasExplicitReverseRate
+                            ? originRule->getRates()[1]
+                            : originRule->getRates()[0];
+                        tryCompound(origRate);
+                    }
+                    if (!compoundArrheniusExpr.has_value()) continue;
+                }
 
                 // Compute energy delta fingerprint for this specific reaction
                 std::string deltaFingerprint;
@@ -3150,6 +3246,127 @@ std::unordered_map<std::string, DerivedRateInfo> NetWriter::buildDerivedRatePara
                                 : std::move(deltaTerm);
                         }
                     }
+                }
+
+                if (!arrhenius.has_value()) {
+                    bool rateAlreadyDirectionSpecific = false;
+                    if (originRule != nullptr && reverseDirection &&
+                        originRule->getRates().size() > 1) {
+                        const bool identicalDuplicate =
+                            originRule->getRates()[0].toBnglString() ==
+                            originRule->getRates()[1].toBnglString();
+                        if (!identicalDuplicate) {
+                            rateAlreadyDirectionSpecific = true;
+                        }
+                    }
+                    std::optional<ast::Expression> effectiveDgExpr = staticDeltaGExpr;
+                    if (dynamicDeltaGExpr.has_value()) {
+                        effectiveDgExpr = effectiveDgExpr.has_value()
+                            ? ast::Expression::binary("+", *effectiveDgExpr, *dynamicDeltaGExpr)
+                            : *dynamicDeltaGExpr;
+                    }
+                    if (drivingWorkDynamic && dynamicWorkExpr.has_value()) {
+                        effectiveDgExpr = effectiveDgExpr.has_value()
+                            ? ast::Expression::binary("-", *effectiveDgExpr, *dynamicWorkExpr)
+                            : ast::Expression::unary("-", *dynamicWorkExpr);
+                    } else if (staticWorkExpr.has_value()) {
+                        effectiveDgExpr = effectiveDgExpr.has_value()
+                            ? ast::Expression::binary("-", *effectiveDgExpr, *staticWorkExpr)
+                            : ast::Expression::unary("-", *staticWorkExpr);
+                    } else if (drivingWork != 0.0) {
+                        const double directedW = reverseDirection ? -drivingWork : drivingWork;
+                        effectiveDgExpr = effectiveDgExpr.has_value()
+                            ? ast::Expression::binary(
+                                  "-", *effectiveDgExpr, ast::Expression::number(directedW))
+                            : ast::Expression::number(-directedW);
+                    }
+                    std::optional<ast::Expression> combinedBarrierExpr;
+                    if (barrierDynamic && dynamicBarrierExpr.has_value()) {
+                        combinedBarrierExpr = (barrier == 0.0)
+                            ? *dynamicBarrierExpr
+                            : ast::Expression::binary(
+                                  "+", ast::Expression::number(barrier), *dynamicBarrierExpr);
+                    } else if (staticBarrierExpr.has_value()) {
+                        combinedBarrierExpr = *staticBarrierExpr;
+                    } else if (barrier != 0.0) {
+                        combinedBarrierExpr = ast::Expression::number(barrier);
+                    }
+
+                    const auto loweredExpr = rewriteArrheniusCalls(
+                        *compoundArrheniusExpr,
+                        [&](const ast::Expression& phiArg,
+                            const ast::Expression& eaArg) -> ast::Expression {
+                            const ast::Expression phiDir =
+                                (reverseDirection && !rateAlreadyDirectionSpecific)
+                                    ? ast::Expression::binary(
+                                          "-", ast::Expression::number(1.0), phiArg)
+                                    : phiArg;
+                            ast::Expression exponent = eaArg;
+                            if (combinedBarrierExpr.has_value()) {
+                                exponent = ast::Expression::binary(
+                                    "+", std::move(exponent), *combinedBarrierExpr);
+                            }
+                            if (effectiveDgExpr.has_value()) {
+                                exponent = ast::Expression::binary(
+                                    "+", std::move(exponent),
+                                    ast::Expression::binary("*", phiDir, *effectiveDgExpr));
+                            }
+                            return ast::Expression::function(
+                                "exp", {ast::Expression::unary("-", std::move(exponent))});
+                        });
+
+                    const bool compoundDynamic =
+                        barrierDynamic || drivingWorkDynamic ||
+                        dynamicDeltaGExpr.has_value() || hasRuntimeDeps(loweredExpr);
+                    if (compoundDynamic) {
+                        const std::string dynKey =
+                            deltaFingerprint + "|" + loweredExpr.toBnglString();
+                        auto dynIt = fingerprintToDynamicParam.find(dynKey);
+                        if (dynIt != fingerprintToDynamicParam.end()) {
+                            info.perReactionRateFunctions.emplace(rxnIdx, dynIt->second);
+                        } else {
+                            const std::string paramName =
+                                paramPrefix + std::to_string(nextParamIndex++);
+                            auto fnPair = std::make_pair(paramName, loweredExpr);
+                            fingerprintToDynamicParam.emplace(dynKey, fnPair);
+                            info.perReactionRateFunctions.emplace(rxnIdx, std::move(fnPair));
+                        }
+                        continue;
+                    }
+
+                    const std::string staticKey =
+                        deltaFingerprint + "|" + loweredExpr.toBnglString();
+                    auto fpIt = fingerprintToParam.find(staticKey);
+                    if (fpIt != fingerprintToParam.end()) {
+                        info.perReactionRates[rxnIdx] = fpIt->second;
+                        auto exprIt = fingerprintToStaticExpr.find(staticKey);
+                        if (exprIt != fingerprintToStaticExpr.end()) {
+                            info.perReactionRateExpressions.emplace(rxnIdx, exprIt->second);
+                        }
+                    } else {
+                        double rate = 0.0;
+                        try {
+                            rate = evaluateExpressionWithBuiltins(loweredExpr, paramResolver);
+                        } catch (const std::exception& e) {
+                            throw std::runtime_error(
+                                "Cannot statically evaluate Arrhenius rate law '" +
+                                reaction.getRateLaw() + "': " + e.what());
+                        }
+                        if (!std::isfinite(rate)) {
+                            throw std::runtime_error(
+                                "Arrhenius rate law '" + reaction.getRateLaw() +
+                                "' evaluated to non-finite value");
+                        }
+                        const std::string paramName =
+                            paramPrefix + std::to_string(nextParamIndex++);
+                        auto paramPair = std::make_pair(paramName, rate);
+                        auto exprPair = std::make_pair(paramName, loweredExpr);
+                        fingerprintToParam[staticKey] = paramPair;
+                        fingerprintToStaticExpr.emplace(staticKey, exprPair);
+                        info.perReactionRates[rxnIdx] = paramPair;
+                        info.perReactionRateExpressions.emplace(rxnIdx, std::move(exprPair));
+                    }
+                    continue;
                 }
 
                 // Extract phi, ea, and optional multiplicative prefactor
