@@ -960,10 +960,6 @@ namespace BNGcore
             // compose maps (i.e. remap f through this map) or invert map
             Map * mapf ( const Map & f ) const;
             Map * invert ( ) const;
-            // get image of a range of nodes
-            void  image ( node_const_iter_t  nodes_begin,
-                          node_const_iter_t  nodes_end,
-                          node_container_t & image ) const;
             
             // find node in domain and get iterator pointing to nodemap
             nodemap_iter_t        find ( Node * node );

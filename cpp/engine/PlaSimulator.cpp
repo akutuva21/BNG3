@@ -16,6 +16,7 @@
 #include <numeric>
 #include <optional>
 #include <queue>
+#include <random>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -962,60 +963,6 @@ double PlaSimulator::computeTau(const std::vector<double>& state, const std::vec
     }
 
     return tauMin;
-}
-
-std::vector<RxnClass> PlaSimulator::classifyReactions(const std::vector<double>& a,
-                                                       const PlaConfig& config) const {
-    return classifyReactionsForTau(a, 1.0, config);
-}
-
-void PlaSimulator::fireReactionsEuler(std::vector<double>& state, const std::vector<double>& a,
-                                       const std::vector<RxnClass>& classes, double tau,
-                                       std::mt19937_64& rng) const {
-    std::normal_distribution<double> normal01(0.0, 1.0);
-    for (std::size_t r = 0; r < compiledRxns_.size(); ++r) {
-        if (a[r] <= 0.0 || classes[r] == RxnClass::ExactStochastic) continue;
-
-        const double mean = a[r] * tau;
-        if (!std::isfinite(mean)) {
-            throw std::runtime_error("PLA produced non-finite expected reaction firings");
-        }
-        if (mean <= 0.0) continue;
-
-        double firings = 0.0;
-
-        switch (classes[r]) {
-            case RxnClass::ExactStochastic:
-                break;
-            case RxnClass::Poisson: {
-                if (mean < 1e9) {
-                    std::poisson_distribution<std::int64_t> poisson(mean);
-                    firings = static_cast<double>(poisson(rng));
-                } else {
-                    const double draw = std::round(mean + std::sqrt(mean) * normal01(rng));
-                    firings = (std::isfinite(draw) && draw > 0.0) ? draw : 0.0;
-                }
-                break;
-            }
-            case RxnClass::Langevin: {
-                const double draw = mean + std::sqrt(mean) * normal01(rng);
-                firings = (std::isfinite(draw) && draw > 0.0) ? draw : 0.0;
-                break;
-            }
-            case RxnClass::Deterministic: {
-                firings = mean;
-                break;
-            }
-        }
-
-        if (firings > 0.0) {
-            for (const auto& [idx, coeff] : compiledRxns_[r].stoich) {
-                if (!fixedSpecies_[idx]) {
-                    state[idx] += static_cast<double>(coeff) * firings;
-                }
-            }
-        }
-    }
 }
 
 bool PlaSimulator::checkNegativePopulations(const std::vector<double>& state) const {
