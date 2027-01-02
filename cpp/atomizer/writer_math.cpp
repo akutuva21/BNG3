@@ -3277,6 +3277,24 @@ std::string bngl_function(std::string_view rule, const BnglFunctionContext& ctx)
 
     // Token mapping pass matching `\b([A-Za-z_][A-Za-z0-9_]*)\b`
     {
+        std::unordered_set<std::string> compartment_set(
+            ctx.compartments.begin(), ctx.compartments.end());
+        std::unordered_set<std::string> param_set(
+            ctx.parameter_names.begin(), ctx.parameter_names.end());
+        std::unordered_map<std::string, std::string> protected_std_comp_map;
+        for (const auto& cid : ctx.compartments) {
+            std::string std_cid = standardize_name(cid);
+            if (std_cid != cid &&
+                ctx.protected_names.count(cid) > 0 &&
+                param_set.count(std_cid) == 0 &&
+                !ctx.sbml_to_bngl_id.contains(std_cid) &&
+                assignment_aliases.count(cid) == 0 &&
+                assignment_aliases.count(std_cid) == 0 &&
+                rate_rule_aliases.count(cid) == 0 &&
+                rate_rule_aliases.count(std_cid) == 0) {
+                protected_std_comp_map.emplace(std_cid, "__compartment_" + std_cid + "__");
+            }
+        }
         std::string mapped_out;
         mapped_out.reserve(result.size() + 32);
         std::size_t i = 0;
@@ -3315,6 +3333,15 @@ std::string bngl_function(std::string_view rule, const BnglFunctionContext& ctx)
                     }
                     continue;
                 }
+                if (compartment_set.count(token) > 0 && !in_assign && !in_rate) {
+                    mapped_out.append("__compartment_" + std_tok + "__");
+                    continue;
+                }
+                if (auto pcit = protected_std_comp_map.find(token);
+                    pcit != protected_std_comp_map.end() && !in_assign && !in_rate) {
+                    mapped_out.append(pcit->second);
+                    continue;
+                }
                 if (is_bngl_lexer_keyword(token) &&
                     protected_builtin_operands().count(token) == 0) {
                     mapped_out.append(std_tok);
@@ -3335,7 +3362,9 @@ std::string bngl_function(std::string_view rule, const BnglFunctionContext& ctx)
         std::unordered_map<std::string, std::string> comp_map;
         for (const auto& compartment : ctx.compartments) {
             if (ctx.assignment_rule_variables.count(compartment) == 0 &&
-                ctx.assignment_rule_variables.count(standardize_name(compartment)) == 0) {
+                ctx.assignment_rule_variables.count(standardize_name(compartment)) == 0 &&
+                ctx.rate_rule_variables.count(compartment) == 0 &&
+                ctx.rate_rule_variables.count(standardize_name(compartment)) == 0) {
                 comp_map.emplace(compartment,
                                  "__compartment_" + standardize_name(compartment) + "__");
             }
