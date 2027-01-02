@@ -177,7 +177,7 @@ std::string renderExprToPython(
         throw std::runtime_error("Python export: unresolved identifier '" + name + "'");
     }
     case Kind::Unary: {
-        const auto arg = renderExprToPython(expr.args().front(), paramIndex, obsIndex, helpers);
+        auto arg = renderExprToPython(expr.args().front(), paramIndex, obsIndex, helpers);
         if (expr.name() == "-" || expr.name() == "+") {
             return "(" + expr.name() + "(" + arg + "))";
         }
@@ -450,7 +450,7 @@ std::string PythonExportWriter::write(
     compile::requireNoNativeEvents(model, "Python export");
     std::ostringstream py;
 
-    const std::string modelName = model.getModelName();
+    const std::string& modelName = model.getModelName();
     const std::size_t nSpecies = network.species.size();
     const std::size_t nRxns = network.reactions.size();
 

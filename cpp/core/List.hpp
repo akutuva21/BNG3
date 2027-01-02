@@ -575,23 +575,6 @@ class LabeledList
             container2.forget ( );            
         }      
 
-        // remove elements if the label is in a reference list
-        void  hipster_filter ( LabeledList & ref_list )
-        {
-            std::string  label;
-            iter = contents.begin();
-            while ( iter != contents.end() )
-            {   
-                label = (**iter).get_label();
-                if ( ref_list.find( label ) != ref_list.end() )
-                {
-                    iter = contents.erase ( iter );
-                    label_map.erase( label );
-                }
-                else  ++iter;
-            }   
-        };
-
         // put default element of type T on the back of the List
         void push_back_default_element ( )
         {

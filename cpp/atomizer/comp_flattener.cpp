@@ -225,7 +225,6 @@ struct DomNode {
     std::vector<DomNode> children;
 
     bool is_element() const noexcept { return kind == Kind::Element; }
-    bool is_text() const noexcept { return kind == Kind::Text; }
 
     std::optional<std::string> get_attr(std::string_view local_name,
                                         std::string_view ns_filter = {}) const {

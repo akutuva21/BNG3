@@ -139,7 +139,7 @@ std::string renderExprToCVode(
         throw std::runtime_error("C++ export: unresolved identifier '" + name + "'");
     }
     case Kind::Unary: {
-        const auto arg = renderExprToCVode(expr.args().front(), paramIndex, obsIndex, helpers);
+        auto arg = renderExprToCVode(expr.args().front(), paramIndex, obsIndex, helpers);
         if (expr.name() == "-" || expr.name() == "+") {
             return "(" + expr.name() + "(" + arg + "))";
         }
@@ -347,7 +347,7 @@ std::string CppExportWriter::write(
     compile::requireNoNativeEvents(model, "C++ export");
     std::ostringstream out;
 
-    const std::string modelName = model.getModelName();
+    const std::string& modelName = model.getModelName();
     const std::size_t nSpecies = network.species.size();
     const std::size_t nRxns = network.reactions.size();
 

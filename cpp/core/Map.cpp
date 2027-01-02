@@ -107,29 +107,6 @@ Map::mapf ( Node * node ) const
 }
 
 
-
-
-// map a set of nodes
-void
-Map::image ( node_const_iter_t  nodes_begin,
-             node_const_iter_t  nodes_end,
-             node_container_t & image ) const
-{
-    // local variable
-    Node *  node_image;
-    node_const_iter_t node_iter;
-
-    // put image of each node in the container "images"
-    for ( node_iter = nodes_begin; node_iter != nodes_end; ++node_iter )
-    {
-        node_image = mapf( *node_iter );
-        if ( node_image != nullptr )  image.push_back( node_image );
-        ++node_iter;
-    }
-}
-
-
-
 // find map iterator with key "node"
 nodemap_iter_t
 Map::find ( Node * node )

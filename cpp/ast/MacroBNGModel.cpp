@@ -2731,7 +2731,6 @@ void MacroBNGModel::L_AiAn_BiBn(
     int nni = std::stoi(rabi[0]);
     int ai  = std::stoi(rabi[1]);
     int bi  = std::stoi(rabi[2]);
-    std::string s3i = rabi[3];
     std::string nki = rabi[4];
 
     tnnn_ = nnn;
@@ -2808,7 +2807,6 @@ void MacroBNGModel::R_AiAn_BiBn(
     std::string nkn = rabn[4];
 
     int nni = std::stoi(rabi[0]);
-    std::string s1i = rabi[1];
     int ai  = std::stoi(rabi[2]);
     int bi  = std::stoi(rabi[3]);
     std::string nki = rabi[4];

@@ -130,7 +130,7 @@ std::string renderExprToC(
         throw std::runtime_error("MEX export: unresolved identifier '" + name + "'");
     }
     case Kind::Unary: {
-        const auto arg = renderExprToC(expr.args().front(), paramIndex, obsIndex, helpers);
+        auto arg = renderExprToC(expr.args().front(), paramIndex, obsIndex, helpers);
         if (expr.name() == "-" || expr.name() == "+") {
             return "(" + expr.name() + "(" + arg + "))";
         }
@@ -321,7 +321,7 @@ std::string MexWriter::write(
     compile::requireNoNativeEvents(model, "MEX export");
     std::ostringstream out;
 
-    const std::string modelName = model.getModelName();
+    const std::string& modelName = model.getModelName();
     const std::size_t nSpecies = network.species.size();
     const std::size_t nRxns = network.reactions.size();
 

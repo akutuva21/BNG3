@@ -14,7 +14,6 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <set>
 #include <stdexcept>
 #include <unordered_set>
@@ -27,7 +26,7 @@ std::string MdlWriter::write(const ast::Model& model, const engine::GeneratedNet
     compile::requireNoNativeEvents(model, "MCell export");
     std::ostringstream out;
 
-    const std::string modelName = model.getModelName();
+    const std::string& modelName = model.getModelName();
     const std::size_t nSpecies = network.species.size();
     const std::size_t nRxns = network.reactions.size();
 

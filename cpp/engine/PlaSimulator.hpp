@@ -2,7 +2,6 @@
 
 #include <filesystem>
 #include <optional>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -104,15 +103,6 @@ private:
     // Tau calculation
     double computeTau(const std::vector<double>& state, const std::vector<double>& a,
                       const PlaConfig& config) const;
-
-    // Reaction classification
-    std::vector<RxnClass> classifyReactions(const std::vector<double>& a,
-                                             const PlaConfig& config) const;
-
-    // Firing generators
-    void fireReactionsEuler(std::vector<double>& state, const std::vector<double>& a,
-                            const std::vector<RxnClass>& classes, double tau,
-                            std::mt19937_64& rng) const;
 
     // Postleap checking
     bool checkNegativePopulations(const std::vector<double>& state) const;
