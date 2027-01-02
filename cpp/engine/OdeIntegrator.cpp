@@ -7840,19 +7840,45 @@ bool OdeIntegrator::steadyStateReached(
         const double historyStart = activeSimulationSession_ != nullptr
             ? activeSimulationSession_->startTime
             : options.tStart;
+        double maxDelay = 0.0;
         for (const double delay : historyDelays_) {
+            maxDelay = std::max(maxDelay, delay);
             if (time < historyStart + delay) {
                 return false;
             }
         }
-        if (activeSimulationSession_ != nullptr &&
-            !activeSimulationSession_->history.empty()) {
-            for (const double delay : historyDelays_) {
-                const auto laggedState = historyStateAt(time - delay);
-                for (std::size_t i = 0; i < nSpecies_ && i < laggedState.size(); ++i) {
-                    const double diff = state[i] - laggedState[i];
-                    if (!std::isfinite(diff) || std::abs(diff) > options.steadyStateTol) {
-                        return false;
+        if (activeSimulationSession_ != nullptr) {
+            const double windowStart = time - maxDelay;
+            const double windowTol =
+                64.0 * std::numeric_limits<double>::epsilon() *
+                std::max(1.0, std::max(std::abs(time), std::abs(windowStart)));
+            for (const double disc : activeSimulationSession_->discontinuities) {
+                if (disc > windowStart - windowTol && disc <= time + windowTol) {
+                    return false;
+                }
+            }
+            if (!activeSimulationSession_->history.empty()) {
+                for (const double delay : historyDelays_) {
+                    const auto laggedState = historyStateAt(time - delay);
+                    for (std::size_t i = 0; i < nSpecies_ && i < laggedState.size(); ++i) {
+                        const double diff = state[i] - laggedState[i];
+                        if (!std::isfinite(diff) || std::abs(diff) > options.steadyStateTol) {
+                            return false;
+                        }
+                    }
+                }
+                const auto& hist = activeSimulationSession_->history;
+                auto it = std::lower_bound(
+                    hist.begin(), hist.end(), windowStart - windowTol,
+                    [](const SimulationSession::HistoryPoint& pt, double tVal) {
+                        return pt.time < tVal;
+                    });
+                for (; it != hist.end() && it->time <= time + windowTol; ++it) {
+                    for (std::size_t i = 0; i < nSpecies_ && i < it->state.size(); ++i) {
+                        const double diff = state[i] - it->state[i];
+                        if (!std::isfinite(diff) || std::abs(diff) > options.steadyStateTol) {
+                            return false;
+                        }
                     }
                 }
             }

@@ -298,3 +298,45 @@ simulate({method=>"ode",t_end=>2,n_steps=>4})
     assert rc_ok == 0, msg_ok
     assert data_ok is not None
     assert data_ok[-1, 3] == pytest.approx(1.0)
+
+
+def test_steady_state_waits_for_full_delay_history_window(tmp_path: Path) -> None:
+    """Bug RT-2027-01-02-03: steadyStateReached must verify constancy across the full
+    delay window [t - maxDelay, t], not only the single endpoint t - delay."""
+    bngl = """
+begin model
+begin parameters
+  k 50.0
+  tau 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+  C()
+end molecule types
+begin seed species
+  A() 10
+  B() 0
+  C() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+  Molecules Ctot C()
+end observables
+begin reaction rules
+  A() -> B() k delay=tau
+  B() -> C() k delay=tau
+end reaction rules
+end model
+generate_network({overwrite=>1})
+simulate({method=>"ode",t_end=>10.0,n_steps=>20,steady_state=>1})
+"""
+    rc, msg, data = _run_bng_cpp(tmp_path, "ss_delay_cascade", bngl)
+    assert rc == 0, msg
+    assert data is not None
+    # Must NOT prematurely stop at t=1.5 with C=0 while all 10 molecules are in transit.
+    assert data[-1, 0] >= 3.0
+    assert data[-1, 3] == pytest.approx(10.0, rel=1e-4, abs=1e-4)
+    # Once genuinely constant over a full delay window, steady_state still stops early.
+    assert data[-1, 0] < 10.0
