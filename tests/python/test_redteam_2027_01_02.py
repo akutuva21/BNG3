@@ -193,3 +193,108 @@ simulate({method=>"ode",t_end=>1.5,n_steps=>3,atol=>1e-10,rtol=>1e-10})
     a_at_1 = float(data[idx_t1, 1])
     ab_at_15 = float(data[-1, 2])
     assert ab_at_15 == pytest.approx(10.0 - a_at_1, rel=1e-6, abs=1e-6)
+
+
+def test_event_trigger_rejects_non_invariant_dae_algebraic_denominator(
+    tmp_path: Path,
+) -> None:
+    """Bug RT-2027-01-02-02 (DAE algebraic species): isProvablyStrictlyPositiveInvariant
+    must not treat an algebraic species as conserved merely because no reaction modifies it."""
+    bngl = """
+begin model
+begin parameters
+  k 1.0
+end parameters
+begin molecule types
+  X()
+  Y()
+  Z()
+end molecule types
+begin seed species
+  X() 10
+  Y() 10
+  Z() 0
+end seed species
+begin observables
+  Molecules Xobs X()
+  Molecules Yobs Y()
+  Molecules Zobs Z()
+end observables
+begin reaction rules
+  X() -> 0 k
+end reaction rules
+begin bng3_events version 1
+  event "e_pole"
+  trigger: Xobs / (Yobs - 5.0) >= 100.0
+  initial_value: true
+  persistent: true
+  use_values_from_trigger_time: true
+  assignment: Zobs = 1
+  end event
+end bng3_events
+end model
+"""
+    p = tmp_path / "dae_pole.bngl"
+    p.write_text(bngl, encoding="utf-8")
+    model = bionetgen.load(p)
+    model._algebraic_rules = [("Yobs", "Yobs - Xobs")]
+    with pytest.raises(RuntimeError, match="bng3_events trigger"):
+        model.simulate(t_end=2.0, n_steps=4)
+
+
+def test_event_trigger_rejects_non_invariant_delayed_reaction_denominator(
+    tmp_path: Path,
+) -> None:
+    """Bug RT-2027-01-02-02 (delayed reaction): reactant consumption at t and product
+    arrival at t + tau break instantaneous conservation of A + B, so A + B - 5 crosses 0."""
+    bngl = """
+begin model
+begin parameters
+  k 10.0
+  tau 1.0
+end parameters
+begin molecule types
+  A()
+  B()
+  Z()
+end molecule types
+begin seed species
+  A() 10
+  B() 0
+  Z() 0
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+  Molecules Ztot Z()
+end observables
+begin reaction rules
+  A() -> B() k delay=tau
+end reaction rules
+begin bng3_events version 1
+  event "e_del_pole"
+  trigger: Btot / (Atot + Btot - 5.0) >= 1.0
+  initial_value: true
+  persistent: true
+  use_values_from_trigger_time: true
+  assignment: Ztot = 1
+  end event
+end bng3_events
+end model
+generate_network({overwrite=>1})
+simulate({method=>"ode",t_end=>2,n_steps=>4})
+"""
+    rc, msg, _ = _run_bng_cpp(tmp_path, "delayed_pole", bngl)
+    assert rc != 0
+    assert "bng3_events trigger" in msg
+
+    # Positive control: instantaneous A -> B genuinely conserves A + B == 10 > 0.
+    bngl_ok = (
+        bngl.replace("delay=tau", "")
+        .replace("Atot + Btot - 5.0", "Atot + Btot")
+        .replace(">= 1.0", ">= 0.5")
+    )
+    rc_ok, msg_ok, data_ok = _run_bng_cpp(tmp_path, "conserved_ok", bngl_ok)
+    assert rc_ok == 0, msg_ok
+    assert data_ok is not None
+    assert data_ok[-1, 3] == pytest.approx(1.0)

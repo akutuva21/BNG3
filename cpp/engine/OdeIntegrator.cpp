@@ -8106,16 +8106,36 @@ bool OdeIntegrator::isProvablyStrictlyPositiveInvariant(
         return constantOffset > 0.0 && std::isfinite(constantOffset);
     }
 
-    // 1. Stoichiometric conservation across every reaction in the network.
-    for (const auto& rxn : network_.reactions.all()) {
-        double netChange = 0.0;
-        for (const auto prod : rxn.getProducts()) {
-            if (prod < nSpecies_) netChange += speciesWeights[prod];
+    // 1. Algebraic DAE species are governed by constraints, not reaction stoichiometry.
+    for (const auto algIdx : algebraicSpeciesIndices_) {
+        if (algIdx < nSpecies_ && std::abs(speciesWeights[algIdx]) > 1e-12) {
+            return false;
         }
-        for (const auto react : rxn.getReactants()) {
-            if (react < nSpecies_) netChange -= speciesWeights[react];
+    }
+
+    // 2. Stoichiometric conservation across every reaction in the network.
+    //    Fixed species are held constant by derivs(), so they do not cancel
+    //    changes in non-fixed species. Consuming delayed reactions remove
+    //    reactants at t and create products at t + tau, so reactant and product
+    //    changes must vanish separately to stay invariant during transit.
+    for (const auto& rxn : compiledRxns_) {
+        double prodChange = 0.0;
+        for (const auto prod : rxn.productIndices) {
+            if (prod < nSpecies_ && !fixedSpecies_[prod]) {
+                prodChange += speciesWeights[prod];
+            }
         }
-        if (std::abs(netChange) > 1e-12) {
+        double reactChange = 0.0;
+        for (const auto react : rxn.reactantIndices) {
+            if (react < nSpecies_ && !fixedSpecies_[react]) {
+                reactChange += speciesWeights[react];
+            }
+        }
+        if (rxn.delay > 0.0 && !rxn.nonConsuming) {
+            if (std::abs(reactChange) > 1e-12 || std::abs(prodChange) > 1e-12) {
+                return false;
+            }
+        } else if (std::abs(prodChange - reactChange) > 1e-12) {
             return false;
         }
     }
