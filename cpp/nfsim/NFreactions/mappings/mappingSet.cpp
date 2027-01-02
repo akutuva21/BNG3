@@ -14,7 +14,7 @@ using namespace NFcore;
 MappingSet::MappingSet(unsigned int id, vector <Transformation *> &transformations)
 {
 	this->id = id;
-	this->n_mappings = transformations.size();
+	this->n_mappings = static_cast<unsigned int>(transformations.size());
 	this->mappings = static_cast<Mapping *>(::operator new(sizeof(Mapping) * n_mappings));
 	this->isSpeciesDeletion=false;
 	this->clonedMappingSet=MappingSet::NO_CLONE;
@@ -193,7 +193,7 @@ NFcore::MappingSet::MappingSet(unsigned int id, vector <Transformation *> &trans
 {
 	this->id = id;
 	this->isSet = false;
-	this->n_mappings = transformations.size();
+	this->n_mappings = static_cast<unsigned int>(transformations.size());
 	this->mappings = static_cast<Mapping *>(::operator new(sizeof(Mapping) * n_mappings));
 
 	for(unsigned int t=0; t<n_mappings; t++) {

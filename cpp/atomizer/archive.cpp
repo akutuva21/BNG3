@@ -20,7 +20,8 @@ constexpr uint32_t kSigCd = 0x02014b50U;
 constexpr uint32_t kSigLfh = 0x04034b50U;
 
 uint16_t read_u16(const uint8_t* p) noexcept {
-    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+    return static_cast<uint16_t>(
+        static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
 }
 
 uint32_t read_u32(const uint8_t* p) noexcept {

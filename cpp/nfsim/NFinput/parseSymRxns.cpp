@@ -348,7 +348,7 @@ void createFullSymMaps(
 		permutations.push_back(singlePermutation);
 
 		//Cycle to the next permutation, just as we did before
-		int currentMap = symMaps.size()-1;
+		int currentMap = static_cast<int>(symMaps.size())-1;
 		do {
 			currentPosition.at(currentMap)++;
 			if(currentPosition.at(currentMap)>=(int)symMaps.at(currentMap).size()) {
@@ -389,7 +389,7 @@ void assembleFullSymmetryList(
 			component c = (*it).second;
 
 			//Next, identify if this component is in a molecule we haven't yet considered...
-			int length = id.find_last_not_of("_")-2;
+			size_t length = id.find_last_not_of("_")-2;
 			string thisMoleculeId = id.substr(0,length);
 			int moleculeIndex = -1;
 
@@ -399,7 +399,7 @@ void assembleFullSymmetryList(
 				break;
 			}
 			if(moleculeIndex==-1) {
-				moleculeIndex = moleculeIds.size();
+				moleculeIndex = static_cast<int>(moleculeIds.size());
 				moleculeIds.push_back(thisMoleculeId);
 
 				//Create the vector to store all of our potential permutations
@@ -447,7 +447,7 @@ void assembleFullSymmetryListOnRxnCenter(
 			component c = (*it).second;
 
 			//Next, identify if this component is in a molecule we haven't yet considered...
-			int length = id.find_last_not_of("_")-2;
+			size_t length = id.find_last_not_of("_")-2;
 			string thisMoleculeId = id.substr(0,length);
 			int moleculeIndex = -1;
 
@@ -457,7 +457,7 @@ void assembleFullSymmetryListOnRxnCenter(
 				}
 			}
 			if(moleculeIndex==-1) {
-				moleculeIndex = moleculeIds.size();
+				moleculeIndex = static_cast<int>(moleculeIds.size());
 				moleculeIds.push_back(thisMoleculeId);
 
 				//Create the vector to store all of our potential permutations
@@ -548,7 +548,7 @@ void assembleOffRxnCenterSymClasses(
 
 		string id = mapIter->first;
 		component c = mapIter->second;
-		int length = id.find_last_not_of("_")-2;
+		size_t length = id.find_last_not_of("_")-2;
 		string thisMoleculeId = id.substr(0,length);
 
 		int mIndex = -1;
@@ -764,7 +764,7 @@ bool NFinput::generateRxnPermutations(vector<map<string,component> > &permutatio
 
 
 			// go to the next permutation, by ratcheting up like an odometer
-			int currentComponent = uniqueComponents.size()-1;
+			int currentComponent = static_cast<int>(uniqueComponents.size())-1;
 			do {
 				currentPosition.at(currentComponent)++;
 				if(currentPosition.at(currentComponent)>=(int)originalPosition.at(currentComponent).size()) {
@@ -1238,7 +1238,7 @@ bool NFinput::readPatternForSymmetry(
 //
 //
 //			// go to the next permutation, by ratcheting up like an odometer
-//			int currentComponent = uniqueComponents.size()-1;
+//			int currentComponent = static_cast<int>(uniqueComponents.size())-1;
 //			do {
 //				currentPosition.at(currentComponent)++;
 //				if(currentPosition.at(currentComponent)>=(int)originalPosition.at(currentComponent).size()) {

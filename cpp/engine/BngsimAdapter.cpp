@@ -29,15 +29,10 @@
 #include "compile/TotalRate.hpp"
 #include "compile/energy/DrivenEnergy.hpp"
 #include "io/NetWriter.hpp"
-#include "parser/antlr_compat.hpp"
-#include "antlr4-runtime.h"
-#include "BNGLexer.h"
-#include "BNGParser.h"
 #include "core/List.hpp"
 #include "core/PatternMatching.hpp"
 #include "core/Ullmann.hpp"
 #include "parser/ParseBngl.hpp"
-#include "parser/PatternGraphBuilder.hpp"
 
 namespace bng::engine {
 
@@ -526,22 +521,16 @@ std::vector<std::pair<int, double>> compileBngsimObservableEntries(
             break;
         }
 
-        const std::string normalizedPattern =
-            bng::parser::normalizeSpeciesPatternForParser(cleanPattern);
-        antlr4::ANTLRInputStream input(normalizedPattern);
-        BNGLexer lexer(&input);
-        antlr4::CommonTokenStream tokens(&lexer);
-        BNGParser parser(&tokens);
-        auto* species = parser.species_def();
-        if (parser.getNumberOfSyntaxErrors() != 0) {
+        auto parsed = bng::parser::parseSpeciesPattern(cleanPattern, model);
+        if (!parsed.has_value()) {
             throw std::runtime_error(
                 "BNGsim adapter rejected observable '" + observable.getName() +
                 "': could not parse pattern '" + patternText + "'");
         }
 
-        auto pattern = bng::parser::buildPatternGraph(species, model, false);
-        const auto patternCompartment = bng::parser::extractSpeciesCompartment(species);
-        const bool isCompPrefix = bng::parser::isSpeciesCompartmentPrefix(species);
+        auto pattern = std::move(parsed->graph);
+        const auto patternCompartment = std::move(parsed->compartment);
+        const bool isCompPrefix = parsed->compartmentPrefix;
         bool hasMoleculeCompartment = false;
         for (auto it = pattern.begin(); it != pattern.end(); ++it) {
             if (!(*it)->get_compartment().empty()) {

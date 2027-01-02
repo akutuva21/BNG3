@@ -62,7 +62,7 @@ NodeType::NodeType  ( const std::string & _type_name, const StateType & _state_t
     state_type( &_state_type ),
     instance_flag( false )
 {
-};
+}
 
 
 // Constructor w/ parent type
@@ -76,7 +76,7 @@ NodeType::NodeType  ( const std::string & _type_name, const NodeType & _parent_t
     state_type( &_state_type ),
     instance_flag( false )
 {
-};
+}
 
 // Protected constructor with explicit cached ancestor flags (avoids dereferencing
 // _parent_type during cross-TU static initialization).
@@ -92,7 +92,7 @@ NodeType::NodeType  ( const std::string & _type_name, const NodeType & _parent_t
     state_type( &_state_type ),
     instance_flag( false )
 {
-};
+}
 
 
 // get label method (concatenates local label with category index)
@@ -178,7 +178,7 @@ NodeType::add_edges_in ( NodeType & node_type, int multiplicity )
         return true;
     }
     else  return false;
-};
+}
 
 // Add required in edges
 bool
@@ -192,7 +192,7 @@ NodeType::add_edges_in ( NodeType & node_type, NodeFunction & nodefcn )
         return true;
     }
     else  return false;
-};
+}
 
 // Add required out edges
 bool

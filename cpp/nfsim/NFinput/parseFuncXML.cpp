@@ -521,7 +521,7 @@ bool createLocalFunctionWithTfunCounter(string name,
 
 								//Now we have to gently excise the reference, and replace it with
 								//a marker so we can uniquely identify it later...
-								int lastIndex = obsUsedExpressionRef.size();
+								int lastIndex = static_cast<int>(obsUsedExpressionRef.size());
 								string identifier = "_"+NFutil::toString(lastIndex);
 								expression.replace(openPar,closePar-openPar+1,identifier);
 								obsUsedExpressionRef.pop_back();
@@ -859,7 +859,7 @@ bool NFinput::initFunctions(
 						maxName = refNames.at(k);
 						maxType = refTypes.at(k);
 						maxIndex = k;
-						maxLength = refNames.at(k).length();
+						maxLength = static_cast<unsigned int>(refNames.at(k).length());
 					}
 				}
 

@@ -3,8 +3,8 @@
 #include "nfnext/function_vm.hpp"
 #include "nfnext/dependency_dag.hpp"
 #include "nfnext/generic_state.hpp"
+#include "nfnext/nfir.hpp"
 
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <limits>

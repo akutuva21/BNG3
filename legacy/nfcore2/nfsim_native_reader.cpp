@@ -1026,7 +1026,7 @@ void NativeNFsimSystemReader::collectGraphPatternsWithIndices(std::size_t i,std:
                     // constraint; omit the concrete edge so the matcher can
                     // assign distinct orbit members across all constraints.
                 } else {
-                    NativeGraphEdgeSnapshot edge; edge.first_node=currentIndex; edge.first_component=static_cast<std::uint32_t>(component); edge.second_node=partnerIndex; edge.second_component=static_cast<std::uint32_t>(partnerComponent); graph.edges.push_back(edge);
+                    NativeGraphEdgeSnapshot edge; edge.first_node=static_cast<std::uint32_t>(currentIndex); edge.first_component=static_cast<std::uint32_t>(component); edge.second_node=static_cast<std::uint32_t>(partnerIndex); edge.second_component=static_cast<std::uint32_t>(partnerComponent); graph.edges.push_back(edge);
                 }
             } else if (partnerComponent < 0) {
                 // NFsim stores the reverse half of a bond to a symmetric site

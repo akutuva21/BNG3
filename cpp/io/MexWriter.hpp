@@ -3,7 +3,6 @@
 #include <filesystem>
 #include <string>
 #include "ast/Model.hpp"
-#include <vector>
 
 namespace bng::compile { class CompiledModel; }
 
@@ -60,9 +59,6 @@ public:
         const engine::GeneratedNetwork& network,
         const Options& options
     );
-
-private:
-    static std::string convertRateToC(const std::string& rate, const std::vector<std::string>& paramNames);
 };
 
 } // namespace bng::io

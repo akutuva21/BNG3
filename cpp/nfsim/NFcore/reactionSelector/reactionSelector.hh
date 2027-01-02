@@ -64,7 +64,7 @@ namespace NFcore
 		public:
 			//Initializations and basic functionality
 			DirectSelector(vector <ReactionClass *> &rxns, System *sys);
-			virtual ~DirectSelector();
+			virtual ~DirectSelector() override;
 
 			virtual double refactorPropensities() override;
 
@@ -139,7 +139,7 @@ namespace NFcore
 		public:
 			//Initializations and basic functionality
 			LogClassSelector(vector <ReactionClass *> &rxns, System *sys);
-			virtual ~LogClassSelector();
+			virtual ~LogClassSelector() override;
 
 			virtual double refactorPropensities() override;
 

@@ -155,7 +155,7 @@ bool NFinput::readRNFfile(map<string,string> &argMap, vector<string> &commands, 
 
 void echo(const string& command, System* /*s*/)
 {
-	int id1=command.find("echo");
+	size_t id1=command.find("echo");
 	string message = command.substr(id1+4);
 	//we could add outputting of parameters/variables if we parse them here
 	NFutil::trim(message);

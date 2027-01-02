@@ -47,7 +47,7 @@ DumpSystem::DumpSystem(System *s, vector <double> dumpTimes, string pathToFolder
 	this->verbose = verbose;
 	this->pathToFolder=pathToFolder;
 }
-DumpSystem::~DumpSystem() {};
+DumpSystem::~DumpSystem() {}
 
 void DumpSystem::tryToDump(double simTime)
 {

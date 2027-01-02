@@ -91,7 +91,7 @@ end bng3_events
     options.tEnd = 1.0;
     options.nSteps = 10;
     std::vector<double> finalValues;
-    for (std::uint64_t seed = 0; seed < 24; ++seed) {
+    for (unsigned int seed = 0; seed < 24; ++seed) {
         options.seed = seed;
         const auto result = integrator.integrate(options);
         finalValues.push_back(result.observables.back()[1]);

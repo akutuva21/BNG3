@@ -1,14 +1,17 @@
 #pragma once
 
-#include "nfnext/nfir.hpp"
 #include "nfnext/types.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nfnext {
+
+struct ModelIR;
+struct PredicateIR;
 
 struct SiteBond {
     ParticleId particle{};
@@ -126,12 +129,12 @@ public:
     void clearDirtyComplexEpochs() const noexcept {
         dirty_mut_cids_.clear();
         if (++dirty_mut_epoch_ == 0) {
-            std::fill(dirty_mut_stamp_.begin(), dirty_mut_stamp_.end(), 0);
+            for (auto& stamp : dirty_mut_stamp_) stamp = 0;
             dirty_mut_epoch_ = 1;
         }
         dirty_topo_cids_.clear();
         if (++dirty_topo_epoch_ == 0) {
-            std::fill(dirty_topo_stamp_.begin(), dirty_topo_stamp_.end(), 0);
+            for (auto& stamp : dirty_topo_stamp_) stamp = 0;
             dirty_topo_epoch_ = 1;
         }
     }
@@ -152,7 +155,7 @@ public:
     void clearComplexMovedSlots() noexcept {
         complex_moved_slots_.clear();
         if (++complex_move_epoch_ == 0) {
-            std::fill(complex_move_stamp_.begin(), complex_move_stamp_.end(), 0);
+            for (auto& stamp : complex_move_stamp_) stamp = 0;
             complex_move_epoch_ = 1;
         }
     }
@@ -204,7 +207,7 @@ public:
     void clearDirtySlots() noexcept {
         dirty_slots_.clear();
         if (++dirty_epoch_ == 0) {
-            std::fill(dirty_stamp_.begin(), dirty_stamp_.end(), 0);
+            for (auto& stamp : dirty_stamp_) stamp = 0;
             dirty_epoch_ = 1;
         }
     }

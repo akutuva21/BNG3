@@ -427,8 +427,6 @@ std::optional<double> _quadratic_state_at_time(
 std::optional<double> _quadratic_crossing_time(
     double initial, double target, double quadratic, double linear, double constant);
 
-std::string _render_set(std::string_view kind, std::string_view target, double value);
-
 std::optional<std::tuple<std::string, std::string, double>> _assignment_action(
     const EventTranslationContext& context,
     std::string_view variable,

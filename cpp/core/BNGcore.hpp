@@ -179,7 +179,7 @@ namespace BNGcore
             // constructor
             NullStateType ( ) : StateType("0") { };
             // destructor
-            virtual ~NullStateType ( ) { };            
+            virtual ~NullStateType ( ) override { };
             // get new state object
             virtual State * get_state_object ( ) const override;
     };
@@ -194,7 +194,7 @@ namespace BNGcore
             LabelStateType ( const std::string & type_name, const StateType & parent_type,
                              const std::string & _default_state );        
             // destructor
-            virtual ~LabelStateType ( ) { };            
+            virtual ~LabelStateType ( ) override { };
             // get new state object
             virtual State *  get_state_object ( ) const override;
             virtual const LabelStateType * asExactLabelStateType ( ) const noexcept override { return this; }
@@ -214,7 +214,7 @@ namespace BNGcore
     {
         public:
             BondStateType ( );
-            virtual ~BondStateType ( ) { };
+            virtual ~BondStateType ( ) override { };
         
             // get new state object
             virtual State *  get_state_object ( ) const override;
@@ -230,7 +230,7 @@ namespace BNGcore
                : StateType( type_name ) { };        
             CounterStateType ( const std::string & type_name, const StateType & parent_type )
                : StateType( type_name, parent_type ) { };
-            virtual ~CounterStateType ( ) { };
+            virtual ~CounterStateType ( ) override { };
 
             // get new state object
             virtual State *  get_state_object ( ) const override;
@@ -285,7 +285,7 @@ namespace BNGcore
             NullState ( const NullStateType & _state_type );
             NullState ( const NullState & x );
             virtual NullState * clone ( ) const override { return new NullState(*this); };
-            virtual ~NullState ( ) {};
+            virtual ~NullState ( ) override {};
             bool isNullState() const noexcept override { return true; }
     };
 
@@ -296,7 +296,7 @@ namespace BNGcore
             LabelState ( const LabelStateType & state_type, const std::string & _state );
             LabelState ( const LabelState & x );
             virtual LabelState * clone ( ) const override { return new LabelState(*this); };
-            virtual ~LabelState ( ) {};
+            virtual ~LabelState ( ) override {};
             const LabelState* asLabelState() const noexcept override { return this; }
             virtual bool isExactLabelState() const noexcept override { return true; }
             // set/modify state
@@ -333,7 +333,7 @@ namespace BNGcore
             BondState ( const BondStateType & state_type, const std::string & state );         
             BondState ( const BondState & x );
             virtual BondState * clone ( ) const override { return new BondState(*this); };
-            virtual ~BondState ( ) {};
+            virtual ~BondState ( ) override {};
             virtual bool isExactLabelState() const noexcept override { return false; }
             // get labels, BNG2 string
             virtual std::string  get_label ( ) const override;
@@ -349,7 +349,7 @@ namespace BNGcore
             CounterState ( const CounterStateType & _state_type, int _state );
             CounterState ( const CounterState & x );                         
             virtual CounterState * clone ( ) const override { return new CounterState(*this); };
-            virtual ~CounterState ( ) {};
+            virtual ~CounterState ( ) override {};
             // set/modify state value
             virtual bool set_state ( int new_state_value ) override;
             virtual bool add ( int x ) override;
@@ -464,7 +464,7 @@ namespace BNGcore
         public:
             EntityType ( const std::string & type_name,
                          const NodeType & parent_type, const StateType & state_type );
-            virtual ~EntityType ( ) { };
+            virtual ~EntityType ( ) override { };
             
             virtual std::string  get_BNG2_string ( bool instance ) const override;
     };
@@ -476,7 +476,7 @@ namespace BNGcore
     {
         public:    
             BondType ( BondNodeFunction & typing_fcn );
-            virtual ~BondType ( ) { };
+            virtual ~BondType ( ) override { };
 
             virtual std::string  get_BNG2_string ( bool instance ) const override;
     };
@@ -1039,7 +1039,7 @@ namespace BNGcore
         public:
             AddNode  ( Node & new_node );
             AddNode  ( const AddNode & source_op );
-            virtual ~AddNode ( );
+            virtual ~AddNode ( ) override;
             
             virtual AddNode * clone ( ) const override { return new AddNode ( *this ); };
 			virtual AddNode * clone_and_remap ( Map & map ) const override;
@@ -1062,7 +1062,7 @@ namespace BNGcore
         public:
             DeleteNode  ( Node * node );
             DeleteNode  ( const DeleteNode & source_op );
-            virtual ~DeleteNode ( ) {};
+            virtual ~DeleteNode ( ) override {};
             
             virtual DeleteNode * clone ( ) const override { return new DeleteNode ( *this ); };
 			virtual DeleteNode * clone_and_remap ( Map & map ) const override;
@@ -1083,7 +1083,7 @@ namespace BNGcore
         public:
             AddEdge  ( Node * _node1, Node * _node2 );
             AddEdge  ( const AddEdge & source_op );
-            virtual ~AddEdge ( ) {};
+            virtual ~AddEdge ( ) override {};
             
             virtual AddEdge * clone ( ) const override { return new AddEdge ( *this ); };
 			virtual AddEdge * clone_and_remap ( Map & map ) const override;
@@ -1105,7 +1105,7 @@ namespace BNGcore
         public:
             AddBond  ( Node * _node1, Node * _bond1, Node * _node2, Node * _bond2 );
             AddBond  ( const AddBond & source_op );
-            virtual ~AddBond ( ) {};
+            virtual ~AddBond ( ) override {};
             
             virtual AddBond * clone ( ) const override { return new AddBond ( *this ); };
 			virtual AddBond * clone_and_remap ( Map & map ) const override;
@@ -1128,7 +1128,7 @@ namespace BNGcore
         public:
             DeleteEdge  ( Node * _node1, Node * _node2 );
             DeleteEdge  ( const DeleteEdge & source_op );
-            virtual ~DeleteEdge ( ) {};
+            virtual ~DeleteEdge ( ) override {};
             
             virtual DeleteEdge * clone ( ) const override { return new DeleteEdge ( *this ); };
 			virtual DeleteEdge * clone_and_remap ( Map & map ) const override;
@@ -1149,7 +1149,7 @@ namespace BNGcore
         public:
             DeleteBond  ( Node * _node1, Node * _bond, Node * _node2 );
             DeleteBond  ( const DeleteBond & source_op );
-            virtual ~DeleteBond ( ) {};
+            virtual ~DeleteBond ( ) override {};
             
             virtual DeleteBond * clone ( ) const override { return new DeleteBond ( *this ); };
 			virtual DeleteBond * clone_and_remap ( Map & map ) const override;
@@ -1171,7 +1171,7 @@ namespace BNGcore
         public:
             ChangeState  ( Node * _node, const State & _state );         
             ChangeState  ( const ChangeState & source_op );
-            virtual ~ChangeState ( ) {};
+            virtual ~ChangeState ( ) override {};
             
             virtual ChangeState * clone ( ) const override { return new ChangeState ( *this ); };
 			virtual ChangeState * clone_and_remap ( Map & map ) const override;
@@ -1192,7 +1192,7 @@ namespace BNGcore
         public:
             DeleteSubtree  ( Node * _node );
             DeleteSubtree  ( const DeleteSubtree & source_op );
-            virtual ~DeleteSubtree ( ) {};
+            virtual ~DeleteSubtree ( ) override {};
             
             virtual DeleteSubtree * clone ( ) const override { return new DeleteSubtree ( *this ); };
 			virtual DeleteSubtree * clone_and_remap ( Map & map ) const override;
@@ -1212,7 +1212,7 @@ namespace BNGcore
         public:
             DeleteConnected  ( Node * _node );
             DeleteConnected  ( const DeleteConnected & source_op );
-            virtual ~DeleteConnected ( ) {};
+            virtual ~DeleteConnected ( ) override {};
             
             virtual DeleteConnected * clone ( ) const override { return new DeleteConnected ( *this ); };
 			virtual DeleteConnected * clone_and_remap ( Map & map ) const override;
@@ -1250,7 +1250,7 @@ namespace BNGcore
             ConstantNodeFunction ( int x ) : value( x ) { };
             ConstantNodeFunction ( const ConstantNodeFunction & x ) : value( x.value ) { };
             virtual ConstantNodeFunction * clone ( ) const override { return new ConstantNodeFunction(*this); };
-            virtual ~ConstantNodeFunction ( ) { };
+            virtual ~ConstantNodeFunction ( ) override { };
             virtual int  map ( const Node & ) const override { return value; };
             virtual int  map ( const Node &, const Node & ) const override { return value; };
         private:
@@ -1263,7 +1263,7 @@ namespace BNGcore
             BondNodeFunction ( ) { };
             BondNodeFunction ( const BondNodeFunction & ) { };
             virtual BondNodeFunction * clone ( ) const override { return new BondNodeFunction(*this); };
-            virtual ~BondNodeFunction ( ) { };
+            virtual ~BondNodeFunction ( ) override { };
             // this method is defined in NodeType.cpp (along with BondType class)
             virtual int  map ( const Node & node ) const override;
             virtual int  map ( const Node & node1, const Node & node2 ) const override;

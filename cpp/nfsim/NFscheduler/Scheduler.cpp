@@ -338,7 +338,7 @@ void job2str(job& j, char* p, size_t max_len) {
 	if (n_written < 0 || static_cast<size_t>(n_written) >= max_len - written) return;
 	written += n_written;
 
-	int argc = j.argument.size();
+	int argc = static_cast<int>(j.argument.size());
 	n_written = snprintf(p + written, max_len - written, "%d,", argc);
 	if (n_written < 0 || static_cast<size_t>(n_written) >= max_len - written) return;
 	written += n_written;
@@ -355,7 +355,7 @@ void job2str(job& j, char* p, size_t max_len) {
 		}
 	}
 
-	int n = j.parameters.size();
+	int n = static_cast<int>(j.parameters.size());
 	n_written = snprintf(p + written, max_len - written, "%d,", n);
 	if (n_written < 0 || static_cast<size_t>(n_written) >= max_len - written) return;
 	written += n_written;
@@ -484,7 +484,7 @@ int schedulerInterpreter(int* argc, char*** argv) {
 
 	FinalizeMPI();
 	return 0;
-};
+}
 
 void printParallelJobOutput(vector<job*> jobQueue) {
 	//First organizing all output buffers from all jobs by filename
@@ -563,7 +563,7 @@ void DynamicParallel (map<string, string> argMap,int rank,int size) {
 					char str[MSG_DATA_SIZE];
 					job2str(jnow, str, MSG_DATA_SIZE);
 					slave_assignment[msg.src] = pjob;
-					send_to_slave(msg.src, cmd_job, strlen(str)+1, str);
+					send_to_slave(msg.src, cmd_job, static_cast<int>(strlen(str)+1), str);
 				} else {
 					--left;
 					send_to_slave(msg.src, cmd_free, 0, nullptr);
@@ -617,10 +617,10 @@ void DynamicParallel (map<string, string> argMap,int rank,int size) {
 
 			for (size_t i = 0; i < slave_filenames.size(); ++i) {
 				snprintf(str, MSG_DATA_SIZE, "%zu,%s", slave_buffers[i].length()+1, slave_filenames[i].c_str());
-				send_to_master(rank, rpt_pre_data, strlen(str)+1, str);
+				send_to_master(rank, rpt_pre_data, static_cast<int>(strlen(str)+1), str);
 				recv_from_master();
 				if (msg.tag != cmd_pre_data_ack) perr("Error: expecting cmd_pre_data_ack");
-				send_to_master(rank, rpt_data, slave_buffers[i].length()+1, const_cast<char*>(slave_buffers[i].c_str()));
+				send_to_master(rank, rpt_data, static_cast<int>(slave_buffers[i].length()+1), const_cast<char*>(slave_buffers[i].c_str()));
 				recv_from_master();
 				if (msg.tag != cmd_data_ack) perr("Error: expecting cmd_data_ack");
 			}

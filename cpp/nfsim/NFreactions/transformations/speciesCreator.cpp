@@ -12,11 +12,11 @@ SpeciesCreator::SpeciesCreator(
 		vector < vector <int> > &bindingSiteInformation)
 {
 	try {
-		this->n_molecules = productMoleculeTypes.size();
+		this->n_molecules = static_cast<unsigned int>(productMoleculeTypes.size());
 		cout << "\t\t\tNew species Creator!! num of molecules in species: "<<n_molecules<<endl;
 
 		//Copy over the molecules
-		n_molecules = productMoleculeTypes.size();
+		n_molecules = static_cast<unsigned int>(productMoleculeTypes.size());
 		moleculeTypes = new MoleculeType *[n_molecules];
 		for(unsigned int m=0; m<n_molecules; m++)
 		{
@@ -28,7 +28,7 @@ SpeciesCreator::SpeciesCreator(
 
 		//Save the configuration of states we have to set
 		//nd prefix stands for non-default
-		n_ndStates = stateInformation.at(0).size();
+		n_ndStates = static_cast<unsigned int>(stateInformation.at(0).size());
 		ndStateMolecule = new int [n_ndStates];
 		ndStateIndex = new int [n_ndStates];
 		ndStateValue = new int [n_ndStates];
@@ -43,7 +43,7 @@ SpeciesCreator::SpeciesCreator(
 		}
 
 		//Save the bonds that we have to create
-		n_bonds = bindingSiteInformation.at(0).size();
+		n_bonds = static_cast<unsigned int>(bindingSiteInformation.at(0).size());
 		bMolecule1 = new int [n_bonds];
 		bMolecule2 = new int [n_bonds];
 		bSite1 = new int [n_bonds];
