@@ -5197,14 +5197,86 @@ std::unordered_map<std::string, double> OdeIntegrator::historyParametersAt(
     const auto left = std::prev(right);
     if (time <= left->time ||
         !(right->time > left->time)) return left->parameters;
-    const double fraction = (time - left->time) / (right->time - left->time);
     auto values = left->parameters;
-    for (const auto& [name, rightValue] : right->parameters) {
-        const auto found = left->parameters.find(name);
-        if (found != left->parameters.end()) {
-            values[name] = found->second + fraction * (rightValue - found->second);
-        } else {
-            values[name] = rightValue;
+    const auto& params = model_.getParameters();
+    bool hasTimeDepParam = false;
+    for (const auto& p : params.all()) {
+        if (params.isTimeDependent(p.getName())) {
+            hasTimeDepParam = true;
+            break;
+        }
+    }
+    const auto& compartments = model_.getCompartments();
+    const bool hasExprComp = std::any_of(
+        compartments.begin(), compartments.end(),
+        [](const ast::Compartment& c) { return c.getVolumeExpression().has_value(); });
+    if (hasTimeDepParam || hasExprComp) {
+        const double modelTime = expressionClock(time);
+        const auto& leftEventParams = left->eventParameters;
+        std::unordered_set<std::string> visiting;
+        std::function<double(const std::string&)> resolveParam =
+            [&](const std::string& depName) -> double {
+                if (isClockSymbol(depName)) return modelTime;
+                const auto evIt = leftEventParams.find(depName);
+                if (evIt != leftEventParams.end()) return evIt->second;
+                if (params.contains(depName) && params.isTimeDependent(depName)) {
+                    if (!visiting.insert(depName).second) {
+                        throw std::runtime_error(
+                            "Circular parameter dependency detected at '" + depName + "'");
+                    }
+                    const double v = functionEvaluator_.evaluate(
+                        params.get(depName).getExpression(), resolveParam, modelTime);
+                    visiting.erase(depName);
+                    return v;
+                }
+                const auto baseIt = left->parameters.find(depName);
+                if (baseIt != left->parameters.end()) return baseIt->second;
+                if (functionIndex_.find(depName) != functionIndex_.end()) {
+                    return functionEvaluator_.evaluate(
+                        ast::Expression::identifier(depName), resolveParam, modelTime);
+                }
+                return params.evaluate(depName, modelTime);
+            };
+        if (hasTimeDepParam) {
+            for (const auto& p : params.all()) {
+                const auto& pName = p.getName();
+                if (!params.isTimeDependent(pName)) continue;
+                if (leftEventParams.find(pName) != leftEventParams.end()) continue;
+                try {
+                    values[pName] = resolveParam(pName);
+                } catch (...) {}
+            }
+        }
+        if (hasExprComp) {
+            const auto histState = historyStateAt(time, session);
+            std::vector<double> histGroups;
+            if (histState.size() == nSpecies_) {
+                updateGroups(histState.data(), histGroups);
+            }
+            std::function<double(const std::string&)> resolveComp =
+                [&](const std::string& sym) -> double {
+                    if (isClockSymbol(sym)) return modelTime;
+                    const auto obsIt = observableIndex_.find(sym);
+                    if (obsIt != observableIndex_.end() &&
+                        obsIt->second < histGroups.size()) {
+                        return histGroups[obsIt->second];
+                    }
+                    const auto valIt = values.find(sym);
+                    if (valIt != values.end()) return valIt->second;
+                    if (functionIndex_.find(sym) != functionIndex_.end()) {
+                        return functionEvaluator_.evaluate(
+                            ast::Expression::identifier(sym), resolveComp, modelTime);
+                    }
+                    return resolveParam(sym);
+                };
+            for (const auto& comp : compartments) {
+                if (!comp.getVolumeExpression().has_value()) continue;
+                try {
+                    values[std::string(kCompartmentVolumePrefix) + comp.getName()] =
+                        functionEvaluator_.evaluate(
+                            *comp.getVolumeExpression(), resolveComp, modelTime);
+                } catch (...) {}
+            }
         }
     }
     return values;
@@ -5467,6 +5539,7 @@ void OdeIntegrator::recordHistoryPointAtDerivTime(
     point.derivative = std::move(derivative);
     populateHistoryParameters(derivTime, state, session->eventParameterValues,
                               point.parameters);
+    point.eventParameters = session->eventParameterValues;
     if (!appendDuplicate && !session->history.empty() &&
         !(time > session->history.back().time)) {
         session->history.back() = std::move(point);
@@ -5487,6 +5560,7 @@ void OdeIntegrator::recordHistoryJump(double time,
     point.derivative = std::move(derivative);
     populateHistoryParameters(time, state, session->eventParameterValues,
                               point.parameters);
+    point.eventParameters = session->eventParameterValues;
     session->history.push_back(std::move(point));
     const double discTol =
         64.0 * std::numeric_limits<double>::epsilon() *
