@@ -81,7 +81,7 @@ std::filesystem::path resolveConfinedPlaTfunPath(
     if (rawPathStr.empty()) {
         throw std::runtime_error("PLA tfun: input path must not be empty");
     }
-    const std::filesystem::path rawPath(rawPathStr);
+    std::filesystem::path rawPath(rawPathStr);
     if (sourceDir.empty()) {
         return rawPath;
     }

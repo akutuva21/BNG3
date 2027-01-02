@@ -337,7 +337,7 @@ bool enabled(const compile::CompiledModel& model) {
 }
 
 std::string reference(const compile::CompiledModel& model, const std::string& authored) {
-    const auto canonical = canonicalBuiltin(authored);
+    auto canonical = canonicalBuiltin(authored);
     if (!canonical.empty()) return canonical;
     const auto& references = model.metadata().resolvedUnitReferences;
     const auto resolved = references.find(authored);

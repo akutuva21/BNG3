@@ -73,7 +73,7 @@ std::string SscWriter::write(const ast::Model& model, const engine::GeneratedNet
     compile::requireNoNativeEvents(model, "SSC export");
     std::ostringstream out;
 
-    const std::string modelName = model.getModelName();
+    const std::string& modelName = model.getModelName();
     const std::size_t nSpecies = network.species.size();
     const std::size_t nRxns = network.reactions.size();
 

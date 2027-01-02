@@ -126,7 +126,7 @@ std::filesystem::path TfunReader::resolvePathForModel(
     const std::string& rawPathStr,
     const std::filesystem::path& modelSourcePath,
     const std::filesystem::path& explicitBaseDir) {
-    const std::filesystem::path rawPath(rawPathStr);
+    std::filesystem::path rawPath(rawPathStr);
     if (rawPath.empty()) {
         throw std::runtime_error("tfun: input path must not be empty");
     }

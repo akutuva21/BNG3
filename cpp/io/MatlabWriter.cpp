@@ -118,7 +118,7 @@ std::string renderExprToMatlab(
         throw std::runtime_error("MATLAB export: unresolved identifier '" + name + "'");
     }
     case Kind::Unary: {
-        const auto arg = renderExprToMatlab(expr.args().front(), paramIndex, obsIndex, modelSourcePath, tfunBaseDir);
+        auto arg = renderExprToMatlab(expr.args().front(), paramIndex, obsIndex, modelSourcePath, tfunBaseDir);
         if (expr.name() == "-" || expr.name() == "+") {
             return "(" + expr.name() + "(" + arg + "))";
         }

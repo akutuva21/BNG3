@@ -121,7 +121,7 @@ std::string LatexWriter::write(const ast::Model& model, const engine::GeneratedN
     compile::requireNoNativeEvents(model, "LaTeX export");
     std::ostringstream out;
 
-    const std::string modelName = model.getModelName();
+    const std::string& modelName = model.getModelName();
     const std::size_t nSpecies = network.species.size();
     const std::size_t nRxns = network.reactions.size();
 
@@ -177,7 +177,7 @@ std::string LatexWriter::write(const ast::Model& model, const engine::GeneratedN
     out << "\n";
 
     auto formatSpecies = [](const ast::Species& sp) -> std::string {
-        const std::string base = sp.getSpeciesGraph().toString();
+        std::string base = sp.getSpeciesGraph().toString();
         if (!sp.getCompartment().empty() &&
             base.rfind("@" + sp.getCompartment() + ":", 0) != 0) {
             return "@" + sp.getCompartment() + "::" + base;

@@ -86,7 +86,7 @@ public:
         std::string npqError;
         const auto resolved = resolveNumberPerQuantityUnit(model_, &npqError);
         if (resolved.has_value()) {
-            context_.numberPerQuantityUnit = *resolved;
+            context_.numberPerQuantityUnit = resolved;
         } else if (!npqError.empty()) {
             addUnitDiagnostic(result_.diagnostics, Severity::Error, "model", npqError);
         }
@@ -485,9 +485,9 @@ private:
             return {std::nullopt, false, true};
         }
         if (expression.kind() == Kind::Unary) {
-            const auto operand = expression.args().empty()
-                                     ? InferredUnit {}
-                                     : expressionUnit(expression.args().front(), entity);
+            auto operand = expression.args().empty()
+                               ? InferredUnit {}
+                               : expressionUnit(expression.args().front(), entity);
             if (expression.name() == "!" || expression.name() == "~" ||
                 lower(expression.name()) == "not") {
                 auto dimensionless = model_.getUnitSystem().parse("dimensionless");
@@ -508,7 +508,7 @@ private:
         InferredUnit result;
         result.hasKnownOperand = lhs.hasKnownOperand || rhs.hasKnownOperand;
         result.hasUnknownOperand = lhs.hasUnknownOperand || rhs.hasUnknownOperand;
-        const auto op = expression.name();
+        const auto& op = expression.name();
         if (!lhs.unit.has_value() || !rhs.unit.has_value()) return result;
 
         const auto lowerOp = lower(op);
@@ -831,11 +831,7 @@ std::optional<units::Unit> inferExpressionUnit(
     result.timeUnitToSeconds = timeUnitToSeconds(model);
     Analyzer analyzer(model, result);
     analyzer.run();
-    const auto inferred = analyzer.inferStandaloneExpression(expr);
-    if (inferred.has_value()) {
-        return inferred;
-    }
-    return std::nullopt;
+    return analyzer.inferStandaloneExpression(expr);
 }
 
 } // namespace bng::compile
